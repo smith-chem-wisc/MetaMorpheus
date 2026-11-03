@@ -289,12 +289,13 @@ namespace EngineLayer
             // its sequence keeps its own PEP.
             static (object, string, string) PeptideKey(SpectralMatch p) => (p.DigestionParams.DigestionAgent, p.FullSequence,
                 p.FullSequence == null && p.IsLocalizationAmbiguous ? p.GetSiteFreeIdentity() : null);
-            // Its peptide-level PEP q-value sits on the same match.
+            // Its peptide-level PEP q-value and estimated PEP sit on the same match.
             var peptidePep = psms
                 .Where(p => p.FullSequence != null || p.IsLocalizationAmbiguous)
                 .OrderByDescending(p => p)
                 .GroupBy(PeptideKey)
-                .ToDictionary(g => g.Key, g => (Pep: g.First().FdrInfo.PEP, PepQValue: g.First().PeptideFdrInfo?.PEP_QValue ?? 2));
+                .ToDictionary(g => g.Key, g => (Pep: g.First().FdrInfo.PEP, PepQValue: g.First().PeptideFdrInfo?.PEP_QValue ?? 2,
+                    EstimatedPep: g.First().PeptideFdrInfo?.EstimatedPep));
 
             // Except a site-ambiguous peptide's: the search's peptide-level FDR keys peptides by full sequence, so it
             // collapses every site-ambiguous match into one peptide and gives a PEP q-value to its best-scoring match
@@ -307,7 +308,7 @@ namespace EngineLayer
                     foreach (var peptide in FdrAnalysisEngine.CalculateLocalizationAmbiguousPeptideQValues(psms))
                     {
                         var key = PeptideKey(peptide);
-                        peptidePep[key] = (peptidePep[key].Pep, peptide.PeptideFdrInfo.PEP_QValue);
+                        peptidePep[key] = (peptidePep[key].Pep, peptide.PeptideFdrInfo.PEP_QValue, peptidePep[key].EstimatedPep);
                     }
                 }
             }
@@ -320,6 +321,7 @@ namespace EngineLayer
                     pg.BestPeptideQValue = 1;
                     pg.BestPeptidePEP = 1;
                     pg.BestPeptidePepQValue = 1;
+                    pg.BestPeptideEstimatedPEP = null;
                     continue;
                 }
 
@@ -332,6 +334,11 @@ namespace EngineLayer
                     peptidePep.TryGetValue(PeptideKey(psm), out var peptide) ? peptide.Pep : psm.FdrInfo.PEP);
                 pg.BestPeptidePepQValue = bestPeptidePsms.Min(psm =>
                     peptidePep.TryGetValue(PeptideKey(psm), out var peptide) ? peptide.PepQValue : psm.PeptideFdrInfo?.PEP_QValue ?? 2);
+                // Reported, never ranked on. Min skips the matches without an estimate and is null when none has one. A group
+                // whose peptides have no peptide-level estimate reports the PSM-level one, not the classifier's value.
+                pg.BestPeptideEstimatedPEP = bestPeptidePsms.Min(psm =>
+                        peptidePep.TryGetValue(PeptideKey(psm), out var peptide) ? peptide.EstimatedPep : psm.PeptideFdrInfo?.EstimatedPep)
+                    ?? bestPeptidePsms.Min(psm => psm.PsmFdrInfo?.EstimatedPep);
             }
         }
 
