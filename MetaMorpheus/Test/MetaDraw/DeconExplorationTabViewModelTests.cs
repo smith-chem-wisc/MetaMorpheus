@@ -1,8 +1,10 @@
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using EngineLayer;
 using GuiFunctions;
 using GuiFunctions.MetaDraw;
@@ -236,13 +238,13 @@ public class DeconExplorationTabViewModelTests
     }
 
     [Test]
-    public void OnlyIdentifiedScans_FiltersScans_FullSpectrumMode()
+    public async Task OnlyIdentifiedScans_FiltersScans_FullSpectrumMode()
     {
         var vm = new DeconExplorationTabViewModel(realDataLoaded);
         vm.MsDataFiles.Add(realDataLoaded.MsDataFiles.Values.First());
         vm.SelectedMsDataFile = vm.MsDataFiles.First();
         vm.Mode = DeconvolutionMode.FullSpectrum;
-        Thread.Sleep(1000); // wait for async load
+        await vm.ScanPopulationTask.WaitAsync(TimeSpan.FromSeconds(30));
 
         // Simulate identified scans
         var scanCount = vm.Scans.Count;
@@ -251,7 +253,7 @@ public class DeconExplorationTabViewModelTests
             .Concat(realPsms.Select(p => p.PrecursorScanNum)).ToHashSet();
 
         vm.OnlyIdentifiedScans = true;
-        Thread.Sleep(1000); // wait for async load
+        await vm.ScanPopulationTask.WaitAsync(TimeSpan.FromSeconds(30));
         var scanCountAfterFilter = vm.Scans.Count;
         Assert.That(scanCountAfterFilter, Is.LessThan(scanCount));
         var expectedScanNumbers = acceptableScanNumbers.Intersect(vm.Scans.Select(s => s.OneBasedScanNumber)).ToHashSet();
@@ -261,13 +263,13 @@ public class DeconExplorationTabViewModelTests
     }
 
     [Test]
-    public void OnlyIdentifiedScans_FiltersScans_IsolationRegionMode()
+    public async Task OnlyIdentifiedScans_FiltersScans_IsolationRegionMode()
     {
         var vm = new DeconExplorationTabViewModel(realDataLoaded);
         vm.MsDataFiles.Add(realDataLoaded.MsDataFiles.Values.First());
         vm.SelectedMsDataFile = vm.MsDataFiles.First();
         vm.Mode = DeconvolutionMode.IsolationRegion;
-        Thread.Sleep(1000); // wait for async load
+        await vm.ScanPopulationTask.WaitAsync(TimeSpan.FromSeconds(30));
 
         // Simulate identified scans
         var scanCount = vm.Scans.Count;
@@ -276,7 +278,7 @@ public class DeconExplorationTabViewModelTests
             .ToHashSet();
 
         vm.OnlyIdentifiedScans = true;
-        Thread.Sleep(1000); // wait for async load
+        await vm.ScanPopulationTask.WaitAsync(TimeSpan.FromSeconds(30));
         var scanCountAfterFilter = vm.Scans.Count;
         Assert.That(scanCountAfterFilter, Is.LessThan(scanCount));
         var expectedScanNumbers = acceptableScanNumbers.Intersect(vm.Scans.Select(s => s.OneBasedScanNumber)).ToHashSet();

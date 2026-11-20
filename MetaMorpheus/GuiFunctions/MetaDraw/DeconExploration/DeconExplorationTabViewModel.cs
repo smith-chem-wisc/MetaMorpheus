@@ -28,6 +28,7 @@ public class DeconExplorationTabViewModel : MetaDrawTabViewModel
 {
     private readonly MetaDrawLogic _metaDrawLogic;
     private readonly SemaphoreSlim _populateScansSemaphore = new(1, 1);
+    private Task _scanPopulationTask = Task.CompletedTask;
 
     public override string TabHeader { get; init; } = "Deconvolution Exploration";
     public ObservableCollection<MsDataFile> MsDataFiles { get; set; } = new();
@@ -56,7 +57,7 @@ public class DeconExplorationTabViewModel : MetaDrawTabViewModel
             if (_selectedMsDataFile == value) return;
             _selectedMsDataFile = value;
 
-            _ = PopulateScansCollection();
+            _scanPopulationTask = PopulateScansCollection();
             OnPropertyChanged(nameof(SelectedMsDataFile));
         }
     }
@@ -82,7 +83,7 @@ public class DeconExplorationTabViewModel : MetaDrawTabViewModel
             if (_mode == value) return;
             _mode = value;
 
-            _ = PopulateScansCollection();
+            _scanPopulationTask = PopulateScansCollection();
             OnPropertyChanged(nameof(Mode));
         }
     }
@@ -96,7 +97,7 @@ public class DeconExplorationTabViewModel : MetaDrawTabViewModel
             if (_onlyIdentifiedScans == value) return;
             _onlyIdentifiedScans = value;
 
-            _ = PopulateScansCollection();
+            _scanPopulationTask = PopulateScansCollection();
             OnPropertyChanged(nameof(OnlyIdentifiedScans));
         }
     }
@@ -157,6 +158,8 @@ public class DeconExplorationTabViewModel : MetaDrawTabViewModel
     }
 
     public ICommand RunDeconvolutionCommand { get; }
+
+    public Task ScanPopulationTask => _scanPopulationTask;
 
     public DeconExplorationTabViewModel(MetaDrawLogic? metaDrawLogic)
     {

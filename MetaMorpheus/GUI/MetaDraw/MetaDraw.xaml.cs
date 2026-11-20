@@ -75,7 +75,6 @@ namespace MetaMorpheusGUI
             dataGridScanNums.DataContext = MetaDrawLogic.PeptideSpectralMatchesView;
 
             Title = "MetaDraw: version " + GlobalVariables.MetaMorpheusVersion;
-            base.Closing += this.OnClosing;
 
             ParentChildScanView.Visibility = Visibility.Collapsed;
 
@@ -90,6 +89,8 @@ namespace MetaMorpheusGUI
             {
                 filesToLoad.ForEach(AddFile);
             }
+
+            InitializeAgentBridge();
         }
 
         private void Window_Drop(object sender, DragEventArgs e)
@@ -212,6 +213,19 @@ namespace MetaMorpheusGUI
         /// </remarks>
         /// </summary>
         private void dataGridScanNums_SelectedCellsChanged(object sender, SelectedCellsChangedEventArgs e)
+        {
+            if (suppressAgentGridSelectionEvent)
+                return;
+            if (agentRenderedPsm is not null && ReferenceEquals(agentRenderedPsm, dataGridScanNums.SelectedItem))
+            {
+                agentRenderedPsm = null;
+                return;
+            }
+
+            RenderSelectedPsm(sender, interactive: true);
+        }
+
+        private void RenderSelectedPsm(object sender, bool interactive)
         {
             if (dataGridScanNums.SelectedItem == null || sender == null)
             {
@@ -357,6 +371,8 @@ namespace MetaMorpheusGUI
             }
             catch (Exception ex)
             {
+                if (!interactive)
+                    throw;
                 MessageBox.Show("Error drawing spectrum and sequence: " + ex.Message);
             }
 
@@ -377,6 +393,8 @@ namespace MetaMorpheusGUI
 
             if (errors != null && errors.Any())
             {
+                if (!interactive)
+                    throw new InvalidOperationException(errors.First());
                 MessageBox.Show(errors.First());
                 return;
             }
@@ -597,22 +615,7 @@ namespace MetaMorpheusGUI
                 return;
             }
 
-            // load the spectra file
-            ToggleButtonsEnabled(false);
-
-            dataGridScanNums.IsEnabled = false; // prevent clicking a psm before spectra and psms have loaded
-            var dataLoader = new MetaDrawDataLoader(MetaDrawLogic);
-            var errors = await dataLoader.LoadAllAsync(
-                loadSpectra: loadSpectraFiles,
-                loadPsms: true,
-                loadLibraries: true,
-                chimeraTabViewModel: ChimeraAnalysisTabViewModel,
-                bioPolymerTabViewModel: BioPolymerTabViewModel,
-                deconExplorationTabViewModel: DeconExplorationViewModel,
-                fragmentationReanalysisViewModel: FragmentationReanalysisViewModel);
-            dataGridScanNums.IsEnabled = true;
-
-            UpdateProFormaColumnVisibility();
+            var errors = await LoadFilesCoreAsync(loadSpectraFiles);
 
             if (errors.Any())
             {
@@ -620,20 +623,11 @@ namespace MetaMorpheusGUI
                 MessageBox.Show(errorList);
             }
 
-            PsmStatPlotFiles.Clear();
-            foreach (var item in MetaDrawLogic.SpectralMatchesGroupedByFile)
-            {
-                PsmStatPlotFiles.Add(item.Key);
-            }
-
-            bool isRna = MetaDrawLogic.SpectralMatchResultFilePaths.Any(p => p.EndsWith(".osmtsv", StringComparison.OrdinalIgnoreCase));
-            if (isRna)
+            if (MetaDrawLogic.SpectralMatchResultFilePaths.Any(p => p.EndsWith(".osmtsv", StringComparison.OrdinalIgnoreCase)))
             {
                 plotTypes.Remove("Histogram of Hydrophobicity scores");
                 plotTypes.Remove("Predicted RT vs. Observed RT");
             }
-
-            ToggleButtonsEnabled(true);
         }
 
         private void TextBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -1429,8 +1423,9 @@ namespace MetaMorpheusGUI
             }
         }
 
-        private void MetaDraw_OnClosing(object sender, CancelEventArgs e)
+        private async void MetaDraw_OnClosing(object sender, CancelEventArgs e)
         {
+            await DisposeAgentBridgeAsync();
             MetaDrawLogic.CleanUpResources();
         }
         
