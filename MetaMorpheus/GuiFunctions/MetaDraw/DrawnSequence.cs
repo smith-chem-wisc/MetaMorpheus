@@ -356,15 +356,15 @@ namespace GuiFunctions
                 // add the mods onto the trimmed full sequence
                 string fullSequence = baseSequence;
 
-                // Apply N-term mod if applicable
-                if (i == 0 && nTermMod != null)
-                    fullSequence = $"[{nTermMod.ModificationType}:{nTermMod.IdWithMotif}]{fullSequence}";
-
                 foreach (var mod in modDictionary
                     .Where(p => p.Key - 1 > i && p.Key <= i + 1 + baseSequence.Length))
                 {
                     fullSequence = fullSequence.Insert(mod.Key - i - 1, "[" + mod.Value.ModificationType + ":" + mod.Value.IdWithMotif + "]");
                 }
+
+                // Prepend the terminal label after inserting residue mods at base-sequence offsets.
+                if (i == 0 && nTermMod != null)
+                    fullSequence = $"[{nTermMod.ModificationType}:{nTermMod.IdWithMotif}]{fullSequence}";
 
                 // Apply C-term mod if applicable
                 if (i + residuesPerSegment >= sm.BaseSeq.Length && cTermMod != null)
