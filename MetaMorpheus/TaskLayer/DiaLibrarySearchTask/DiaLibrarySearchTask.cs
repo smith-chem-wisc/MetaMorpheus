@@ -48,12 +48,16 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
 
     /// <summary>
     /// A match as a row of AllDiaPrecursors.tsv (mzLib's <see cref="DiaPrecursorFromTsv"/>, the schema agreed with dataRepo).
-    /// The run key is the file name as given; the quantity is empty when not measured.
+    /// The run key is the file name as given. Each quantity, MS2 and MS1, carries its kind and floor (QuantProject's
+    /// DEF-DIA-KIND), and is empty for every kind but a value; a match never quantified is nothing looked at.
     /// </summary>
     internal static DiaPrecursorFromTsv PrecursorRow(DiaPrecursorMatch match, string fileName, MslLibrary library, double globalQValue,
         IReadOnlySet<string>? contaminantAccessions = null)
     {
         var entry = library.GetEntry(match.PrecursorIndex, includeFragments: false);
+        var notLooked = new PrecursorQuantity(double.NaN, PrecursorQuantityKind.NotLooked, DiaLibrarySearchEngine.QuantityFloor);
+        var ms2 = match.Ms2Quantity ?? notLooked;
+        var ms1 = match.Ms1Quantity ?? notLooked;
         return new DiaPrecursorFromTsv
         {
             FileName = fileName,
@@ -70,7 +74,12 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             ApexIrt = match.ApexIrt.Value,
             ApexRtMin = match.ApexRt.Value,
             ApexScanNumber = match.ApexScanNumber,
-            PrecursorQuantity = double.IsNaN(match.Quantity) ? null : match.Quantity,
+            PrecursorQuantity = ms2.Kind == PrecursorQuantityKind.Value ? ms2.Value : null,
+            QuantityState = ms2.Kind,
+            QuantityFloor = ms2.Floor,
+            Ms1Quantity = ms1.Kind == PrecursorQuantityKind.Value ? ms1.Value : null,
+            Ms1QuantityState = ms1.Kind,
+            Ms1QuantityFloor = ms1.Floor,
         };
     }
 
@@ -143,11 +152,34 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
 
     /// <summary>
     /// Each run's passing targets with their quantity (<see cref="DiaPrecursorMatch.Ms2Quantity"/>), from one set of fragments
-    /// per precursor chosen over every run given.
+    /// per precursor chosen over every run given: mzLib's FragmentQuantity.SelectAcrossRuns picks the
+    /// <see cref="DiaLibrarySearchParameters.QuantityFragmentCount"/> with the highest mean correlation (every scored fragment
+    /// when null), and FragmentQuantity.Quantify sums them in each run, a fragment correlating below
+    /// <see cref="DiaLibrarySearchParameters.QuantityCorrelationGate"/> there counting as not measured. A target the engine
+    /// did not read for its quantity is nothing looked at.
     /// </summary>
     public static List<List<DiaPrecursorMatch>> QuantifyAcrossRuns(IReadOnlyList<IReadOnlyList<DiaPrecursorMatch>> runs,
-        DiaLibrarySearchParameters parameters) =>
-        runs.Select(run => run.ToList()).ToList();
+        DiaLibrarySearchParameters parameters)
+    {
+        var selected = runs.SelectMany(run => run).Where(m => m.FragmentCorrelations is not null).GroupBy(m => m.PrecursorIndex)
+            .ToDictionary(precursor => precursor.Key, precursor =>
+            {
+                var correlations = precursor.Select(m => m.FragmentCorrelations!).ToList();
+                int scored = correlations[0].Length;
+                return FragmentQuantity.SelectAcrossRuns(correlations, Math.Min(parameters.QuantityFragmentCount ?? scored, scored));
+            });
+        var notLooked = new PrecursorQuantity(double.NaN, PrecursorQuantityKind.NotLooked, DiaLibrarySearchEngine.QuantityFloor);
+        return runs.Select(run => run.Select(m => m with
+        {
+            Ms2Quantity = m.FragmentAreas is { } areas && m.FragmentCorrelations is { } correlations
+                ? FragmentQuantity.Quantify(Gated(areas, correlations, parameters.QuantityCorrelationGate), selected[m.PrecursorIndex], DiaLibrarySearchEngine.QuantityFloor)
+                : notLooked,
+        }).ToList()).ToList();
+    }
+
+    /// <summary>The areas, with each fragment correlating below the gate in this run as not measured (NaN).</summary>
+    private static float[] Gated(float[] areas, float[] correlations, double gate) =>
+        gate <= 0 ? areas : areas.Select((area, f) => correlations[f] < gate ? float.NaN : area).ToArray();
 
     /// <summary>How many <see cref="PassingTargets"/> there are.</summary>
     public static int CountPassingTargets(IEnumerable<DiaPrecursorMatch> matches, double qValueThreshold) =>
@@ -263,6 +295,10 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         // runs, then target-decoy competition) pass. The headline is the distinct precursors reported; with one run the
         // global q-value is the run's, so every run-passing target is reported.
         var global = bestScores.GlobalQValues();
+        // Each passing target's quantity, from one set of fragments chosen over the runs it passed in
+        var quantified = QuantifyAcrossRuns(passing.Select(run => (IReadOnlyList<DiaPrecursorMatch>)run.Matches).ToList(), parameters);
+        for (int i = 0; i < passing.Count; i++)
+            passing[i] = (passing[i].FileName, quantified[i]);
         var rows = new List<DiaPrecursorFromTsv>();
         var reported = new HashSet<int>();
         var perRun = new List<string>();

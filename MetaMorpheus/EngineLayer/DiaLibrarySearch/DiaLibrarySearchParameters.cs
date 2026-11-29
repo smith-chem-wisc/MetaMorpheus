@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using MassSpectrometry;
 
 namespace EngineLayer.DiaLibrarySearch;
 
@@ -368,4 +369,28 @@ public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20
 
     private static int Positive(int stride) => stride >= 1 ? stride
         : throw new ArgumentOutOfRangeException(nameof(PrecursorSampleStride), stride, "The precursor sample stride must be at least 1.");
+
+    private readonly int? _quantityFragmentCount = FragmentCount(QuantityFragmentCount);
+
+    /// <exception cref="ArgumentOutOfRangeException">Fewer than FragmentQuantity.MinimumFragments.</exception>
+    public int? QuantityFragmentCount
+    {
+        get => _quantityFragmentCount;
+        init => _quantityFragmentCount = FragmentCount(value);
+    }
+
+    private readonly double _quantityCorrelationGate = Gate(QuantityCorrelationGate);
+
+    /// <exception cref="ArgumentOutOfRangeException">Outside 0 to 1, or NaN.</exception>
+    public double QuantityCorrelationGate
+    {
+        get => _quantityCorrelationGate;
+        init => _quantityCorrelationGate = Gate(value);
+    }
+
+    private static int? FragmentCount(int? count) => count is null or >= FragmentQuantity.MinimumFragments ? count
+        : throw new ArgumentOutOfRangeException(nameof(QuantityFragmentCount), count, $"A quantity is read from at least {FragmentQuantity.MinimumFragments} fragments.");
+
+    private static double Gate(double gate) => gate is >= 0 and <= 1 ? gate
+        : throw new ArgumentOutOfRangeException(nameof(QuantityCorrelationGate), gate, "A correlation gate is from 0 to 1.");
 }

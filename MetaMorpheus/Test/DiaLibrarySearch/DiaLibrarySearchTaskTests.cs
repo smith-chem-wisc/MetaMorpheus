@@ -820,7 +820,8 @@ public class DiaLibrarySearchTaskTests
             match with { Ms2Quantity = new PrecursorQuantity(double.NaN, PrecursorQuantityKind.BelowFloor, 0), Ms1Quantity = new PrecursorQuantity(42, PrecursorQuantityKind.Value, 0) },
             match,
         };
-        string path = Path.Combine(_directory, "kinds.tsv");
+        Directory.CreateDirectory(Path.Combine(_directory, "kinds"));
+        string path = Path.Combine(_directory, "kinds", "AllDiaPrecursors.tsv");
 
         new DiaPrecursorFile(path, matches.Select(m => DiaLibrarySearchTask.PrecursorRow(m, "a.mzML", library, 0.001)).ToList(), false).WriteResults(path);
         var table = new DiaPrecursorFile(path);

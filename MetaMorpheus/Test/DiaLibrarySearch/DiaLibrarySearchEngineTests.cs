@@ -1486,12 +1486,12 @@ public class DiaLibrarySearchEngineTests
     /// A target passing a run q-value of 5% carries what its quantity across runs is made from: each scored fragment's area
     /// within the peak (mzLib's FragmentQuantity.Area) and its correlation with the elution profile, and its MS1 quantity.
     /// The areas that are measurements sum to the unselected quantity, so nothing changes until a rule selects fragments.
-    /// Decoys and failing targets carry none: the candidates are too many to carry them.
+    /// Decoys and failing targets carry none: the candidates are too many to carry them. (Noise, so that decoys are scored.)
     /// </summary>
     [Test]
     public void APassingTargetCarriesItsFragmentAreasCorrelationsAndMs1Quantity()
     {
-        var run = SyntheticDiaRun.Build(100, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, withMs1: true);
+        var run = SyntheticDiaRun.Build(100, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, withMs1: true, noisePeaksPerScan: 3000);
 
         var matches = Search(run, new DiaLibrarySearchParameters());
 
