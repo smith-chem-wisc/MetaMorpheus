@@ -41,6 +41,15 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
     /// <summary>Tight co-elution counts only peaks within this fraction of the fragment tolerance (DIA-NN uses 0.45).</summary>
     private const double TightToleranceFraction = 0.45;
 
+    /// <summary>
+    /// The run q-value a target must pass to be read for its quantity (<see cref="DiaPrecursorMatch.FragmentAreas"/>): looser than
+    /// any reporting threshold, so the runs a precursor's fragments are chosen over are never fewer than those it is reported in.
+    /// </summary>
+    public const double QuantityQValue = 0.05;
+
+    /// <summary>The floor every quantity is judged against (mzLib's FragmentQuantity): 0, so only silence is below it.</summary>
+    public const double QuantityFloor = 0;
+
     /// <summary>MS1 tolerance for the precursor's elution-profile features (DIA-NN chose 17–22 ppm on PXD005573).</summary>
     /// <summary>An MS1 m/z shifted by the run's MS1 offset at <paramref name="rtMinutes"/> (<see cref="DiaLibrarySearchParameters.Ms1Offset"/>).</summary>
     private double Ms1Target(double mz, double rtMinutes) =>

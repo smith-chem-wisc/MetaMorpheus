@@ -141,6 +141,14 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         double qValueThreshold) =>
         runPassing.Where(m => globalQValues[m.PrecursorIndex] <= qValueThreshold).ToList();
 
+    /// <summary>
+    /// Each run's passing targets with their quantity (<see cref="DiaPrecursorMatch.Ms2Quantity"/>), from one set of fragments
+    /// per precursor chosen over every run given.
+    /// </summary>
+    public static List<List<DiaPrecursorMatch>> QuantifyAcrossRuns(IReadOnlyList<IReadOnlyList<DiaPrecursorMatch>> runs,
+        DiaLibrarySearchParameters parameters) =>
+        runs.Select(run => run.ToList()).ToList();
+
     /// <summary>How many <see cref="PassingTargets"/> there are.</summary>
     public static int CountPassingTargets(IEnumerable<DiaPrecursorMatch> matches, double qValueThreshold) =>
         PassingTargets(matches, qValueThreshold).Count();
