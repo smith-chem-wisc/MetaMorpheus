@@ -55,9 +55,8 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         IReadOnlySet<string>? contaminantAccessions = null)
     {
         var entry = library.GetEntry(match.PrecursorIndex, includeFragments: false);
-        var notLooked = new PrecursorQuantity(double.NaN, PrecursorQuantityKind.NotLooked, DiaLibrarySearchEngine.QuantityFloor);
-        var ms2 = match.Ms2Quantity ?? notLooked;
-        var ms1 = match.Ms1Quantity ?? notLooked;
+        var ms2 = match.Ms2Quantity ?? NotLooked;
+        var ms1 = match.Ms1Quantity ?? NotLooked;
         return new DiaPrecursorFromTsv
         {
             FileName = fileName,
@@ -168,14 +167,16 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
                 int scored = correlations[0].Length;
                 return FragmentQuantity.SelectAcrossRuns(correlations, Math.Min(parameters.QuantityFragmentCount ?? scored, scored));
             });
-        var notLooked = new PrecursorQuantity(double.NaN, PrecursorQuantityKind.NotLooked, DiaLibrarySearchEngine.QuantityFloor);
         return runs.Select(run => run.Select(m => m with
         {
             Ms2Quantity = m.FragmentAreas is { } areas && m.FragmentCorrelations is { } correlations
                 ? FragmentQuantity.Quantify(Gated(areas, correlations, parameters.QuantityCorrelationGate), selected[m.PrecursorIndex], DiaLibrarySearchEngine.QuantityFloor)
-                : notLooked,
+                : NotLooked,
         }).ToList()).ToList();
     }
+
+    /// <summary>The quantity of a match never read for one: nothing looked at.</summary>
+    private static readonly PrecursorQuantity NotLooked = new(double.NaN, PrecursorQuantityKind.NotLooked, DiaLibrarySearchEngine.QuantityFloor);
 
     /// <summary>The areas, with each fragment correlating below the gate in this run as not measured (NaN).</summary>
     private static float[] Gated(float[] areas, float[] correlations, double gate) =>
