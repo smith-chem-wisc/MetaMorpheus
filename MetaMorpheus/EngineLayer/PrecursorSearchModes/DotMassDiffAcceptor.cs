@@ -5,7 +5,7 @@ using System.Linq;
 
 namespace EngineLayer
 {
-    public class DotMassDiffAcceptor : MassDiffAcceptor
+    public class DotMassDiffAcceptor : MassDiffAcceptor, IDiscreteNotchMassDiffAcceptor
     {
         private readonly double[] AcceptableSortedMassShifts;
         private readonly int[] NotchIntegers;
@@ -57,6 +57,18 @@ namespace EngineLayer
             var mass = peptideMonoisotopicMass + AcceptableSortedMassShifts[j];
             minimum = Tolerance.GetMinimumValue(mass);
             maximum = Tolerance.GetMaximumValue(mass);
+        }
+
+        public int NotchCount => AcceptableSortedMassShifts.Length;
+
+        public int GetNotch(int j) => NotchIntegers[j];
+
+        public double GetOffset(int j) => AcceptableSortedMassShifts[j];
+
+        /// <summary> The same interval the Classic search uses (<see cref="GetAllowedPrecursorMassInterval"/>). </summary>
+        public void GetObservedMassBounds(int j, double theoreticalMass, out double minimum, out double maximum)
+        {
+            GetAllowedPrecursorMassInterval(theoreticalMass, j, out minimum, out maximum, out _);
         }
 
         public override IEnumerable<AllowedIntervalWithNotch> GetAllowedPrecursorMassIntervalsFromObservedMass(double peptideMonoisotopicMass)

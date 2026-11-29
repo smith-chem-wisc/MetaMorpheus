@@ -46,10 +46,110 @@ namespace Test
             Assert.That(oneMm.Select(o => o.Offset), Is.EqualTo(new[] { 0, 1.0029 }).Within(1e-9));
         }
 
+        /// <summary>
+        /// Glyco search takes only acceptors with discrete notches. An open acceptor, and a finite interval acceptor (which reading
+        /// window midpoints would have silently turned into one point offset), are rejected, both by the offsets and by the engine.
+        /// </summary>
         [Test]
-        public static void PrecursorMassOffsetsOf_RejectsAnOpenAcceptor()
+        public static void OpenAndIntervalAcceptors_AreRejected()
         {
+            var interval = new IntervalMassDiffAcceptor("minus1To5", new List<MzLibUtil.DoubleRange> { new MzLibUtil.DoubleRange(-1, 5) });
+            Assert.That(interval, Is.Not.InstanceOf<IDiscreteNotchMassDiffAcceptor>(), "premise: an interval acceptor has no discrete notches");
+
             Assert.Throws<MetaMorpheusException>(() => GlycoSearchEngine.PrecursorMassOffsetsOf(new OpenSearchMode()));
+            Assert.Throws<MetaMorpheusException>(() => GlycoSearchEngine.PrecursorMassOffsetsOf(interval));
+            Assert.Throws<MetaMorpheusException>(() => _ = new GlycoSearchEngine(new List<GlycoSpectralMatch>[0], new Ms2ScanWithSpecificMass[0],
+                new List<Omics.IBioPolymerWithSetMods>(), null, null, 0, new CommonParameters(), null, "OGlycan.gdb", "NGlycan.gdb",
+                GlycoSearchType.NGlycanSearch, 50, 4, false, new List<string>())
+            {
+                PrecursorMassDiffAcceptor = interval
+            });
+        }
+
+        /// <summary>
+        /// Glyco accepts a mass at a notch exactly when the Classic search does, with the same notch ID: both use the acceptor's window
+        /// around the theoretical mass plus the offset. Checked across every supported type, several masses, and ppm errors on both
+        /// sides of the tolerance edge, plus the review's case: 2,000 Da, 10 ppm, a +3 isotope shift, 0.020015 Da off.
+        /// The Classic reference is what ClassicSearchEngine.FindAcceptableScans uses: the acceptor's intervals around the theoretical mass.
+        /// </summary>
+        [Test]
+        public static void NotchAcceptance_AgreesWithClassicAtTheToleranceBoundary()
+        {
+            var tolerance = new MzLibUtil.PpmTolerance(10);
+            double[] ppmErrors = { -10.02, -10.0001, -9.9999, -5, 0, 5, 9.9999, 10.0001, 10.02 };
+            int checks = 0, accepted = 0;
+            foreach (MassDiffAcceptorType type in GlycoSearchParameters.SupportedMassDiffAcceptorTypes)
+            {
+                MassDiffAcceptor acceptor = SearchTask.GetMassDiffAcceptor(tolerance, type, null);
+                var notches = (IDiscreteNotchMassDiffAcceptor)acceptor;
+                foreach (double theoretical in new[] { 500.25, 2000.0, 4317.731 })
+                {
+                    for (int j = 0; j < notches.NotchCount; j++)
+                    {
+                        foreach (double ppm in ppmErrors)
+                        {
+                            double observed = (theoretical + notches.GetOffset(j)) * (1 + ppm * 1e-6);
+                            int[] classic = ClassicAcceptedNotches(acceptor, observed, theoretical);
+                            int[] glyco = Enumerable.Range(0, notches.NotchCount)
+                                .Where(i => GlycoSearchEngine.NotchAccepts(notches, i, observed, theoretical)).Select(i => notches.GetNotch(i)).OrderBy(n => n).ToArray();
+
+                            Assert.That(glyco, Is.EqualTo(classic), $"{type}, {theoretical} Da, notch {notches.GetNotch(j)}, {ppm} ppm: same acceptance and notch as Classic");
+                            accepted += classic.Length > 0 ? 1 : 0;
+                            checks++;
+                        }
+                    }
+                }
+            }
+            Assert.That(accepted, Is.GreaterThan(0).And.LessThan(checks), "premise: the grid holds both accepted and rejected masses");
+
+            // the review's case: Classic accepts it at notch +3 (9.992 ppm of 2,003.01 Da); measuring 10 ppm of 2,000 Da instead would not
+            var plusMinusThree = SearchTask.GetMassDiffAcceptor(tolerance, MassDiffAcceptorType.PlusOrMinusThreeMM, null);
+            var pm3Notches = (IDiscreteNotchMassDiffAcceptor)plusMinusThree;
+            double observedAtEdge = 2000.0 + 3 * C13 + 0.020015;
+            int plusThree = (int)Math.Round(3 * C13 * MassDiffAcceptor.NotchScalar);
+            Assert.That(ClassicAcceptedNotches(plusMinusThree, observedAtEdge, 2000.0), Is.EqualTo(new[] { plusThree }), "premise: Classic accepts it at notch +3");
+            Assert.That(Enumerable.Range(0, pm3Notches.NotchCount).Where(i => GlycoSearchEngine.NotchAccepts(pm3Notches, i, observedAtEdge, 2000.0))
+                .Select(i => pm3Notches.GetNotch(i)), Is.EqualTo(new[] { plusThree }));
+        }
+
+        /// <summary>
+        /// A match tied across two notches that disambiguation never resolved has no single notch q-value (QValueNotch above 1). Its
+        /// QValue Notch cell then reports the best surviving hypothesis's, exactly as the standard PSM writer does.
+        /// </summary>
+        [Test]
+        public static void QValueNotch_MatchTiedAcrossNotches_ReportsItsBestSurvivingHypothesis_AsTheStandardWriter()
+        {
+            var parameters = new CommonParameters();
+            Ms2ScanWithSpecificMass scan = LoadScans(Path.Combine(TestContext.CurrentContext.TestDirectory, "GlycoTestData", "yeast_glycan_25170.mgf"), parameters).First();
+            var peptides = new Protein("PEPTIDEKPEPTLDEK", "P_TIE")
+                .Digest(new Proteomics.ProteolyticDigestion.DigestionParams(maxMissedCleavages: 0), new List<Modification>(), new List<Modification>())
+                .OrderBy(p => p.BaseSequence).ToList();
+            Assert.That(peptides.Select(p => p.BaseSequence), Is.EqualTo(new[] { "PEPTIDEK", "PEPTLDEK" }), "premise");
+
+            var gsm = new GlycoSpectralMatch(peptides[0], 0, 10, 0, scan, parameters, new List<Omics.Fragmentation.MatchedFragmentIon>());
+            int plusOne = (int)Math.Round(C13 * MassDiffAcceptor.NotchScalar);
+            gsm.AddOrReplace(peptides[1], 10, plusOne, true, new List<Omics.Fragmentation.MatchedFragmentIon>());
+            gsm.ResolveAllAmbiguities();
+            Assert.That(gsm.Notch, Is.Null, "premise: the match is tied across notch 0 and notch +1");
+
+            // two surviving hypotheses with different notch q-values; the match-level one is unresolved (above 1)
+            var hypotheses = gsm.BestMatchingBioPolymersWithSetMods.ToList();
+            Assert.That(hypotheses.Select(h => h.Notch).OrderBy(n => n), Is.EqualTo(new[] { 0, plusOne }));
+            foreach (var h in hypotheses)
+            {
+                h.QValueNotch = h.Notch == 0 ? 0.05 : 0.01;
+                h.CumulativeTargetNotch = h.Notch == 0 ? 40 : 100;
+                h.CumulativeDecoyNotch = h.Notch == 0 ? 2 : 1;
+            }
+            gsm.FdrInfo = new EngineLayer.FdrAnalysis.FdrInfo { QValue = 0.001, QValueNotch = 2 };
+
+            int column = Array.IndexOf(GlycoSpectralMatch.GetTabSepHeaderSingle().Split('\t'), "QValue Notch");
+            string glycoCell = gsm.SingleToString().Split('\t')[column];
+            Assert.That(glycoCell, Is.EqualTo("0.010000"), "the best surviving hypothesis's notch q-value");
+
+            var standard = new Dictionary<string, string>();
+            PsmTsvWriter.AddMatchScoreData(standard, gsm);
+            Assert.That(glycoCell, Is.EqualTo(standard[Readers.SpectrumMatchFromTsvHeader.QValueNotch]), "the same value the standard PSM writer reports");
         }
 
         [Test]
@@ -228,6 +328,13 @@ namespace Test
             Assert.That(lightWithOffsets.Notch, Is.EqualTo(-(int)Math.Round(C13 * MassDiffAcceptor.NotchScalar)), "found at the -1 isotope notch");
             Assert.That(lightWithOffsets.Score, Is.EqualTo(atTrueMass.Score).Within(1e-9));
             Assert.That(NotchCell(lightWithOffsets), Is.EqualTo("-1.00335"), "the written Notch column carries the offset in Da");
+        }
+
+        /// <summary> The notches at which the Classic search accepts a theoretical mass for an observed precursor mass (its interval test), sorted. </summary>
+        private static int[] ClassicAcceptedNotches(MassDiffAcceptor acceptor, double observed, double theoretical)
+        {
+            return acceptor.GetAllowedPrecursorMassIntervalsFromTheoreticalMass(theoretical)
+                .Where(interval => interval.Contains(observed)).Select(interval => interval.Notch).OrderBy(n => n).ToArray();
         }
 
         private static Ms2ScanWithSpecificMass[] LoadScans(string spectra, CommonParameters parameters)

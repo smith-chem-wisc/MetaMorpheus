@@ -287,7 +287,9 @@ namespace EngineLayer.GlycoSearch
 
             sb.Append(FdrInfo!=null? FdrInfo.QValue.ToString() : "-1" );  sb.Append("\t");
 
-            sb.Append(FdrInfo != null ? FdrInfo.QValueNotch.ToString() : "-1"); sb.Append("\t"); // q-value among matches at the same precursor mass offset
+            // q-value among matches at the same precursor mass offset, written as the standard PSM writer writes it: a match tied across
+            // notches reports its best surviving hypothesis's
+            sb.Append(FdrInfo != null ? PsmTsvWriter.NotchFdrColumns(this, FdrInfo, false).QValueNotch : "-1"); sb.Append("\t");
 
             sb.Append("0" + "\t"); //This is space for PEP
 
