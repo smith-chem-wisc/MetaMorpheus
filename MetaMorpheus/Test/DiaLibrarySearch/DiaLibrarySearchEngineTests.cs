@@ -898,7 +898,9 @@ public class DiaLibrarySearchEngineTests
     /// instead of taking the nearest MS1 scan. On PXD071205's 5-min Astral runs MS1 comes every 0.74 s and a window's MS2
     /// every 1.06 s, so the nearest scan drops a third of the MS1 points and sits up to half an MS1 interval off. Only MS1
     /// features change. On by default since 2026-11-17 (two-seed means at a matched paired entrapment FDP of 1%: PXD022589 HF-X
-    /// +1.2%, PXD005573 1 h +1.4%; species arm +0.64% / +0.38%; DIA-NN's own list up on both).
+    /// +1.2%, PXD005573 1 h +1.4%; species arm +0.64% / +0.38%; DIA-NN's own list up on both). The two features that ask
+    /// whether the nearest MS1 scan found the M0 still ask that scan: the M0 mass error, which is that scan's, and the
+    /// peak's MS1 points.
     /// </summary>
     [Test]
     public void Ms1TracesCanBeInterpolatedToTheMs2ScanTimes()
@@ -919,6 +921,8 @@ public class DiaLibrarySearchEngineTests
         var others = Enumerable.Range(0, DiaPrecursorMatch.FeatureNames.Length).Where(c => !DiaPrecursorMatch.FeatureNames[c].StartsWith("Ms1")).ToList();
         var changed = others.Where(c => shared.Any(k => interpolated[k][c] != nearest[k][c])).Select(c => DiaPrecursorMatch.FeatureNames[c]);
         Assert.That(changed, Is.Empty, "only MS1 features change");
+        foreach (string name in new[] { "Ms1PeakMassErrorPpm", "Ms1PeakPointFraction" })
+            Assert.That(shared.Select(k => interpolated[k][Column(name)]), Is.EqualTo(shared.Select(k => nearest[k][Column(name)])), $"{name} reads the nearest scan's own M0");
     }
 
     /// <summary>

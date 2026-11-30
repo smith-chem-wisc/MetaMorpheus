@@ -274,10 +274,13 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         double windowSignal = summed.Sum();
 
         // The precursor's MS1 traces, monoisotopic and M+1, in the MS1 scan nearest each reachable MS2 scan
-        double[]? ms1Mono = null, ms1Isotope = null, ms1MonoTight = null, ms1MonoPpm = null, ms1Isotope2 = null;
+        double[]? ms1Mono = null, ms1Isotope = null, ms1MonoTight = null, ms1MonoPpm = null, ms1Isotope2 = null, ms1MonoNearest = null;
         if (_ms1Index is not null)
         {
             ms1Mono = new double[reachable.Length];
+            // The nearest MS1 scan's own M0, which Ms1InterpolatedTraces replaces in ms1Mono: the M0 mass error (that scan's)
+            // and the peak's MS1 points ask whether that scan found it
+            ms1MonoNearest = _parameters.Ms1InterpolatedTraces ? new double[reachable.Length] : ms1Mono;
             ms1Isotope = new double[reachable.Length];
             // Ms1TightCorrelation: the M0 trace again, keeping only peaks within half the MS1 tolerance (the closest peak is
             // the one found, so any peak that close would be it)
@@ -296,7 +299,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 int ms1 = NearestMs1(scanRt);
                 double monoMz = Ms1Target(candidate.PrecursorMz, scanRt);
                 var mono = _ms1Index.GetIndexedPeak(monoMz, ms1, Ms1Tolerance);
-                ms1Mono[k] = mono?.Intensity ?? 0;
+                ms1Mono[k] = ms1MonoNearest[k] = mono?.Intensity ?? 0;
                 if (ms1MonoPpm is not null && ms1Isotope2 is not null)
                 {
                     ms1MonoPpm[k] = mono is null ? 0 : Math.Abs(mono.M - monoMz) / monoMz * 1e6;
@@ -576,10 +579,10 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                     // Intensity-weighted M0 mass error over the window; the full tolerance when no M0 was found there
                     double weighted = 0, weights = 0;
                     for (int s = from; s <= to; s++)
-                        if (ms1Mono[s] > 0)
+                        if (ms1MonoNearest![s] > 0)
                         {
-                            weighted += ms1Mono[s] * ms1MonoPpm[s];
-                            weights += ms1Mono[s];
+                            weighted += ms1MonoNearest[s] * ms1MonoPpm[s];
+                            weights += ms1MonoNearest[s];
                         }
                     ms1PeakMassError = weights > 0 ? weighted / weights : Ms1Tolerance.Value;
                     ms1Isotope2Correlation = FragmentCoElution.CorrelationsTo([ms1Isotope2], ms1Reference, from, to)[0];
@@ -692,7 +695,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                         continue;
                     lastMs1 = ms1Scan;
                     ms1Scans++;
-                    if (ms1Mono[s] > 0)
+                    if (ms1MonoNearest![s] > 0)
                         ms1Seen++;
                 }
                 ms1PeakPointFraction = ms1Scans > 0 ? (double)ms1Seen / ms1Scans : 0;
