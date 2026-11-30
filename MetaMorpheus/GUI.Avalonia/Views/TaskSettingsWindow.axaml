@@ -86,8 +86,12 @@
               <NumericUpDown Value="{Binding ScoreCutoff}" Minimum="1" Increment="1" Width="120" />
             </StackPanel>
             <StackPanel Classes="row">
-              <TextBlock Classes="label" Text="q-value threshold" Width="150" />
-              <NumericUpDown Value="{Binding QValueThreshold}" Minimum="0" Maximum="1" Increment="0.01" Width="120" />
+              <TextBlock Classes="label" Text="Identification filter" Width="150" />
+              <ComboBox ItemsSource="{Binding IdentificationFilters}" SelectedItem="{Binding IdentificationFilter}" Width="160" />
+            </StackPanel>
+            <StackPanel Classes="row">
+              <TextBlock Classes="label" Text="Filter threshold" Width="150" />
+              <NumericUpDown Value="{Binding FilterThreshold}" Minimum="0" Maximum="1" Increment="0.01" Width="120" />
             </StackPanel>
             <StackPanel Classes="row">
               <TextBlock Classes="label" Text="Max threads per file" Width="150" />

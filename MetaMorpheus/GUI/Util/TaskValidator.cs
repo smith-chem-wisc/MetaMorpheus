@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Windows;
+using TaskLayer;
+using GuiFunctions.Util;
 
 namespace MetaMorpheusGUI
 {
@@ -35,8 +37,7 @@ namespace MetaMorpheusGUI
             string numberOfDatabaseSearches,
             string maxModsPerPeptide,
             string maxFragmentMass,
-            string qValueFilter,
-            string pepqValueFilter,
+            string filterThreshold,
             string minInternalIonLength
             )
         {
@@ -64,7 +65,7 @@ namespace MetaMorpheusGUI
                 (CheckNumberOfDatabasePartitions(numberOfDatabaseSearches)),
                 (CheckMaxModsPerPeptide(maxModsPerPeptide)),
                 (CheckMaxFragementMass(maxFragmentMass)),
-                (CheckQValueFilters(qValueFilter, pepqValueFilter)),
+                (CheckFilterThreshold(filterThreshold)),
                 (CheckMinInternalFragmentIonLength(minInternalIonLength))
             };
 
@@ -86,6 +87,22 @@ namespace MetaMorpheusGUI
 
         #region Check Task Validity
 
+        /// <summary>
+        /// Checks, before a run, that a task's digestion settings do not ask for seed peptides the task cannot use (see
+        /// <see cref="MetaMorpheusTask.GetSeedDigestionRefusal"/>). Unlike the checks above, this takes the task itself: a task
+        /// loaded from a settings file never passes through a task window.
+        /// </summary>
+        public static bool CheckDigestionSearchMode(MetaMorpheusTask task, string taskName)
+        {
+            string refusal = task.GetSeedDigestionRefusal(taskName);
+            if (refusal != null)
+            {
+                MessageBox.Show(refusal);
+                return false;
+            }
+            return true;
+        }
+
         public static string MaxValueConversion(string text)
         {
             if (string.IsNullOrEmpty(text))
@@ -93,6 +110,16 @@ namespace MetaMorpheusGUI
                 text = int.MaxValue.ToString();
             }
             return text;
+        }
+
+        public static bool CheckRetentionTimeRange(string minimumText, string maximumText, out double minimum, out double maximum)
+        {
+            if (!RetentionTimeRangeParser.TryParse(minimumText, maximumText, out minimum, out maximum, out string errorMessage))
+            {
+                MessageBox.Show(errorMessage, "Invalid retention time", MessageBoxButton.OK, MessageBoxImage.Error);
+                return false;
+            }
+            return true;
         }
 
         public static bool CheckDeconvolutionMaxAssumedChargeState(string text)
@@ -308,28 +335,26 @@ namespace MetaMorpheusGUI
             return true;
         }
 
-        public static bool CheckQValueFilters(string qValue, string pepqValue)
+        /// <summary>
+        /// Checks the identification filter's one threshold (<see cref="TaskWindowIdentificationFilter.ThresholdError"/>): above
+        /// 0 and at most 1. At 1, which keeps every match, it warns and lets the user go back. Null, from a window that does not
+        /// show the filter, passes.
+        /// </summary>
+        public static bool CheckFilterThreshold(string filterThreshold)
         {
-            // for non-search tasks that do not use this for output filtering
-            if (qValue == null && pepqValue == null)
+            if (filterThreshold == null)
             {
                 return true;
             }
-            else if (pepqValue.Equals("") && !qValue.Equals(""))
+            if (TaskWindowIdentificationFilter.ThresholdError(filterThreshold) is string error)
             {
-                if (!double.TryParse(qValue, NumberStyles.Any, CultureInfo.InvariantCulture, out double qValueOut) || qValueOut < 0 || qValueOut > 1)
-                {
-                    MessageBox.Show("The q-value cutoff must be a number between 0 and 1");
-                    return false;
-                }
+                MessageBox.Show(error);
+                return false;
             }
-            else if (!pepqValue.Equals("") && qValue.Equals(""))
+            if (TaskWindowIdentificationFilter.ThresholdWarning(filterThreshold) is string warning)
             {
-                if (!double.TryParse(pepqValue, NumberStyles.Any, CultureInfo.InvariantCulture, out double pepqValueOut) || pepqValueOut < 0 || pepqValueOut > 1)
-                {
-                    MessageBox.Show("The q-value cutoff must be a number between 0 and 1");
-                    return false;
-                }
+                return MessageBox.Show(warning + "\n\nSave it anyway?", "Identification filter at 1", MessageBoxButton.OKCancel, MessageBoxImage.Warning)
+                    == MessageBoxResult.OK;
             }
             return true;
         }

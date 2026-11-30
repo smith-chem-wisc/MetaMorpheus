@@ -12,6 +12,14 @@ using System.Text.RegularExpressions;
 using EngineLayer.DatabaseLoading;
 using Omics.Modifications;
 using TaskLayer;
+using TaskLayer.ParallelSearch;
+// Aliased rather than imported: `using Readers` collides with IO.ThermoRawFileReader over
+// ThermoRawFileReaderLicence, which this file uses, and CS0104 is not worth a whole namespace.
+using SdrfQuantAudit = Readers.SdrfQuantAudit;
+using SdrfQuantAuditor = Readers.SdrfQuantAuditor;
+using SdrfSearchDesign = Readers.SdrfSearchDesign;
+using SdrfSearchDesignOptions = Readers.SdrfSearchDesignOptions;
+using MzLibIsobaricMassTag = Omics.Modifications.IsobaricMassTag;
 
 namespace MetaMorpheusCommandLine
 {
@@ -87,6 +95,12 @@ namespace MetaMorpheusCommandLine
                 GlobalVariables.UserSpecifiedDataDir = settings.CustomDataDirectory;
             }
 
+            // subscribed before startup so that what startup notices, such as a custom protease that
+            // collided with a built-in, reaches the console; WarnHandler reads the verbosity from here.
+            // Removed first so that calling Run more than once in a process does not print it twice.
+            CommandLineSettings = settings;
+            GlobalVariables.WarnHandler -= WarnHandler;
+            GlobalVariables.WarnHandler += WarnHandler;
             GlobalVariables.SetUpGlobalVariables();
 
             if (settings.Verbosity == CommandLineSettings.VerbosityType.minimal || settings.Verbosity == CommandLineSettings.VerbosityType.normal)
@@ -119,6 +133,16 @@ namespace MetaMorpheusCommandLine
                 CommandLineSettings.GenerateDefaultTaskTomls(settings.OutputFolder);
 
                 return errorCode;
+            }
+
+            if (settings.AuditSdrf != null)
+            {
+                return AuditSdrf(settings, Console.Out);
+            }
+
+            if (settings.SdrfDesign != null)
+            {
+                return WriteDesignFromSdrf(settings, Console.Out);
             }
 
             // --acceptThermoLicence records the agreement without asking for it, for the situations that
@@ -248,6 +272,16 @@ namespace MetaMorpheusCommandLine
                         taskList.Add(("Task" + (i + 1) + "AveragingTask", AveragingTask));
                         break;
 
+                    case "ParallelSearch":
+                        var parallelSearchTask = Toml.ReadFile<ParallelSearchTask>(filePath, MetaMorpheusTask.tomlConfig);
+                        taskList.Add(("Task" + (i + 1) + "ParallelSearchTask", parallelSearchTask));
+                        break;
+
+                    case "DiaLibrarySearch":
+                        var DiaTask = Toml.ReadFile<DiaLibrarySearchTask>(filePath, MetaMorpheusTask.tomlConfig);
+                        taskList.Add(("Task" + (i + 1) + "DiaLibrarySearchTask", DiaTask));
+                        break;
+
                     default:
                         if (settings.Verbosity == CommandLineSettings.VerbosityType.minimal || settings.Verbosity == CommandLineSettings.VerbosityType.normal)
                         {
@@ -265,6 +299,25 @@ namespace MetaMorpheusCommandLine
                 .Where(p => p.Item2.TaskType == MyTask.Search)
                 .Select(p => (SearchTask)p.Item2);
 
+            bool reportToConsole = settings.Verbosity == CommandLineSettings.VerbosityType.minimal
+                || settings.Verbosity == CommandLineSettings.VerbosityType.normal;
+
+            // An SDRF beside the spectra files makes the design, before the design check reads it; the runner hands the
+            // SDRF to the search tasks for this run only.
+            int sdrfExitCode = ResolveSdrfDesign(
+                Directory.GetParent(startingRawFilenameList.First()).FullName,
+                startingRawFilenameList,
+                taskList.Where(p => p.Item2.TaskType == MyTask.Search).Select(p => (p.Item1, (SearchTask)p.Item2)).ToList(),
+                settings,
+                searchTasks.Any(p => p.SearchParameters.Normalize),
+                reportToConsole,
+                out SdrfForRun runSdrf);
+
+            if (sdrfExitCode != 0)
+            {
+                return sdrfExitCode;
+            }
+
             int designExitCode = ResolveExperimentalDesign(
                 Directory.GetParent(startingRawFilenameList.First()).FullName,
                 startingRawFilenameList,
@@ -277,7 +330,17 @@ namespace MetaMorpheusCommandLine
                 return designExitCode;
             }
 
-            EverythingRunnerEngine a = new EverythingRunnerEngine(taskList, startingRawFilenameList, startingXmlDbFilenameList, settings.OutputFolder);
+            // a task whose digestion gives seed peptides it cannot use would finish with far fewer, wrong identifications
+            int digestionExitCode = RefuseSeedDigestion(taskList, Console.Out,
+                settings.Verbosity == CommandLineSettings.VerbosityType.minimal
+                    || settings.Verbosity == CommandLineSettings.VerbosityType.normal);
+            if (digestionExitCode != 0)
+            {
+                return digestionExitCode;
+            }
+
+            EverythingRunnerEngine a = new EverythingRunnerEngine(taskList, startingRawFilenameList, startingXmlDbFilenameList, settings.OutputFolder,
+                runSdrf);
 
             try
             {
@@ -300,6 +363,29 @@ namespace MetaMorpheusCommandLine
             }
 
             return errorCode;
+        }
+
+        /// <summary>
+        /// Refuses the run when a task's digestion settings ask for seed peptides the task cannot use (see
+        /// <see cref="MetaMorpheusTask.GetSeedDigestionRefusal"/>). Checked for every task before any runs, as the GUI's Run
+        /// button does, and returns the process exit code: 0 to carry on, 6 to stop.
+        /// </summary>
+        /// <param name="print">Whether to write the reason to <paramref name="output"/>; the run is refused either way.</param>
+        public static int RefuseSeedDigestion(List<(string, MetaMorpheusTask)> taskList, TextWriter output, bool print)
+        {
+            foreach (var (taskName, task) in taskList)
+            {
+                string refusal = task.GetSeedDigestionRefusal(taskName);
+                if (refusal != null)
+                {
+                    if (print)
+                    {
+                        output.WriteLine(refusal);
+                    }
+                    return 6;
+                }
+            }
+            return 0;
         }
 
         /// <summary>
@@ -327,91 +413,32 @@ namespace MetaMorpheusCommandLine
             write ??= Console.WriteLine;
             readLine ??= Console.ReadLine;
 
-            string pathToExperDesign = Path.Combine(designDirectory, GlobalVariables.ExperimentalDesignFileName);
-            string pathToTmtDesign = Path.Combine(designDirectory, GlobalVariables.TmtExperimentalDesignFileName);
+            // The rule is shared with the GUI's Run button (EngineLayer.ExperimentalDesignCheck); this only shows it.
+            var check = ExperimentalDesignCheck.Check(designDirectory, startingRawFilenameList, normalizationRequested);
 
-            bool hasClassicDesign = File.Exists(pathToExperDesign);
-            bool hasTmtDesign = File.Exists(pathToTmtDesign);
-
-            // Only one may be present. Two files carrying replicate structure can drift apart, and
-            // nothing here could say which of them the user meant.
-            if (hasClassicDesign && hasTmtDesign)
+            if (check.Verdict != ExperimentalDesignVerdict.AskToContinueWithoutDesign)
             {
                 if (reportToConsole)
                 {
-                    write("Both ExperimentalDesign and TmtDesign.txt were found. Only one design file type may be present.");
-                }
-
-                return 5;
-            }
-
-            if (!hasClassicDesign && !hasTmtDesign)
-            {
-                // A design is optional until something needs it. Normalization is that something.
-                if (normalizationRequested)
-                {
-                    if (reportToConsole)
+                    foreach (string message in check.Messages)
                     {
-                        write("No experimental design file present. Normalization requires a design (ExperimentalDesign.tsv or TmtDesign.txt).");
-                    }
-
-                    return 5;
-                }
-
-                return 0;
-            }
-
-            string designPath = hasClassicDesign ? pathToExperDesign : pathToTmtDesign;
-            List<string> errors;
-
-            if (hasClassicDesign)
-            {
-                ExperimentalDesign.ReadExperimentalDesign(designPath, startingRawFilenameList, out errors);
-            }
-            else
-            {
-                TmtExperimentalDesign.Read(designPath, startingRawFilenameList, out errors);
-            }
-
-            if (!errors.Any())
-            {
-                if (reportToConsole)
-                {
-                    write("Read " + Path.GetFileName(designPath) + " successfully");
-                }
-
-                return 0;
-            }
-
-            // Normalizing against a design that could not be read would silently produce different
-            // numbers, so this is the one case that cannot be recovered from.
-            if (normalizationRequested)
-            {
-                if (reportToConsole)
-                {
-                    foreach (string error in errors)
-                    {
-                        write(error);
+                        write(message);
                     }
                 }
 
-                return 5;
+                return check.Verdict == ExperimentalDesignVerdict.Proceed ? 0 : 5;
             }
 
-            // Otherwise the run continues without reading the design, leaving the file alone. It used
-            // to be deleted -- silently at verbosity none, and on a y/n whose question was about
-            // continuing rather than about deletion. Deleting an input the user cannot be asked about
-            // is a lot to infer from a verbosity flag, and #2256 is a user who lost their design that
-            // way. The GUI side stops deleting in #2780; the CLI and the GUI have to agree about
-            // whether a design that fails to parse is the user's file or ours to discard.
+            // An unreadable design nothing needs: the run may continue without it, and the file is left alone. It used to
+            // be deleted -- silently at verbosity none, and on a y/n whose question was about continuing rather than about
+            // deletion (#2256). At verbosity none there is nobody to ask, so the run continues.
             if (!reportToConsole)
             {
                 return 0;
             }
 
-            write((hasClassicDesign ? "An experimental design file" : "A TMT design file")
-                + " was found, but an error occurred reading it. Continue without an experimental design? y/n");
-            write("First error: " + errors.First());
+            write(check.Question + " y/n");
+            write("First error: " + check.Errors.First());
 
             string answer = readLine();
             if (answer?.ToLowerInvariant() == "y" || answer?.ToLowerInvariant() == "yes")
@@ -421,6 +448,106 @@ namespace MetaMorpheusCommandLine
 
             return 5;
         }
+
+        /// <summary>
+        /// The automatic design for a command-line run (<see cref="SdrfAutomaticDesign.Resolve"/>, shared with the GUI),
+        /// shown on the console. A design that cannot be made from the SDRF is handled as
+        /// <see cref="ResolveExperimentalDesign"/> handles a design file it cannot read (QuantProject's oracle verdict,
+        /// 2026-11-07): with normalization asked for, every reason and exit 5; at verbosity none, the run continues; otherwise
+        /// every reason and a y/n prompt to continue without a design. A design MetaMorpheus wrote before that no longer fits
+        /// and could not be removed (<see cref="SdrfDesignOutcome.StopsTheRun"/>) stops the run with exit 5 whatever its
+        /// normalization and verbosity, with no prompt. Runs before <see cref="ResolveExperimentalDesign"/>,
+        /// which then reads the design written here exactly as it reads one the user wrote. The search tasks are not
+        /// changed: the SDRF comes back as <paramref name="runSdrf"/>, for the runner to hand them for this run only.
+        /// </summary>
+        /// <param name="designDirectory">The folder of the first spectra file, where a run reads its design.</param>
+        /// <param name="startingRawFilenameList">Full paths of the spectra files this run will search.</param>
+        /// <param name="searchTasks">The run's search tasks, by name; the design serves them all.</param>
+        /// <param name="settings">The command line, for the --sdrf... switches.</param>
+        /// <param name="normalizationRequested">True when any search task normalizes, which makes a design mandatory.</param>
+        /// <param name="reportToConsole">True at minimal or normal verbosity.</param>
+        /// <param name="runSdrf">The SDRF beside the spectra files, for <see cref="EverythingRunnerEngine"/>; null with none.</param>
+        /// <param name="write">Console writer; defaults to <see cref="Console.WriteLine(string)"/>.</param>
+        /// <param name="readLine">Console reader; defaults to <see cref="Console.ReadLine"/>.</param>
+        /// <returns>0 to carry on, 5 to stop.</returns>
+        public static int ResolveSdrfDesign(
+            string designDirectory,
+            List<string> startingRawFilenameList,
+            IReadOnlyList<(string Name, SearchTask Task)> searchTasks,
+            CommandLineSettings settings,
+            bool normalizationRequested,
+            bool reportToConsole,
+            out SdrfForRun runSdrf,
+            Action<string> write = null,
+            Func<string> readLine = null)
+        {
+            write ??= Console.WriteLine;
+            readLine ??= Console.ReadLine;
+
+            var outcome = SdrfAutomaticDesign.Resolve(designDirectory, startingRawFilenameList, searchTasks,
+                new SdrfDesignStatements
+                {
+                    ConditionColumns = settings.SdrfConditionColumns?.ToList() ?? new List<string>(),
+                    SingleCondition = settings.SdrfSingleCondition,
+                    UnknownFactorIsOwnCondition = settings.SdrfUnknownFactorIsCondition,
+                    PlexColumn = settings.SdrfPlexColumn,
+                    PlexPattern = settings.SdrfPlexPattern,
+                    SinglePlex = settings.SdrfSinglePlex,
+                },
+                CommandLineWording);
+            runSdrf = outcome.RunSdrf;
+
+            if (reportToConsole)
+            {
+                foreach (string message in outcome.Messages)
+                {
+                    write(message);
+                }
+            }
+
+            if (outcome.Refusal == null)
+            {
+                return 0;
+            }
+
+            // A design MetaMorpheus wrote before that no longer fits, still there: going on "without a design" would read it
+            // and quantify with it, so there is nothing to ask (Alexander-Sol's review of #2980).
+            if (outcome.StopsTheRun)
+            {
+                if (reportToConsole)
+                {
+                    write(outcome.Refusal + " The design MetaMorpheus wrote from the SDRF before could not be removed, and a run "
+                        + "that went on would quantify with it, so the run stops.");
+                }
+                return 5;
+            }
+
+            if (normalizationRequested)
+            {
+                if (reportToConsole)
+                {
+                    write(outcome.Refusal + " Normalization needs an experimental design, so the run stops. No design was written.");
+                }
+                return 5;
+            }
+
+            if (!reportToConsole)
+            {
+                return 0;
+            }
+
+            write(outcome.Refusal + " Continue without an experimental design? y/n");
+            string answer = readLine();
+            return answer?.ToLowerInvariant() == "y" || answer?.ToLowerInvariant() == "yes" ? 0 : 5;
+        }
+
+        /// <summary>How the command line names the ways to state a grouping: its switches.</summary>
+        private static readonly SdrfDesignWording CommandLineWording = new()
+        {
+            ReportHint = SwitchesTheReportNames,
+            HowToStateAnotherGrouping = "Give --sdrfCondition, --sdrfSingleCondition or --sdrfUnknownFactorIsCondition to state another, "
+                + "or delete the design file to make it again from every factor value column.",
+        };
 
         private static void WriteMultiLineIndented(string toWrite)
         {
@@ -466,6 +593,189 @@ namespace MetaMorpheusCommandLine
             {
                 WriteMultiLineIndented("Finished writing file: " + e.WrittenFile);
             }
+        }
+
+        /// <summary>
+        /// Carries out --sdrfDesign: reads the SDRF for exactly the -s files with mzLib's SdrfSearchDesign, and writes
+        /// ExperimentalDesign.tsv (label-free) or TmtDesign.txt (with --sdrfTag) beside the first spectra file, which is
+        /// where a run given the same -s looks for it (ResolveExperimentalDesign).
+        ///
+        /// SdrfSearchDesign is the one reading every SDRF route shares, so a pipeline that checks an SDRF before a search
+        /// (PXReprise) and this switch cannot disagree about it: it restricts the SDRF to the searched files with
+        /// SdrfSearchScope (a row naming X.raw stands for a search of X.mzML, X-calib.mzML or X-averaged.mzML), then reads
+        /// the kept rows with the label-free or isobaric reader, whose rules decide the design. Its report says what the
+        /// join set aside and what the reader added, noted or refused.
+        ///
+        /// Refuses rather than writes anything MetaMorpheus would reject, because an invalid design is worse than none: a
+        /// run finding one skips quantification with only a warning. The report is printed whatever the verbosity, as for
+        /// --auditSdrf: it is what was asked for, and it is the only record of a biological replicate number added where
+        /// the SDRF gives none.
+        /// </summary>
+        /// <returns>0 when the design was written; 4 when the SDRF could not be read; 5 when the design was refused or a
+        /// design file is already there.</returns>
+        public static int WriteDesignFromSdrf(CommandLineSettings settings, TextWriter output)
+        {
+            // -o is not honoured: a design anywhere else is one the run never reads. Said rather than
+            // dropped silently, because "Wrote <path>" alone would read as -o having been obeyed.
+            if (settings.OutputFolder != null)
+            {
+                output.WriteLine("-o is ignored with --sdrfDesign: the design is written beside the first spectra file, where a run looks for it.");
+            }
+
+            string designDirectory = Directory.GetParent(Path.GetFullPath(settings.Spectra.First())).FullName;
+            bool isobaric = settings.SdrfTag != null;
+            string designPath = Path.Combine(designDirectory,
+                isobaric ? GlobalVariables.TmtExperimentalDesignFileName : GlobalVariables.ExperimentalDesignFileName);
+
+            // Never overwrite a design: it may be the user's own, and a run with both kinds present exits 5.
+            foreach (string existing in new[]
+                     {
+                         Path.Combine(designDirectory, GlobalVariables.ExperimentalDesignFileName),
+                         Path.Combine(designDirectory, GlobalVariables.TmtExperimentalDesignFileName)
+                     })
+            {
+                if (File.Exists(existing))
+                {
+                    output.WriteLine("A design file is already there, and it is not overwritten: " + existing);
+                    return 5;
+                }
+            }
+
+            // validated already, so a kit given is one MetaMorpheus knows
+            MzLibIsobaricMassTag tag = null;
+            if (isobaric)
+            {
+                MzLibIsobaricMassTag.TryGetIsobaricMassTag(settings.SdrfTag, out tag);
+            }
+
+            var design = SdrfSearchDesign.Read(settings.SdrfDesign, settings.Spectra.Select(Path.GetFullPath).ToList(),
+                SdrfDesignOptions(settings, tag));
+
+            output.WriteLine(design.Report());
+            output.Write(SdrfAutomaticDesign.DefaultPlexNote(design, tag != null,
+                SdrfAutomaticDesign.PlexIsStated(settings.SdrfPlexColumn, settings.SdrfPlexPattern, settings.SdrfSinglePlex)));
+
+            if (!design.IsValid)
+            {
+                output.WriteLine("No design file was written.");
+
+                output.Write(SwitchesTheReportNames(design));
+
+                // Neither the join nor a reader ran only when the file itself could not be read: the settings were
+                // checked before, so the other such refusals (no searched file, a plex source without a kit) cannot
+                // arise here. Told apart by what ran, never by the report's words.
+                return design.LabelFree is null && design.Isobaric is null && design.Scoping is null ? 4 : 5;
+            }
+
+            // MetaMorpheus has no TMT16 multiplex label: TMTpro 16-plex is searched with TMT18, the same
+            // reagent. TmtDesign.txt names no kit, and TMT16's channels are TMT18's first sixteen, so the
+            // file is one a TMT18 run reads as is. Said, so the search is not set to a label that is not there.
+            if (tag?.TagType == Omics.Modifications.IsobaricMassTagType.TMT16)
+            {
+                output.WriteLine(Tmt16Note);
+            }
+
+            design.WriteDesign(designPath);
+            output.WriteLine("Wrote " + designPath);
+            return 0;
+        }
+
+        /// <summary>
+        /// MetaMorpheus has no TMT16 multiplex label: TMTpro 16-plex is searched with TMT18, the same reagent. TmtDesign.txt
+        /// names no kit, and TMT16's channels are TMT18's first sixteen, so the file is one a TMT18 run reads as is. Said, so
+        /// the search is not set to a label that is not there.
+        /// </summary>
+        private const string Tmt16Note = SdrfAutomaticDesign.Tmt16Note;
+
+        /// <summary>
+        /// Where a refusal can be answered by stating a grouping, mzLib's report names its option; this says which switch
+        /// that is, one line each, or nothing. Only whether a line is printed hangs on the report's words.
+        /// </summary>
+        private static string SwitchesTheReportNames(SdrfSearchDesign design)
+        {
+            var lines = new System.Text.StringBuilder();
+            foreach (var (option, sw) in new[]
+                     {
+                         (nameof(SdrfSearchDesignOptions.SingleCondition), "--sdrfSingleCondition"),
+                         (nameof(SdrfSearchDesignOptions.UnknownFactorIsOwnCondition), "--sdrfUnknownFactorIsCondition"),
+                     })
+            {
+                if (design.Refusals.Any(r => r.Contains("(" + option + ")")))
+                {
+                    lines.AppendLine($"On the command line, {option} is {sw}.");
+                }
+            }
+            return lines.ToString();
+        }
+
+        /// <summary>
+        /// What the command line tells SdrfSearchDesign that the SDRF alone cannot say: the kit and where each file's plex
+        /// is written (isobaric only), and how the condition is built. The condition columns are passed as given, and
+        /// mzLib names them: 'genotype' is 'factor value[genotype]', the 'factor value[' prefix in any case is the
+        /// specification's, and any other name with a '[' (such as 'characteristics[cell type]') is that column. With
+        /// none, every factor value column makes the condition. A single condition and files whose factor nobody stated
+        /// are groupings only the user can state (ruled 2026-11-11): never defaults.
+        /// </summary>
+        private static SdrfSearchDesignOptions SdrfDesignOptions(CommandLineSettings settings, MzLibIsobaricMassTag tag)
+        {
+            // An isobaric SDRF's plex: the switch given, else the SDRF's comment[plex] (ruled 2026-11-13).
+            var plex = tag != null
+                ? SdrfAutomaticDesign.PlexSource(settings.SdrfDesign, settings.SdrfPlexColumn, settings.SdrfPlexPattern, settings.SdrfSinglePlex)
+                : (settings.SdrfPlexColumn, settings.SdrfPlexPattern, settings.SdrfSinglePlex);
+            return new SdrfSearchDesignOptions
+            {
+                Tag = tag,
+                PlexColumn = plex.Item1,
+                PlexFileNamePattern = plex.Item2,
+                SinglePlex = plex.Item3,
+                ConditionColumns = settings.SdrfConditionColumns?.ToList(),
+                SingleCondition = settings.SdrfSingleCondition,
+                UnknownFactorIsOwnCondition = settings.SdrfUnknownFactorIsCondition,
+            };
+        }
+
+        /// <summary>
+        /// Prints what one SDRF document says about quantification, and runs nothing else.
+        ///
+        /// The failure this exists to catch is silent. A file whose comment[label] names the reagent kit
+        /// ("TMT10plex" on every row) rather than the channel parses cleanly and validates cleanly, and
+        /// then yields one channel for a ten-channel experiment. So does a file with two rows per
+        /// (data file, channel), or one that declares no isobaric modification at all. None of that is a
+        /// structural defect, so the SDRF validator is right not to report it -- it is a defect in what
+        /// the annotation MEANS, and the only way a user finds out today is a wrong number downstream.
+        ///
+        /// All the reading is mzLib's SdrfQuantAuditor; this prints its report. Scoped to every SDRF
+        /// rather than to TMT, because "this is not an isobaric experiment" is a useful answer to get.
+        /// </summary>
+        /// <returns>0 when the report was written, 4 when the document could not be read.</returns>
+        public static int AuditSdrf(CommandLineSettings settings, TextWriter output)
+        {
+            SdrfQuantAudit audit;
+
+            try
+            {
+                audit = SdrfQuantAuditor.Audit(settings.AuditSdrf, settings.AuditDataDirectory);
+            }
+            catch (Exception e)
+            {
+                // The auditor does not throw on a document it can read; getting here means it could not
+                // be read at all -- not an SDRF, truncated, locked. Reported with the path, because the
+                // usual cause is pointing at the wrong file.
+                if (settings.Verbosity == CommandLineSettings.VerbosityType.minimal || settings.Verbosity == CommandLineSettings.VerbosityType.normal)
+                {
+                    output.WriteLine("The SDRF file could not be read: " + settings.AuditSdrf
+                                     + Environment.NewLine + e.Message);
+                }
+
+                return 4;
+            }
+
+            // Written whatever the verbosity, including 'none'. -v suppresses MetaMorpheus talking about
+            // itself; the report is the thing that was asked for, and a run that produced it silently
+            // would have produced nothing at all.
+            output.WriteLine(audit.ToReport());
+
+            return 0;
         }
 
         /// <summary>

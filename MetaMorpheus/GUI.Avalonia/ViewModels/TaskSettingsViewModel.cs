@@ -5,6 +5,7 @@ using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using EngineLayer;
 using EngineLayer.GlycoSearch;
+using EngineLayer.SpectrumMatch;
 using MassSpectrometry;
 using MzLibUtil;
 using Omics.Digestion;
@@ -52,7 +53,8 @@ internal sealed partial class TaskSettingsViewModel : ObservableObject
     [ObservableProperty] private int _maxModificationIsoforms = 1024;
     [ObservableProperty] private int _maxModsPerPeptide = 2;
     [ObservableProperty] private double _scoreCutoff = 5;
-    [ObservableProperty] private double _qValueThreshold = 0.01;
+    [ObservableProperty] private FilterType _identificationFilter = CommonParameters.DefaultIdentificationFilter(false, false);
+    [ObservableProperty] private double _filterThreshold = CommonParameters.DefaultFilterThreshold;
     [ObservableProperty] private int _maxThreadsPerFile = -1;
     [ObservableProperty] private bool _doPrecursorDeconvolution = true;
     [ObservableProperty] private bool _useProvidedPrecursorInfo = true;
@@ -107,6 +109,8 @@ internal sealed partial class TaskSettingsViewModel : ObservableObject
 
     public IReadOnlyList<DecoyType> DecoyTypes { get; } = Enum.GetValues<DecoyType>().ToList();
 
+    public IReadOnlyList<FilterType> IdentificationFilters { get; } = Enum.GetValues<FilterType>().ToList();
+
     public IReadOnlyList<MassDiffAcceptorType> MassDiffAcceptorTypes { get; } =
         Enum.GetValues<MassDiffAcceptorType>().ToList();
 
@@ -130,7 +134,8 @@ internal sealed partial class TaskSettingsViewModel : ObservableObject
         (ProductTolerance, ProductToleranceIsPpm) = Describe(common.ProductMassTolerance);
         DissociationType = common.DissociationType;
         ScoreCutoff = common.ScoreCutoff;
-        QValueThreshold = common.QValueThreshold;
+        IdentificationFilter = common.IdentificationFilter;
+        FilterThreshold = common.FilterThreshold;
         MaxThreadsPerFile = common.MaxThreadsToUsePerFile;
         DoPrecursorDeconvolution = common.DoPrecursorDeconvolution;
         UseProvidedPrecursorInfo = common.UseProvidedPrecursorInfo;
@@ -364,7 +369,8 @@ internal sealed partial class TaskSettingsViewModel : ObservableObject
             useProvidedPrecursorInfo: UseProvidedPrecursorInfo,
             reportAllAmbiguity: ReportAllAmbiguity,
             trimMsMsPeaks: TrimMsMsPeaks,
-            qValueThreshold: QValueThreshold,
+            identificationFilter: IdentificationFilter,
+            filterThreshold: FilterThreshold,
             scoreCutoff: ScoreCutoff,
             precursorMassTolerance: BuildTolerance(PrecursorTolerance, PrecursorToleranceIsPpm, 5),
             productMassTolerance: BuildTolerance(ProductTolerance, ProductToleranceIsPpm, 20),

@@ -1,4 +1,6 @@
-﻿using Omics.Fragmentation;
+﻿using Omics;
+using Omics.BioPolymer;
+using Omics.Fragmentation;
 using Proteomics.ProteolyticDigestion;
 using System.Collections.Generic;
 using System.Linq;
@@ -52,23 +54,31 @@ namespace EngineLayer.GlycoSearch
         /// <param name="peptide"> full peptide sequence ex. "PTLFKNVSLYK" </param>
         /// <param name="motifs"> modificatino AA ex. "S","T"</param>
         /// <returns> int[], the Modpositon index list ex.[9,3] </returns>
+        /// <summary>
+        /// A position-free placeholder modification for each motif string, used only to test where the motif fits, or null when
+        /// the string is not a valid motif. Built once per motif rather than once per peptide.
+        /// </summary>
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Modification> MotifPlaceholders = new();
+
+        private static Modification MotifPlaceholder(string motif)
+        {
+            return MotifPlaceholders.GetOrAdd(motif, m =>
+                ModificationMotif.TryGetMotif(m, out ModificationMotif aMotif) //Check if the motif is valid, and creat the motif object from the string.
+                    ? new Modification(_target: aMotif, _locationRestriction: "Anywhere.")
+                    : null);
+        }
+
         public static SortedDictionary<int, string> GetPossibleModSites(PeptideWithSetModifications peptide, string[] motifs)
         {
             SortedDictionary<int, string> modMotif = new SortedDictionary<int, string>();
 
-            List<Modification> modifications = new List<Modification>();
-
-            foreach (var mtf in motifs)
+            foreach (var mtf in motifs) //iterate through all the modifications with motif.
             {
-                if (ModificationMotif.TryGetMotif(mtf, out ModificationMotif aMotif)) //Check if the motif is valid, and creat the motif object from the string.
+                var modWithMotif = MotifPlaceholder(mtf);
+                if (modWithMotif == null)
                 {
-                    Modification modWithMotif = new Modification(_target: aMotif, _locationRestriction: "Anywhere."); 
-                    modifications.Add(modWithMotif);
+                    continue;
                 }
-            }
-
-            foreach (var modWithMotif in modifications) //iterate through all the modifications with motif.
-            {
                 for (int r = 0; r < peptide.Length; r++)
                 {
                     if (peptide.AllModsOneIsNterminus.Keys.Contains(r+2))
@@ -77,7 +87,7 @@ namespace EngineLayer.GlycoSearch
                     }
                     
                     //FullSequence is used here to avoid duplicated modification on same sites?
-                    if (ModificationLocalization.ModFits(modWithMotif, peptide.BaseSequence, r + 1, peptide.Length, r + 1))
+                    if (MotifFits(modWithMotif, peptide, r))
                     {
                         if (!modMotif.ContainsKey(r + 2)) //If the mod site is not in the dictionary, add it.
                         {
@@ -89,25 +99,19 @@ namespace EngineLayer.GlycoSearch
             return modMotif;
         }
 
-        public static bool MotifExist(string baseSeq, string[] motifs)
+        public static bool MotifExist(IBioPolymerWithSetMods peptide, string[] motifs)
         {
-            List<Modification> modifications = new List<Modification>();
-
             foreach (var mtf in motifs)
             {
-                if (ModificationMotif.TryGetMotif(mtf, out ModificationMotif aMotif))
+                var modWithMotif = MotifPlaceholder(mtf);
+                if (modWithMotif == null)
                 {
-                    Modification modWithMotif = new Modification(_target: aMotif, _locationRestriction: "Anywhere.");
-                    modifications.Add(modWithMotif);
+                    continue;
                 }
-            }
-
-            foreach (var modWithMotif in modifications)
-            {
-                for (int r = 0; r < baseSeq.Length; r++)
+                for (int r = 0; r < peptide.Length; r++)
                 {
                     //Modification is not considered.                  
-                    if (ModificationLocalization.ModFits(modWithMotif, baseSeq, r + 1, baseSeq.Length, r + 1))
+                    if (MotifFits(modWithMotif, peptide, r))
                     {
                         return true;
                     }
@@ -115,6 +119,15 @@ namespace EngineLayer.GlycoSearch
             }
 
             return false;
+        }
+
+        // The motif is read in the protein, so a sequon the protease cut (N-K|S) is still a site. A peptide made from a
+        // string has no protein and is read alone.
+        private static bool MotifFits(Modification modWithMotif, IBioPolymerWithSetMods peptide, int zeroBasedResidue)
+        {
+            return peptide.Parent == null
+                ? ModificationLocalization.ModFits(modWithMotif, peptide.BaseSequence, zeroBasedResidue + 1, peptide.Length, zeroBasedResidue + 1)
+                : ModificationLocalization.ModFits(modWithMotif, peptide.Parent.BaseSequence, zeroBasedResidue + 1, peptide.Length, peptide.OneBasedStartResidue + zeroBasedResidue);
         }
 
         /// <summary>
@@ -264,7 +277,7 @@ namespace EngineLayer.GlycoSearch
                 }
             }
 
-            sb.Append((IsDecoy) ? "D" : (IsContaminant) ? "C" : "T"); sb.Append("\t");
+            sb.Append(PsmTsvWriter.Resolve(BestMatchingBioPolymersWithSetMods.Select(b => DecoyContaminantTargetLabel.For(b.SpecificBioPolymer.Parent))).ResolvedString); sb.Append("\t");
 
 
             sb.Append(FdrInfo!=null? FdrInfo.QValue.ToString() : "-1" );  sb.Append("\t");
@@ -302,7 +315,7 @@ namespace EngineLayer.GlycoSearch
 
                 sb.Append(Glycan.GetKindString(glycanBox.Kind)); sb.Append("\t");
 
-                var NSiteExist = MotifExist(BaseSequence, new string[] { "Nxt", "Nxs" });
+                var NSiteExist = MotifExist(BestMatchingBioPolymersWithSetMods.First().SpecificBioPolymer, new string[] { "Nxt", "Nxs" });
 
                 sb.Append(NSiteExist); sb.Append("\t");
 
@@ -349,7 +362,7 @@ namespace EngineLayer.GlycoSearch
 
                 sb.Append(Glycan.GetKindString(NGlycan.First().Kind) + "\t");
 
-                var NSiteExist = MotifExist(BaseSequence, new string[] { "Nxt", "Nxs" });
+                var NSiteExist = MotifExist(BestMatchingBioPolymersWithSetMods.First().SpecificBioPolymer, new string[] { "Nxt", "Nxs" });
 
                 sb.Append(NSiteExist); sb.Append("\t");
 

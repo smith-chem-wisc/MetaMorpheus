@@ -247,7 +247,7 @@ public class TaskSettingsTests
                 numberOfPeaksToKeepPerWindow: 1000,
                 trimMs1Peaks: true,
                 addTruncations: true,
-                pepQValueThreshold: 0.02,
+                qValueCutoffForPepCalculation: 0.02,
                 precursorMassMatchMode: PrecursorMassMatchMode.MostAbundant,
                 digestionParams: new DigestionParams(
                     protease: "Asp-N",

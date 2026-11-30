@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using EngineLayer;
 using EngineLayer.DatabaseLoading;
+using EngineLayer.SpectrumMatch;
 using MassSpectrometry;
 using MzLibUtil;
 using Omics.Digestion;
@@ -30,7 +31,8 @@ namespace Test
             useProvidedPrecursorInfo: false,
             reportAllAmbiguity: false,
             trimMsMsPeaks: false,
-            qValueThreshold: 0.02,
+            identificationFilter: FilterType.QValue,
+            filterThreshold: 0.02,
             scoreCutoff: 7,
             precursorMassTolerance: new PpmTolerance(11),
             productMassTolerance: new PpmTolerance(13),
@@ -51,7 +53,8 @@ namespace Test
             Assert.AreEqual(original.UseProvidedPrecursorInfo, clone.UseProvidedPrecursorInfo);
             Assert.AreEqual(original.ReportAllAmbiguity, clone.ReportAllAmbiguity);
             Assert.AreEqual(original.TrimMsMsPeaks, clone.TrimMsMsPeaks);
-            Assert.AreEqual(original.QValueThreshold, clone.QValueThreshold);
+            Assert.AreEqual(original.IdentificationFilter, clone.IdentificationFilter);
+            Assert.AreEqual(original.FilterThreshold, clone.FilterThreshold);
             Assert.AreEqual(original.ScoreCutoff, clone.ScoreCutoff);
             Assert.AreEqual(original.PrecursorMassTolerance.ToString(), clone.PrecursorMassTolerance.ToString());
             Assert.AreEqual(original.ProductMassTolerance.ToString(), clone.ProductMassTolerance.ToString());
@@ -91,13 +94,18 @@ namespace Test
             Assert.IsTrue(trim.TrimMsMsPeaks);
             Assert.AreEqual(original.ReportAllAmbiguity, trim.ReportAllAmbiguity);
 
-            CommonParameters qValue = original.CloneWithNewValues(qValueThreshold: 0.05);
-            Assert.AreEqual(0.05, qValue.QValueThreshold);
-            Assert.AreEqual(original.ScoreCutoff, qValue.ScoreCutoff);
+            CommonParameters filter = original.CloneWithNewValues(identificationFilter: FilterType.QValueNotch);
+            Assert.AreEqual(FilterType.QValueNotch, filter.IdentificationFilter);
+            Assert.AreEqual(original.FilterThreshold, filter.FilterThreshold);
+
+            CommonParameters threshold = original.CloneWithNewValues(filterThreshold: 0.05);
+            Assert.AreEqual(0.05, threshold.FilterThreshold);
+            Assert.AreEqual(original.IdentificationFilter, threshold.IdentificationFilter);
+            Assert.AreEqual(original.ScoreCutoff, threshold.ScoreCutoff);
 
             CommonParameters score = original.CloneWithNewValues(scoreCutoff: 9);
             Assert.AreEqual(9, score.ScoreCutoff);
-            Assert.AreEqual(original.QValueThreshold, score.QValueThreshold);
+            Assert.AreEqual(original.FilterThreshold, score.FilterThreshold);
 
             CommonParameters precursorTolerance = original.CloneWithNewValues(precursorMassTolerance: new PpmTolerance(25));
             Assert.AreEqual(25, precursorTolerance.PrecursorMassTolerance.Value);
@@ -155,7 +163,7 @@ namespace Test
             Assert.AreEqual(DissociationType.HCD, viaNarrowHelper.DissociationType);
             Assert.AreEqual(viaGeneralHelper.DissociationType, viaNarrowHelper.DissociationType);
             Assert.AreEqual(viaGeneralHelper.ScoreCutoff, viaNarrowHelper.ScoreCutoff);
-            Assert.AreEqual(viaGeneralHelper.QValueThreshold, viaNarrowHelper.QValueThreshold);
+            Assert.AreEqual(viaGeneralHelper.FilterThreshold, viaNarrowHelper.FilterThreshold);
             Assert.AreEqual(viaGeneralHelper.MaxThreadsToUsePerFile, viaNarrowHelper.MaxThreadsToUsePerFile);
             Assert.AreEqual(viaGeneralHelper.DigestionParams, viaNarrowHelper.DigestionParams);
             Assert.AreEqual(viaGeneralHelper.PrecursorMassTolerance.Value, viaNarrowHelper.PrecursorMassTolerance.Value);
