@@ -951,13 +951,14 @@ namespace GuiFunctions
                         {
                             continue;
                         }
-                        if (psm.IdentifiedSequenceVariations == null || psm.IdentifiedSequenceVariations.Equals(""))
+                        bool isVariant = !string.IsNullOrEmpty(psm.IdentifiedSequenceVariations);
+                        if (isVariant)
                         {
-                            xy.Add(new Tuple<double, double, string>(mobility, (double)psm.RetentionTime, psm.FullSequence));
+                            variantxy.Add(new Tuple<double, double, string>(mobility, (double)psm.RetentionTime, psm.FullSequence));
                         }
                         else
                         {
-                            variantxy.Add(new Tuple<double, double, string>(mobility, (double)psm.RetentionTime, psm.FullSequence));
+                            xy.Add(new Tuple<double, double, string>(mobility, (double)psm.RetentionTime, psm.FullSequence));
                         }
 
                         PlotData.Add(new Dictionary<string, string>
@@ -965,7 +966,7 @@ namespace GuiFunctions
                             { "Migration Time", psm.RetentionTime.ToString(CultureInfo.InvariantCulture) },
                             { "Predicted Electrophoretic Mobility", mobility.ToString(CultureInfo.InvariantCulture) },
                             { "Full Sequence", psm.FullSequence },
-                            { "Is Variant", (psm.IdentifiedSequenceVariations != null && !psm.IdentifiedSequenceVariations.Equals("")).ToString() }
+                            { "Is Variant", isVariant.ToString() }
                         });
                     }
                     break;
