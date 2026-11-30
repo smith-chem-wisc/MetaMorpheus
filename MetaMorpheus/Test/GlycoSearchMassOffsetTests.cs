@@ -47,15 +47,13 @@ namespace Test
         }
 
         /// <summary>
-        /// Glyco search takes only acceptors with discrete notches. An open acceptor, and a finite interval acceptor (which reading
-        /// window midpoints would have silently turned into one point offset), are rejected, both by the offsets and by the engine.
+        /// Glyco search takes only the exact and dot acceptors, which have discrete offsets. An open acceptor, and a finite interval
+        /// acceptor (a range, which has no offset to correct the precursor by), are rejected, both by the offsets and by the engine.
         /// </summary>
         [Test]
         public static void OpenAndIntervalAcceptors_AreRejected()
         {
             var interval = new IntervalMassDiffAcceptor("minus1To5", new List<MzLibUtil.DoubleRange> { new MzLibUtil.DoubleRange(-1, 5) });
-            Assert.That(interval, Is.Not.InstanceOf<IDiscreteNotchMassDiffAcceptor>(), "premise: an interval acceptor has no discrete notches");
-
             Assert.Throws<MetaMorpheusException>(() => GlycoSearchEngine.PrecursorMassOffsetsOf(new OpenSearchMode()));
             Assert.Throws<MetaMorpheusException>(() => GlycoSearchEngine.PrecursorMassOffsetsOf(interval));
             Assert.Throws<MetaMorpheusException>(() => _ = new GlycoSearchEngine(new List<GlycoSpectralMatch>[0], new Ms2ScanWithSpecificMass[0],
@@ -81,19 +79,18 @@ namespace Test
             foreach (MassDiffAcceptorType type in GlycoSearchParameters.SupportedMassDiffAcceptorTypes)
             {
                 MassDiffAcceptor acceptor = SearchTask.GetMassDiffAcceptor(tolerance, type, null);
-                var notches = (IDiscreteNotchMassDiffAcceptor)acceptor;
                 foreach (double theoretical in new[] { 500.25, 2000.0, 4317.731 })
                 {
-                    for (int j = 0; j < notches.NotchCount; j++)
+                    // each notch's window centre: the theoretical mass plus that notch's offset
+                    foreach (AllowedIntervalWithNotch window in acceptor.GetAllowedPrecursorMassIntervalsFromTheoreticalMass(theoretical).ToList())
                     {
                         foreach (double ppm in ppmErrors)
                         {
-                            double observed = (theoretical + notches.GetOffset(j)) * (1 + ppm * 1e-6);
+                            double observed = (window.Minimum + window.Maximum) / 2 * (1 + ppm * 1e-6);
                             int[] classic = ClassicAcceptedNotches(acceptor, observed, theoretical);
-                            int[] glyco = Enumerable.Range(0, notches.NotchCount)
-                                .Where(i => GlycoSearchEngine.NotchAccepts(notches, i, observed, theoretical)).Select(i => notches.GetNotch(i)).OrderBy(n => n).ToArray();
+                            int[] glyco = GlycoAcceptedNotches(acceptor, observed, theoretical);
 
-                            Assert.That(glyco, Is.EqualTo(classic), $"{type}, {theoretical} Da, notch {notches.GetNotch(j)}, {ppm} ppm: same acceptance and notch as Classic");
+                            Assert.That(glyco, Is.EqualTo(classic), $"{type}, {theoretical} Da, notch {window.Notch}, {ppm} ppm: same acceptance and notch as Classic");
                             accepted += classic.Length > 0 ? 1 : 0;
                             checks++;
                         }
@@ -104,12 +101,10 @@ namespace Test
 
             // the review's case: Classic accepts it at notch +3 (9.992 ppm of 2,003.01 Da); measuring 10 ppm of 2,000 Da instead would not
             var plusMinusThree = SearchTask.GetMassDiffAcceptor(tolerance, MassDiffAcceptorType.PlusOrMinusThreeMM, null);
-            var pm3Notches = (IDiscreteNotchMassDiffAcceptor)plusMinusThree;
             double observedAtEdge = 2000.0 + 3 * C13 + 0.020015;
             int plusThree = (int)Math.Round(3 * C13 * MassDiffAcceptor.NotchScalar);
             Assert.That(ClassicAcceptedNotches(plusMinusThree, observedAtEdge, 2000.0), Is.EqualTo(new[] { plusThree }), "premise: Classic accepts it at notch +3");
-            Assert.That(Enumerable.Range(0, pm3Notches.NotchCount).Where(i => GlycoSearchEngine.NotchAccepts(pm3Notches, i, observedAtEdge, 2000.0))
-                .Select(i => pm3Notches.GetNotch(i)), Is.EqualTo(new[] { plusThree }));
+            Assert.That(GlycoAcceptedNotches(plusMinusThree, observedAtEdge, 2000.0), Is.EqualTo(new[] { plusThree }));
         }
 
         /// <summary>
@@ -335,6 +330,15 @@ namespace Test
         {
             return acceptor.GetAllowedPrecursorMassIntervalsFromTheoreticalMass(theoretical)
                 .Where(interval => interval.Contains(observed)).Select(interval => interval.Notch).OrderBy(n => n).ToArray();
+        }
+
+        /// <summary> The notches at which the glyco search accepts a theoretical mass for an observed precursor mass, sorted. </summary>
+        private static int[] GlycoAcceptedNotches(MassDiffAcceptor acceptor, double observed, double theoretical)
+        {
+            return Enumerable.Range(0, acceptor.NumNotches)
+                .Where(j => GlycoSearchEngine.NotchAccepts(acceptor, j, observed, theoretical))
+                .Select(j => { GlycoSearchEngine.NotchWindow(acceptor, j, theoretical, out _, out _, out int notch); return notch; })
+                .OrderBy(n => n).ToArray();
         }
 
         private static Ms2ScanWithSpecificMass[] LoadScans(string spectra, CommonParameters parameters)

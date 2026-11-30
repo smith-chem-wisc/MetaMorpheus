@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace EngineLayer
 {
-    public class SinglePpmAroundZeroSearchMode : MassDiffAcceptor, IDiscreteNotchMassDiffAcceptor
+    public class SinglePpmAroundZeroSearchMode : MassDiffAcceptor
     {
         private readonly double PpmTolerance;
 
@@ -22,20 +22,6 @@ namespace EngineLayer
             var diff = PpmTolerance / 1e6 * peptideMonoisotopicMass;
             yield return new AllowedIntervalWithNotch(peptideMonoisotopicMass - diff, peptideMonoisotopicMass + diff, 0);
         }
-        public int NotchCount => 1;
-
-        public int GetNotch(int j) => 0;
-
-        public double GetOffset(int j) => 0;
-
-        /// <summary> The same interval as <see cref="GetAllowedPrecursorMassIntervalsFromTheoreticalMass"/>. </summary>
-        public void GetObservedMassBounds(int j, double theoreticalMass, out double minimum, out double maximum)
-        {
-            var diff = PpmTolerance / 1e6 * theoreticalMass;
-            minimum = theoreticalMass - diff;
-            maximum = theoreticalMass + diff;
-        }
-
         public override IEnumerable<AllowedIntervalWithNotch> GetAllowedPrecursorMassIntervalsFromObservedMass(double peptideMonoisotopicMass)
         {
             var diff = PpmTolerance / 1e6 * peptideMonoisotopicMass;
