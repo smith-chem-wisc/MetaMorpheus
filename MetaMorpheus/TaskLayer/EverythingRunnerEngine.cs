@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using EngineLayer.DatabaseLoading;
+using EngineLayer.Util;
 
 namespace TaskLayer
 {
@@ -15,15 +16,29 @@ namespace TaskLayer
         private readonly List<(string, MetaMorpheusTask)> TaskList;
         private string OutputFolder;
         private List<string> CurrentRawDataFilenameList;
+
+        /// <summary>The files the run started from; CurrentRawDataFilenameList moves on to derivatives.</summary>
+        private readonly List<string> AcquiredRawDataFilenameList;
         private List<DbForTask> CurrentXmlDbFilenameList;
         private List<string> _warnings;
 
-        public EverythingRunnerEngine(List<(string, MetaMorpheusTask)> taskList, List<string> startingRawFilenameList, List<DbForTask> startingXmlDbFilenameList, string outputFolder)
+        /// <summary>The SDRF beside the run's spectra files, handed to every search task for this run only; null with none.</summary>
+        private readonly SdrfForRun _runSdrf;
+
+        /// <param name="runSdrf">
+        /// The SDRF beside the spectra files, from <see cref="SdrfAutomaticDesign.Resolve"/>
+        /// (<see cref="SdrfDesignOutcome.RunSdrf"/>), which every search task reads for this run only
+        /// (<see cref="MetaMorpheusTask.RunSdrf"/>); null when the run has none, or the front end does not look for one.
+        /// </param>
+        public EverythingRunnerEngine(List<(string, MetaMorpheusTask)> taskList, List<string> startingRawFilenameList, List<DbForTask> startingXmlDbFilenameList, string outputFolder,
+            SdrfForRun runSdrf = null)
         {
             TaskList = taskList;
             OutputFolder = outputFolder.Trim('"');
+            _runSdrf = runSdrf;
 
             CurrentRawDataFilenameList = startingRawFilenameList;
+            AcquiredRawDataFilenameList = startingRawFilenameList?.ToList();
             CurrentXmlDbFilenameList = startingXmlDbFilenameList;
             _warnings = new();
         }
@@ -78,7 +93,8 @@ namespace TaskLayer
                     return;
                 }
                 else if (CurrentXmlDbFilenameList.Where(p => p.IsSpectralLibrary).ToList().Count == CurrentXmlDbFilenameList.Count
-                             && !(TaskList.Count == 1 && TaskList.First().Item2 is SpectralAveragingTask))
+                             && !(TaskList.Count == 1 && TaskList.First().Item2 is SpectralAveragingTask)
+                             && !TaskList.All(t => t.Item2 is DiaLibrarySearchTask)) // a DIA library search needs only its library
                 {
                     Warn("Cannot proceed. No protein database files selected.");
                     FinishedAllTasks(OutputFolder);
@@ -114,6 +130,8 @@ namespace TaskLayer
                     Directory.CreateDirectory(outputFolderForThisTask);
 
                 // Actual task running code
+                ok.Item2.AcquiredSpectraFiles = AcquiredRawDataFilenameList;
+                ok.Item2.RunSdrf = _runSdrf;
                 var myTaskResults = ok.Item2.RunTask(outputFolderForThisTask, CurrentXmlDbFilenameList, CurrentRawDataFilenameList, ok.Item1);
 
                 if (myTaskResults.NewDatabases != null)
@@ -129,13 +147,10 @@ namespace TaskLayer
                     }
                     else
                     {
-                        // at least one file was not successfully calibrated
-                        var successfulFiles = myTaskResults.NewSpectra.Select(p => Path.GetFileNameWithoutExtension(p)
-                            .Replace(CalibrationTask.CalibSuffix, "")
-                            .Replace(SpectralAveragingTask.AveragingSuffix, "")).ToList();
-                        var origFiles = CurrentRawDataFilenameList.Select(Path.GetFileNameWithoutExtension).ToList();
-                        var unsuccessfulFiles = origFiles.Except(successfulFiles).ToList();
-                        var unsuccessfulFilePaths = CurrentRawDataFilenameList.Where(p => unsuccessfulFiles.Contains(Path.GetFileNameWithoutExtension(p))).ToList();
+                        // at least one file was skipped or not successfully calibrated, so it is passed on as it was
+                        var unsuccessfulFilePaths = CurrentRawDataFilenameList
+                            .Where(p => !myTaskResults.NewSpectra.Any(written => WasWrittenFor(written, p, ok.Item2, outputFolderForThisTask)))
+                            .ToList();
                         CurrentRawDataFilenameList = myTaskResults.NewSpectra;
                         CurrentRawDataFilenameList.AddRange(unsuccessfulFilePaths);
                     }
@@ -156,8 +171,32 @@ namespace TaskLayer
                 file.WriteLine("Total time: " + stopWatch.Elapsed);
                 file.Write(allResultsText.ToString());
             }
+            CopySdrfDesignMarker();
             FinishedWritingAllResultsFileHandler?.Invoke(this, new StringEventArgs(resultsFileName, null));
             FinishedAllTasks(OutputFolder);
+        }
+
+        /// <summary>
+        /// When the run's experimental design was written from the SDRF beside the spectra files, copies its
+        /// <see cref="SdrfDesignMarker"/> into the run's output folder, beside Task Settings, so the results keep the whole
+        /// record of how the design was made: which SDRF, by sha256, and the grouping the user stated. It is read from the
+        /// folder of the spectra files the run started from, because a Calibrate or Average task moves the spectra and not
+        /// the marker. A copy that fails is warned about, and the results stand without it.
+        /// </summary>
+        private void CopySdrfDesignMarker()
+        {
+            if (_runSdrf?.Provenance == null)
+                return;
+
+            string marker = SdrfDesignMarker.PathIn(Path.GetDirectoryName(Path.GetFullPath(AcquiredRawDataFilenameList[0])));
+            try
+            {
+                File.Copy(marker, Path.Combine(OutputFolder, SdrfDesignMarker.FileName), overwrite: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Warn($"Could not copy {marker} into the output folder: {e.Message}");
+            }
         }
 
         private void Warn(string v)
@@ -189,6 +228,22 @@ namespace TaskLayer
         private void NewDBs(List<DbForTask> newDatabases)
         {
             NewDbsHandler?.Invoke(this, new XmlForTaskListEventArgs(newDatabases));
+        }
+
+        /// <summary>
+        /// Whether <paramref name="task"/> wrote <paramref name="written"/> for its input <paramref name="input"/>. Calibration
+        /// and averaging, the tasks that write spectra, name the file they write for an input as the input's name plus the
+        /// one suffix the task adds (-calib, -averaged), in the task's output folder, through ToSafeOutputPath; this builds
+        /// that name and compares. Stripping both suffixes from the written name instead missed every input that was itself
+        /// a -calib file (x-calib-averaged strips to x, not x-calib) and every name trimmed to the path cap, and such an
+        /// input was then searched again beside the file written for it (#2942).
+        /// </summary>
+        private static bool WasWrittenFor(string written, string input, MetaMorpheusTask task, string taskOutputFolder)
+        {
+            string suffix = task is SpectralAveragingTask ? SpectralAveragingTask.AveragingSuffix : CalibrationTask.CalibSuffix;
+            string writtenForInput = Path.Combine(taskOutputFolder, Path.GetFileNameWithoutExtension(input) + suffix + ".mzML")
+                .ToSafeOutputPath(suffix + ".mzML");
+            return string.Equals(Path.GetFullPath(written), Path.GetFullPath(writtenForInput), StringComparison.OrdinalIgnoreCase);
         }
     }
 }

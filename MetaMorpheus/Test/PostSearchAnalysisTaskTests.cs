@@ -1,10 +1,12 @@
 ﻿using Easy.Common.Extensions;
 using Chemistry;
 using EngineLayer;
+using EngineLayer.FdrAnalysis;
 using EngineLayer.SpectrumMatch;
 using MassSpectrometry;
 using MzLibUtil;
 using NUnit.Framework;
+using Omics.BioPolymer;
 using Omics.Digestion;
 using Omics.Fragmentation;
 using Omics.Modifications;
@@ -35,49 +37,50 @@ namespace Test
         [Test]
         public static void AllResultsAndResultsTxtContainsCorrectValues_QValue_BottomUp()
         {
-            //First test that AllResults and Results display correct numbers of peptides and psms with q-value filter on
+            //First test that AllResults and Results display correct numbers of peptides and psms with the q-value notch filter (the default) on
             EverythingRunnerEngineTestCase.TryGetTestCase(EverythingRunnerEngineTestCases.BottomUpQValue, out var testCase);
             string outputFolder = testCase.OutputDirectory;
             string allResultsFile = Path.Combine(outputFolder, "allResults.txt");
             string[] allResults = File.ReadAllLines(allResultsFile);
 
             // The new PEP calculation method improves things, so all these numbers are increasing as of (7/17/24)
-            // There is a discrepancy between the number of All target peptides and individual file target peptides, 
+            // The two files hold the same spectra, so the whole search and each file count the same peptides: both use each
+            // peptide's best-scoring match, the one PEP trains on.
 
-            Assert.That(allResults[10], Is.EqualTo("All target PSMs with q-value <= 0.01: 428"));
-            Assert.That(allResults[11], Is.EqualTo("All target peptides with q-value <= 0.01: 173"));
-            Assert.That(allResults[12], Is.EqualTo("All target protein groups with q-value <= 0.01 (1% FDR): 165"));
+            Assert.That(allResults[10], Is.EqualTo("All target PSMs with q-value notch <= 0.01: 428"));
+            Assert.That(allResults[11], Is.EqualTo("All target peptides with q-value notch <= 0.01: 174"));
+            Assert.That(allResults[12], Is.EqualTo("All target protein groups with q-value notch <= 0.01 (1% FDR): 165"));
             Assert.That(allResults[13], Is.EqualTo("All Precursors: 1070"));
             Assert.That(allResults[14], Is.EqualTo("All MS2 Scans: 294"));
-            Assert.That(allResults[16], Is.EqualTo("TaGe_SA_A549_3_snip - Target PSMs with q-value <= 0.01: 214"));
-            Assert.That(allResults[17], Is.EqualTo("TaGe_SA_A549_3_snip - Target peptides with q-value <= 0.01: 174"));
-            Assert.That(allResults[18], Is.EqualTo("TaGe_SA_A549_3_snip - Target protein groups with q-value <= 0.01: 165"));
+            Assert.That(allResults[16], Is.EqualTo("TaGe_SA_A549_3_snip - Target PSMs with q-value notch <= 0.01: 214"));
+            Assert.That(allResults[17], Is.EqualTo("TaGe_SA_A549_3_snip - Target peptides with q-value notch <= 0.01: 174"));
+            Assert.That(allResults[18], Is.EqualTo("TaGe_SA_A549_3_snip - Target protein groups with q-value notch <= 0.01: 165"));
             Assert.That(allResults[19], Is.EqualTo("TaGe_SA_A549_3_snip - Precursors: 535"));
             Assert.That(allResults[20], Is.EqualTo("TaGe_SA_A549_3_snip - MS2 Scans: 147"));
-            Assert.That(allResults[22], Is.EqualTo("TaGe_SA_A549_3_snip_2 - Target PSMs with q-value <= 0.01: 214"));
-            Assert.That(allResults[23], Is.EqualTo("TaGe_SA_A549_3_snip_2 - Target peptides with q-value <= 0.01: 174"));
-            Assert.That(allResults[24], Is.EqualTo("TaGe_SA_A549_3_snip_2 - Target protein groups with q-value <= 0.01: 165"));
+            Assert.That(allResults[22], Is.EqualTo("TaGe_SA_A549_3_snip_2 - Target PSMs with q-value notch <= 0.01: 214"));
+            Assert.That(allResults[23], Is.EqualTo("TaGe_SA_A549_3_snip_2 - Target peptides with q-value notch <= 0.01: 174"));
+            Assert.That(allResults[24], Is.EqualTo("TaGe_SA_A549_3_snip_2 - Target protein groups with q-value notch <= 0.01: 165"));
             Assert.That(allResults[25], Is.EqualTo("TaGe_SA_A549_3_snip_2 - Precursors: 535"));
             Assert.That(allResults[26], Is.EqualTo("TaGe_SA_A549_3_snip_2 - MS2 Scans: 147"));
 
             string resultsFile = Path.Combine(outputFolder, @"postSearchAnalysisTaskTestOutput\results.txt");
             string[] results = File.ReadAllLines(resultsFile);
 
-            Assert.That(results[5], Is.EqualTo("All target PSMs with q-value <= 0.01: 428"));
-            Assert.That(results[6], Is.EqualTo("All target peptides with q-value <= 0.01: 173"));
-            Assert.That(results[7], Is.EqualTo("All target protein groups with q-value <= 0.01 (1% FDR): 165"));
+            Assert.That(results[5], Is.EqualTo("All target PSMs with q-value notch <= 0.01: 428"));
+            Assert.That(results[6], Is.EqualTo("All target peptides with q-value notch <= 0.01: 174"));
+            Assert.That(results[7], Is.EqualTo("All target protein groups with q-value notch <= 0.01 (1% FDR): 165"));
             Assert.That(results[8], Is.EqualTo("All Precursors: 1070"));
             Assert.That(results[9], Is.EqualTo("All MS2 Scans: 294"));
 
-            Assert.That(results[11], Is.EqualTo("TaGe_SA_A549_3_snip - Target PSMs with q-value <= 0.01: 214"));
-            Assert.That(results[12], Is.EqualTo("TaGe_SA_A549_3_snip - Target peptides with q-value <= 0.01: 174"));
-            Assert.That(results[13], Is.EqualTo("TaGe_SA_A549_3_snip - Target protein groups with q-value <= 0.01: 165"));
+            Assert.That(results[11], Is.EqualTo("TaGe_SA_A549_3_snip - Target PSMs with q-value notch <= 0.01: 214"));
+            Assert.That(results[12], Is.EqualTo("TaGe_SA_A549_3_snip - Target peptides with q-value notch <= 0.01: 174"));
+            Assert.That(results[13], Is.EqualTo("TaGe_SA_A549_3_snip - Target protein groups with q-value notch <= 0.01: 165"));
             Assert.That(results[14], Is.EqualTo("TaGe_SA_A549_3_snip - Precursors: 535"));
             Assert.That(results[15], Is.EqualTo("TaGe_SA_A549_3_snip - MS2 Scans: 147"));
 
-            Assert.That(results[17], Is.EqualTo("TaGe_SA_A549_3_snip_2 - Target PSMs with q-value <= 0.01: 214"));
-            Assert.That(results[18], Is.EqualTo("TaGe_SA_A549_3_snip_2 - Target peptides with q-value <= 0.01: 174"));
-            Assert.That(results[19], Is.EqualTo("TaGe_SA_A549_3_snip_2 - Target protein groups with q-value <= 0.01: 165"));
+            Assert.That(results[17], Is.EqualTo("TaGe_SA_A549_3_snip_2 - Target PSMs with q-value notch <= 0.01: 214"));
+            Assert.That(results[18], Is.EqualTo("TaGe_SA_A549_3_snip_2 - Target peptides with q-value notch <= 0.01: 174"));
+            Assert.That(results[19], Is.EqualTo("TaGe_SA_A549_3_snip_2 - Target protein groups with q-value notch <= 0.01: 165"));
             Assert.That(results[20], Is.EqualTo("TaGe_SA_A549_3_snip_2 - Precursors: 535"));
             Assert.That(results[21], Is.EqualTo("TaGe_SA_A549_3_snip_2 - MS2 Scans: 147"));
 
@@ -90,16 +93,16 @@ namespace Test
             // The number of protein groups will be different, because protein inference is performed once, using every peptide
             // identified across all files.
             int TaGe_SA_A549_3_snip_2ExpectedPsms = 214;
-            int TaGe_SA_A549_3_snip_2ExpectedPeptides = 173;
+            int TaGe_SA_A549_3_snip_2ExpectedPeptides = 174;
 
             EverythingRunnerEngineTestCase.TryGetTestCase(EverythingRunnerEngineTestCases.BottomUpQValueSingle, out var testCaseSingle);
             outputFolder = testCaseSingle.OutputDirectory;
 
             resultsFile = Path.Combine(outputFolder, @"postSearchAnalysisTaskTestOutput\results.txt");
             string[] singleFileResults = File.ReadAllLines(resultsFile);
-            Assert.That(singleFileResults[5], Is.EqualTo("All target PSMs with q-value <= 0.01: " + TaGe_SA_A549_3_snip_2ExpectedPsms));
-            Assert.That(singleFileResults[6], Is.EqualTo("All target peptides with q-value <= 0.01: " + TaGe_SA_A549_3_snip_2ExpectedPeptides));
-            Assert.That(singleFileResults[7], Is.EqualTo("All target protein groups with q-value <= 0.01 (1% FDR): 165"));
+            Assert.That(singleFileResults[5], Is.EqualTo("All target PSMs with q-value notch <= 0.01: " + TaGe_SA_A549_3_snip_2ExpectedPsms));
+            Assert.That(singleFileResults[6], Is.EqualTo("All target peptides with q-value notch <= 0.01: " + TaGe_SA_A549_3_snip_2ExpectedPeptides));
+            Assert.That(singleFileResults[7], Is.EqualTo("All target protein groups with q-value notch <= 0.01 (1% FDR): 165"));
         }
 
         [Test]
@@ -109,14 +112,17 @@ namespace Test
             // Note: PEP Q-value filtering typically yields fewer PSMs, peptides, and protein groups than Q-value filtering
             // (e.g., 144 protein groups here vs. 165 with Q-value filtering) because PEP is a more stringent per-PSM
             // confidence metric that considers additional features beyond just target-decoy competition.
+            // The whole search counts the same peptides as each of its two identical files (151): both use each peptide's
+            // best-scoring match, the one PEP trains on.
             EverythingRunnerEngineTestCase.TryGetTestCase(EverythingRunnerEngineTestCases.BottomUpPepQValue, out var testCase);
             string outputFolder = testCase.OutputDirectory;
             var allResultsFile = Path.Combine(outputFolder, "allResults.txt");
             var allResults = File.ReadAllLines(allResultsFile);
 
+            // Task2-SearchTaskconfig.toml is an old GUI PEP task (no IdentificationFilter): it is read as the PEP q-value filter.
             Assert.That(allResults[10], Is.EqualTo("All target PSMs with pep q-value <= 0.01: 374"));
-            Assert.That(allResults[11], Is.EqualTo("All target peptides with pep q-value <= 0.01: 153"));
-            Assert.That(allResults[12], Is.EqualTo("All target protein groups with pep q-value <= 0.01: 144"));
+            Assert.That(allResults[11], Is.EqualTo("All target peptides with pep q-value <= 0.01: 151"));
+            Assert.That(allResults[12], Is.EqualTo("All target protein groups with pep q-value <= 0.01 (1% FDR): 144"));
             Assert.That(allResults[13], Is.EqualTo("All Precursors: 1070"));
             Assert.That(allResults[14], Is.EqualTo("All MS2 Scans: 294"));
 
@@ -137,8 +143,8 @@ namespace Test
             var results = File.ReadAllLines(resultsFile);
 
             Assert.That(results[5], Is.EqualTo("All target PSMs with pep q-value <= 0.01: 374"));
-            Assert.That(results[6], Is.EqualTo("All target peptides with pep q-value <= 0.01: 153"));
-            Assert.That(results[7], Is.EqualTo("All target protein groups with pep q-value <= 0.01: 144"));
+            Assert.That(results[6], Is.EqualTo("All target peptides with pep q-value <= 0.01: 151"));
+            Assert.That(results[7], Is.EqualTo("All target protein groups with pep q-value <= 0.01 (1% FDR): 144"));
             Assert.That(results[8], Is.EqualTo("All Precursors: 1070"));
             Assert.That(results[9], Is.EqualTo("All MS2 Scans: 294"));
 
@@ -166,16 +172,16 @@ namespace Test
 
             // The database used for the timsTof file is tiny, only 14 proteins. As a results, we don't get any confident results at the peptide level
             // This is fine for the purposes of this test
-            Assert.That(allResults[10], Is.EqualTo("All target PSMs with q-value <= 0.01: 143"));
-            Assert.That(allResults[16], Is.EqualTo("snippet - Target PSMs with q-value <= 0.01: 120"));
-            Assert.That(allResults[22], Is.EqualTo("TaGe_SA_A549_3_snip - Target PSMs with q-value <= 0.01: 187"));
+            Assert.That(allResults[10], Is.EqualTo("All target PSMs with q-value notch <= 0.01: 143"));
+            Assert.That(allResults[16], Is.EqualTo("snippet - Target PSMs with q-value notch <= 0.01: 120"));
+            Assert.That(allResults[22], Is.EqualTo("TaGe_SA_A549_3_snip - Target PSMs with q-value notch <= 0.01: 187"));
 
             string resultsFile = Path.Combine(outputFolder, @"postSearchAnalysisTaskTestOutput\results.txt");
             string[] results = File.ReadAllLines(resultsFile);
 
-            Assert.That(results[5], Is.EqualTo("All target PSMs with q-value <= 0.01: 143"));
-            Assert.That(results[11], Is.EqualTo("snippet - Target PSMs with q-value <= 0.01: 120"));
-            Assert.That(results[17], Is.EqualTo("TaGe_SA_A549_3_snip - Target PSMs with q-value <= 0.01: 187"));
+            Assert.That(results[5], Is.EqualTo("All target PSMs with q-value notch <= 0.01: 143"));
+            Assert.That(results[11], Is.EqualTo("snippet - Target PSMs with q-value notch <= 0.01: 120"));
+            Assert.That(results[17], Is.EqualTo("TaGe_SA_A549_3_snip - Target PSMs with q-value notch <= 0.01: 187"));
 
             string allPsmsFile = Path.Combine(outputFolder, "postSearchAnalysisTaskTestOutput", "AllPSMs.psmtsv");
             string[] allPsms = File.ReadAllLines(allPsmsFile);
@@ -211,15 +217,22 @@ namespace Test
             int startIndexQ = resultsQ.IndexOf("Engine type: FdrAnalysisEngine");
             int startIndexPep = resultsPepQ.IndexOf("Engine type: FdrAnalysisEngine");
 
-            Assert.That(startIndexQ, Is.EqualTo(startIndexPep));
+            // Both results.txt files now carry the same lines above the engines, so the engine blocks start at the same index.
+            Assert.That(startIndexQ, Is.GreaterThan(0));
+            Assert.That(startIndexPep, Is.EqualTo(startIndexQ));
+            int offset = 0;
 
             int starsFound = 0;
             for (int i = startIndexQ; i < int.MaxValue; i++)
             {
                 var qLine = resultsQ[i];
-                var pepLine = resultsPepQ[i];
+                var pepLine = resultsPepQ[i + offset];
 
                 if (qLine.StartsWith("Time to run"))
+                    continue;
+
+                // Each counts by its own identification filter, which is what the two cases differ in
+                if (qLine.StartsWith("PSMs with "))
                     continue;
 
                 if (qLine.StartsWith("*****"))
@@ -814,6 +827,7 @@ namespace Test
                 NullMassTestScan(mzmlPath, commonParameters, 1), commonParameters, new List<MatchedFragmentIon>());
             quantifiablePsm.ResolveAllAmbiguities();
             quantifiablePsm.SetFdrValues(1, 0, 0.0, 1, 0, 0.0, 0, 0.0);
+            quantifiablePsm.PeptideFdrInfo = new FdrInfo { QValue = 0, QValueNotch = 0, PEP = 0, PEP_QValue = 0 }; // passes at the peptide level too: FlashLFQ reports only peptides that do
 
             var (light, heavy) = TwoPeptidesSharingAFullSequence();
             SpectralMatch masslessPsm = new PeptideSpectralMatch(light, 0, 10, 1,
@@ -935,6 +949,7 @@ namespace Test
                 NullMassTestScan(mzmlPath, commonParameters, 1), commonParameters, new List<MatchedFragmentIon>());
             psm.ResolveAllAmbiguities();
             psm.SetFdrValues(1, 0, 0.0, 1, 0, 0.0, 0, 0.0);
+            psm.PeptideFdrInfo = new FdrInfo { QValue = 0, QValueNotch = 0, PEP = 0, PEP_QValue = 0 }; // passes at the peptide level too: FlashLFQ reports only peptides that do
 
             // Without a matching MS1 peak FlashLFQ builds no ChromatographicPeak at all, and the
             // assertions below would pass over an empty sequence.
@@ -1148,6 +1163,551 @@ namespace Test
             psm.SetFdrValues(1, 0, 0.0, 1, 0, 0.0, 0, 0.0);
             return psm;
         }
+
+        /// <summary>
+        /// The individual-file PSM and peptide tables re-run FDR on each file's spectral matches, on
+        /// purpose: they show what that file would give searched alone. That pass must not leave its
+        /// per-file q-values on the shared spectral matches, because the stages after it (per-file
+        /// mzID and pepXML, the per-file protein groups, the pruned database, the spectral library,
+        /// the variant tables) read FdrInfo and must see the whole-search FDR. So every output written
+        /// after the individual tables must be the same whether or not WriteIndividualFiles is on.
+        ///
+        /// The two spectra files are copies of each other, and QvalueThresholdOverride selects the
+        /// (D+1)/T q-value: per file it is (D+1)/T, over both files (2D+1)/2T, so the per-file and
+        /// whole-search q-values of the same spectrum really differ and an overwrite is visible.
+        /// </summary>
+        [Test]
+        public static void IndividualFileResultsDoNotChangeTheWholeSearchFdr()
+        {
+            string root = Path.Combine(TestContext.CurrentContext.TestDirectory, "IndividualFileResultsKeepWholeSearchFdr");
+            if (Directory.Exists(root))
+                Directory.Delete(root, true);
+
+            string individual = RunTwoFileSearch(Path.Combine(root, "individual"), writeIndividualFiles: true);
+            string noIndividual = RunTwoFileSearch(Path.Combine(root, "noIndividual"), writeIndividualFiles: false);
+            string individualFolder = Path.Combine(individual, "Individual File Results");
+
+            // mzID is written per file in both runs, after the individual tables, from psm.FdrInfo.
+            foreach (string rawFile in new[] { "TaGe_SA_A549_3_snip", "TaGe_SA_A549_3_snip_2" })
+            {
+                string withTables = File.ReadAllText(Path.Combine(individualFolder, rawFile + ".mzID"));
+                string withoutTables = File.ReadAllText(Path.Combine(noIndividual, "Individual File Results", rawFile + ".mzID"));
+                Assert.That(withTables, Is.EqualTo(withoutTables),
+                    $"{rawFile}.mzID must carry the whole-search FDR whether or not the individual tables were written");
+            }
+
+            // Both pruned databases (with all mods, and proteinPruned) are chosen from confident PSMs.
+            foreach (string pruned in new[] { "TaGe_SA_A549_3_snippruned.xml", "TaGe_SA_A549_3_snipproteinPruned.xml" })
+            {
+                Assert.That(File.ReadAllText(Path.Combine(individual, pruned)), Is.EqualTo(File.ReadAllText(Path.Combine(noIndividual, pruned))),
+                    $"{pruned} must be chosen with the whole-search FDR");
+            }
+
+            // The individual tables themselves keep their own, per-file q-values.
+            var wholeSearchQ = QValuesByScan(Path.Combine(individual, "AllPSMs.psmtsv"));
+            var perFileQ = QValuesByScan(Path.Combine(individualFolder, "TaGe_SA_A549_3_snip_PSMs.psmtsv"));
+            Assert.That(perFileQ.Keys.Count(wholeSearchQ.ContainsKey), Is.GreaterThan(0));
+            Assert.That(perFileQ.Count(kv => wholeSearchQ.TryGetValue(kv.Key, out double q) && q != kv.Value), Is.GreaterThan(0),
+                "the individual PSM table must report per-file q-values, not the whole-search ones");
+
+            Directory.Delete(root, true);
+        }
+
+        private static string RunTwoFileSearch(string outputFolder, bool writeIndividualFiles)
+        {
+            string testDirectory = TestContext.CurrentContext.TestDirectory;
+            var task = Nett.Toml.ReadFile<SearchTask>(Path.Combine(testDirectory, @"TestData\Task1-SearchTaskconfig.toml"), MetaMorpheusTask.tomlConfig);
+            task.CommonParameters.QValueCutoffForPepCalculation = 0.01;
+            task.SearchParameters.WriteIndividualFiles = writeIndividualFiles;
+            task.SearchParameters.WriteMzId = true;
+            task.SearchParameters.WritePrunedDatabase = true;
+            var spectraFiles = new List<string>
+            {
+                Path.Combine(testDirectory, @"TestData\TaGe_SA_A549_3_snip.mzML"),
+                Path.Combine(testDirectory, @"TestData\TaGe_SA_A549_3_snip_2.mzML")
+            };
+            var databases = new List<DbForTask> { new DbForTask(Path.Combine(testDirectory, @"TestData\TaGe_SA_A549_3_snip.fasta"), false) };
+
+            var qValueOverride = typeof(EngineLayer.FdrAnalysis.FdrAnalysisEngine).GetProperty("QvalueThresholdOverride");
+            lock (EverythingRunnerEngineTestCase.myLock)
+            {
+                try
+                {
+                    qValueOverride.SetValue(null, true);
+                    new EverythingRunnerEngine(new List<(string, MetaMorpheusTask)> { ("search", task) }, spectraFiles, databases, outputFolder).Run();
+                }
+                finally
+                {
+                    qValueOverride.SetValue(null, false);
+                }
+            }
+            return Path.Combine(outputFolder, "search");
+        }
+
+        private static Dictionary<(string File, string Scan), double> QValuesByScan(string psmtsv)
+        {
+            string[] lines = File.ReadAllLines(psmtsv);
+            var header = lines[0].Split('\t').ToList();
+            int file = header.IndexOf("File Name"), scan = header.IndexOf("Scan Number"), qValue = header.IndexOf("QValue");
+            Assert.That(new[] { file, scan, qValue }, Has.None.EqualTo(-1), $"unexpected header in {psmtsv}");
+            return lines.Skip(1)
+                .Select(line => line.Split('\t'))
+                .GroupBy(cells => (cells[file], cells[scan]))
+                .ToDictionary(g => g.Key, g => double.Parse(g.First()[qValue], System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>
+        /// The variant tables re-run FDR on the variant matches alone, on purpose: VariantPSMs.psmtsv and
+        /// VariantPeptides.psmtsv report the variant subset's own q-values. That pass must not leave them on the
+        /// shared spectral matches either. With AddTruncations the search runs the truncation search on those matches, whose
+        /// parent filter reads their FdrInfo (PEP q-value, else notch q-value, at most 0.10). When one of the variant
+        /// matches has a PEP above 0, the variant pass recomputes the PEP q-values, and a subset of N variant targets
+        /// with no decoys gets (0 + 1) / N. So with fewer than ten variant peptides every one of them failed that
+        /// filter, however confident it was in the whole search.
+        ///
+        /// Six peptides the TaGe_SA_A549_3_snip search identifies are made variant peptides (see
+        /// <see cref="WriteDatabaseWithVariantPeptides"/>); LLEGEESR is the one with a PEP above 0. The whole-search
+        /// FDR state of every match is recorded when WriteVariantResults starts (its status message) and compared
+        /// with the matches SearchTask hands on.
+        /// </summary>
+        [Test]
+        public static void VariantResultsDoNotChangeTheWholeSearchFdr()
+        {
+            string testDirectory = TestContext.CurrentContext.TestDirectory;
+            string root = Path.Combine(testDirectory, "VariantResultsKeepWholeSearchFdr");
+            if (Directory.Exists(root))
+                Directory.Delete(root, true);
+            Directory.CreateDirectory(root);
+
+            string[] variantPeptides = { "EAEYEESVAK", "EWYQETHEK", "YEDQELTGK", "EHTAYYIK", "ALYEAGER", "LLEGEESR" };
+            string database = WriteDatabaseWithVariantPeptides(Path.Combine(testDirectory, @"TestData\TaGe_SA_A549_3_snip.fasta"),
+                variantPeptides, Path.Combine(root, "TaGe_SA_A549_3_snip_variants.xml"));
+
+            var task = Nett.Toml.ReadFile<SearchTask>(Path.Combine(testDirectory, @"TestData\Task1-SearchTaskconfig.toml"), MetaMorpheusTask.tomlConfig);
+            task.CommonParameters.QValueCutoffForPepCalculation = 0.01;
+            double parentThreshold = SearchTask.TruncationParentQValueThreshold;
+
+            Dictionary<SpectralMatch, string> wholeSearchFdr = null;
+            List<SpectralMatch> handedOnMatches = null;
+            List<string> parentsInWholeSearch = null;
+            EventHandler<StringEventArgs> recordWholeSearchFdr = (sender, e) =>
+            {
+                if (e.S == "Writing variant peptide results..." && sender is PostSearchAnalysisTask postSearch)
+                {
+                    var matches = postSearch.Parameters.AllSpectralMatches.Where(m => m != null).ToList();
+                    wholeSearchFdr = matches.ToDictionary(m => m, FdrState);
+                    handedOnMatches = matches; // the objects the truncation search reads once post-search returns
+                    parentsInWholeSearch = VariantParents(matches, parentThreshold);
+                }
+            };
+
+            string output = Path.Combine(root, "search");
+            Directory.CreateDirectory(output);
+            var qValueOverride = typeof(FdrAnalysisEngine).GetProperty("QvalueThresholdOverride");
+            lock (EverythingRunnerEngineTestCase.myLock)
+            {
+                MetaMorpheusTask.OutLabelStatusHandler += recordWholeSearchFdr;
+                try
+                {
+                    qValueOverride.SetValue(null, true);
+                    task.RunTask(output, new List<DbForTask> { new DbForTask(database, false) },
+                        new List<string> { Path.Combine(testDirectory, @"TestData\TaGe_SA_A549_3_snip.mzML") }, "search");
+                }
+                finally
+                {
+                    qValueOverride.SetValue(null, false);
+                    MetaMorpheusTask.OutLabelStatusHandler -= recordWholeSearchFdr;
+                }
+            }
+
+            Assert.That(wholeSearchFdr, Is.Not.Null, "WriteVariantResults did not run");
+
+            // Fewer than ten variant peptides, all of them parents by the whole search's FDR, and one with a PEP above 0.
+            var targetVariantPeptides = handedOnMatches.Where(m => !m.IsDecoy && IsVariant(m)).Select(m => m.BaseSequence).Distinct().ToList();
+            Assert.That(targetVariantPeptides, Is.SupersetOf(variantPeptides));
+            Assert.That(targetVariantPeptides, Has.Count.LessThan(10));
+            Assert.That(parentsInWholeSearch.Select(p => p.Split(' ')[0]).Distinct(), Is.SupersetOf(variantPeptides));
+            Assert.That(handedOnMatches.Where(IsVariant).Any(m => m.FdrInfo.PEP > 0), Is.True,
+                "no variant match has a PEP above 0, so the variant pass would leave the PEP q-values alone");
+
+            Assert.Multiple(() =>
+            {
+                // Every value FdrAnalysisEngine writes is the whole search's again once Run() returns.
+                var changed = handedOnMatches.Where(m => FdrState(m) != wholeSearchFdr[m])
+                    .Select(m => $"{m.FullSequence} scan {m.ScanNumber}: {wholeSearchFdr[m]} became {FdrState(m)}").ToList();
+                Assert.That(changed, Is.Empty, "the variant tables' FDR outlived them");
+
+                // So the truncation search keeps the variant proteoforms the whole search found as parents.
+                Assert.That(VariantParents(handedOnMatches, parentThreshold), Is.EqualTo(parentsInWholeSearch),
+                    "variant matches handed to the truncation search must pass its parent filter as they did in the whole search");
+            });
+
+            // The variant table itself keeps the variant subset's own q-values.
+            var wholeSearchQ = QValuesByScan(Path.Combine(output, "AllPSMs.psmtsv"));
+            var variantTableQ = QValuesByScan(Path.Combine(output, "VariantPSMs.psmtsv"));
+            Assert.That(variantTableQ.Count(kv => wholeSearchQ.TryGetValue(kv.Key, out double q) && q != kv.Value), Is.GreaterThan(0),
+                "VariantPSMs.psmtsv must report the variant subset's q-values, not the whole-search ones");
+
+            Directory.Delete(root, true);
+        }
+
+        /// <summary>
+        /// Writes the FASTA's proteins to an XML database in which each of <paramref name="peptides"/> is a variant
+        /// peptide: its protein's canonical sequence carries a W (an A in place of a W) at the peptide's third residue,
+        /// and a homozygous sequence variant puts the observed residue back. Each peptide must occur once in the FASTA.
+        /// </summary>
+        private static string WriteDatabaseWithVariantPeptides(string fasta, string[] peptides, string xml)
+        {
+            const string homozygous = @"1\t50000000\t.\tA\tG\t.\tPASS\tANN=G||||||||||||||||\tGT:AD:DP\t1/1:30,30:30";
+            List<Protein> proteins = ProteinDbLoader.LoadProteinFasta(fasta, true, DecoyType.None, false, out _);
+            foreach (string peptide in peptides)
+            {
+                var holders = proteins.Where(p => p.BaseSequence.Contains(peptide)).ToList();
+                Assert.That(holders, Has.Count.EqualTo(1), $"{peptide} must be in one protein");
+                Protein protein = holders[0];
+                int start = protein.BaseSequence.IndexOf(peptide, StringComparison.Ordinal);
+                Assert.That(protein.BaseSequence.IndexOf(peptide, start + 1, StringComparison.Ordinal), Is.EqualTo(-1), $"{peptide} must occur once");
+
+                int site = start + 3; // one-based position of the peptide's third residue
+                string observed = protein.BaseSequence[site - 1].ToString();
+                string canonical = observed == "W" ? "A" : "W";
+                proteins[proteins.IndexOf(protein)] = new Protein(protein.BaseSequence.Remove(site - 1, 1).Insert(site - 1, canonical),
+                    protein.Accession, protein.Organism, protein.GeneNames.ToList(), name: protein.Name, fullName: protein.FullName,
+                    sequenceVariations: new List<SequenceVariation> { new SequenceVariation(site, site, canonical, observed, homozygous, null) });
+            }
+            ProteinDbWriter.WriteXmlDatabase(new Dictionary<string, HashSet<Tuple<int, Modification>>>(), proteins, xml);
+            return xml;
+        }
+
+        private static bool IsVariant(SpectralMatch match) => match.BestMatchingBioPolymersWithSetMods
+            .Any(h => h.SpecificBioPolymer is PeptideWithSetModifications peptide && peptide.IsVariantPeptide());
+
+        /// <summary>The variant matches the truncation search's parent filter keeps, as "full sequence scan".</summary>
+        private static List<string> VariantParents(IEnumerable<SpectralMatch> matches, double threshold) => matches
+            .Where(m => IsVariant(m) && SearchTask.PassesTruncationParentFilter(m, threshold))
+            .Select(m => $"{m.FullSequence} {m.ScanNumber}").OrderBy(s => s, StringComparer.Ordinal).ToList();
+
+        /// <summary>Every FDR value FdrAnalysisEngine writes onto a match, as text ("R" keeps each double exact).</summary>
+        private static string FdrState(SpectralMatch match)
+        {
+            static string Of(FdrInfo f) => f == null ? "none" : FormattableString.Invariant(
+                $"q {f.QValue:R}, notch q {f.QValueNotch:R}, PEP {f.PEP:R}, PEP q {f.PEP_QValue:R}, T {f.CumulativeTarget:R}, D {f.CumulativeDecoy:R}, notch T {f.CumulativeTargetNotch:R}, notch D {f.CumulativeDecoyNotch:R}");
+            string hypotheses = string.Join("; ", match.BestMatchingBioPolymersWithSetMods.Select(h => FormattableString.Invariant(
+                $"{h.QValueNotch:R} {h.CumulativeTargetNotch:R} {h.CumulativeDecoyNotch:R} {h.PeptideQValueNotch:R} {h.PeptideCumulativeTargetNotch:R} {h.PeptideCumulativeDecoyNotch:R}")));
+            return $"PSM [{Of(match.PsmFdrInfo)}] peptide [{Of(match.PeptideFdrInfo)}] PSM count {match.PsmCount} hypotheses [{hypotheses}]";
+        }
+
+        /// <summary>
+        /// WriteContaminants reaches AllProteinGroups.tsv and MetaMorpheus's own PSM and peptide tables,
+        /// but the FlashLFQ-authored ones are written by mzLib from FlashLfqResults, which has no
+        /// contaminant concept -- so before this filter a user who unticked the box got a peptide
+        /// quantification table listing peptides whose proteins were absent from the protein table of
+        /// the same run. Both directions are asserted: a filter that dropped everything, or nothing,
+        /// would pass one of them.
+        /// </summary>
+        [Test]
+        public static void ContaminantRowsLeaveTheQuantifiedTablesOnlyWhenContaminantsAreNotWritten()
+        {
+            var written = RunQuantificationAndWriteTables("ContamWritten", writeContaminants: true);
+            var withheld = RunQuantificationAndWriteTables("ContamWithheld", writeContaminants: false);
+
+            Assert.That(written.Peptides, Does.Contain(TargetSequence));
+            Assert.That(written.Peptides, Does.Contain(ContaminantSequence));
+            Assert.That(written.Peaks, Does.Contain(ContaminantSequence));
+
+            Assert.That(withheld.Peptides, Does.Contain(TargetSequence));
+            Assert.That(withheld.Peptides, Does.Not.Contain(ContaminantSequence));
+            Assert.That(withheld.Peaks, Does.Not.Contain(ContaminantSequence));
+        }
+
+        /// <summary>
+        /// Feed wide, write narrow -- the pattern the decoy argument one line above
+        /// peptideSequencesForQuantification already establishes, now applied to contaminants.
+        ///
+        /// This is the assertion that distinguishes filtering at the writers from the one-line
+        /// alternative of narrowing peptideSequencesForQuantification. That list becomes
+        /// FlashLfqEngine.PeptideModifiedSequencesToQuantify, which mzLib consults INSIDE
+        /// quantification -- in its peak filtering, and in the MBR choice between two peaks sharing an
+        /// apex, where set membership decides which survives. Under that alternative the contaminant is never quantified at all and its
+        /// intensity here would be zero; under this one the engine quantifies it exactly as before and
+        /// only the writer withholds the row. So the greater-than-zero assertion is what goes red if
+        /// this is ever "simplified" into the narrowing version, and the equality is the claim that
+        /// the target's number did not move.
+        /// </summary>
+        [Test]
+        public static void ContaminantsAreStillQuantifiedWhenTheyAreNotWritten()
+        {
+            var written = RunQuantificationAndWriteTables("ContamIntensityWritten", writeContaminants: true);
+            var withheld = RunQuantificationAndWriteTables("ContamIntensityWithheld", writeContaminants: false);
+
+            Assert.That(withheld.ContaminantIntensityInEngine, Is.GreaterThan(0),
+                "the engine must still see and quantify the contaminant; only the writer withholds it");
+            Assert.That(withheld.ContaminantIntensityInEngine, Is.EqualTo(written.ContaminantIntensityInEngine),
+                "withholding the row must not change what the engine computed for it either");
+
+            Assert.That(written.TargetIntensity, Is.GreaterThan(0),
+                "precondition: the target must actually be quantified, or the equality below is two zeroes");
+            Assert.That(withheld.TargetIntensity, Is.EqualTo(written.TargetIntensity),
+                "filtering at the writers must not move a target intensity");
+        }
+
+        /// <summary>
+        /// A peak carrying a contaminant identification AND a target identification (co-elution) is
+        /// still a target row, so it must be written. Only peaks whose every identification is a
+        /// withheld sequence are dropped.
+        /// </summary>
+        [Test]
+        public static void PeakSharedWithATargetIdentificationIsKeptWhenContaminantsAreNotWritten()
+        {
+            var withheld = RunQuantificationAndWriteTables("ContamCoeluting", writeContaminants: false,
+                beforeWrite: results =>
+                {
+                    var peaks = results.Peaks.Values.Single();
+                    var contaminantPeak = peaks.Single(p => p.Identifications.Any(id => id.ModifiedSequence == ContaminantSequence));
+                    var targetIdentification = peaks.SelectMany(p => p.Identifications).First(id => id.ModifiedSequence == TargetSequence);
+                    contaminantPeak.Identifications.Add(targetIdentification);
+                });
+
+            string coelutingPeakRow = withheld.Peaks.Split('\n')
+                .SingleOrDefault(row => row.Contains(ContaminantSequence));
+            Assert.That(coelutingPeakRow, Is.Not.Null, "a peak that also carries a target identification must keep its row");
+            Assert.That(coelutingPeakRow, Does.Contain(TargetSequence));
+            Assert.That(withheld.Peptides, Does.Not.Contain(ContaminantSequence),
+                "the contaminant's own peptide row is still withheld");
+        }
+
+        /// <summary>
+        /// The per-file protein FDR (each file's protein table, its count in results.txt and its mzID) ranks a file's groups
+        /// under a trained PEP by each peptide's PEP q-value from the whole search, which only the peptide's best-scoring
+        /// match in the whole search carries. Read off the file's own best match, a peptide whose best match was in another
+        /// file had FdrInfo's unset 2, and its group ranked behind a decoy group found only in this file (review of #2983).
+        /// </summary>
+        [Test]
+        public static void PerFileProteinFdrReadsEachPeptidesPepQValueFromTheWholeSearch()
+        {
+            string outputFolder = Path.Combine(TestContext.CurrentContext.TestDirectory, "PerFileProteinFdrPeptidePepQValue");
+            if (Directory.Exists(outputFolder))
+            {
+                Directory.Delete(outputFolder, true);
+            }
+            Directory.CreateDirectory(outputFolder);
+
+            try
+            {
+                var digestionParams = new DigestionParams(protease: "trypsin", minPeptideLength: 1);
+                var commonParameters = new CommonParameters(digestionParams: digestionParams); // the PEP q-value filter, bottom-up's default
+                string fileA = Path.Combine(outputFolder, "a.mzML");
+                string fileB = Path.Combine(outputFolder, "b.mzML");
+
+                // As the search's FDR leaves them, PEP trained: every match passes the PSM-level cut, and only each
+                // peptide's best-scoring match carries its peptide-level values.
+                SpectralMatch Match(Protein protein, string file, int scanNumber, double score, FdrInfo peptideFdr)
+                {
+                    var peptide = (PeptideWithSetModifications)protein.Digest(digestionParams, new List<Modification>(), new List<Modification>()).First();
+                    SpectralMatch psm = new PeptideSpectralMatch(peptide, 0, score, scanNumber - 1,
+                        NullMassTestScan(file, commonParameters, scanNumber), commonParameters, new List<MatchedFragmentIon>());
+                    psm.ResolveAllAmbiguities();
+                    psm.SetFdrValues(1, 0, 0, 1, 0, 0, 0.001, 0.001);
+                    psm.PsmFdrInfo.PepTrained = true;
+                    psm.PeptideFdrInfo = peptideFdr;
+                    return psm;
+                }
+
+                // X's peptide scores best in a.mzML; its repeat is in b.mzML. The decoy is found only in b.mzML.
+                var target = new Protein("ACDEFK", "X");
+                var decoy = new Protein("NQSTVK", "DECOY_Z", isDecoy: true);
+                var best = Match(target, fileA, 1, 50, new FdrInfo { QValue = 0, QValueNotch = 0, PEP_QValue = 0.001, PepTrained = true });
+                var repeat = Match(target, fileB, 2, 20, new FdrInfo());
+                var decoyMatch = Match(decoy, fileB, 3, 30, new FdrInfo { QValue = 0, QValueNotch = 0, PEP_QValue = 0.005, PepTrained = true });
+
+                PostSearchAnalysisParameters parameters = new()
+                {
+                    SearchParameters = new SearchParameters
+                    {
+                        DoParsimony = true,
+                        DoLabelFreeQuantification = false,
+                        DoMultiplexQuantification = false,
+                        WriteIndividualFiles = true,
+                        WriteMzId = false,
+                        WritePepXml = false,
+                    },
+                    OutputFolder = outputFolder,
+                    IndividualResultsOutputFolder = outputFolder,
+                    SearchTaskId = "TestTask",
+                    AllSpectralMatches = new List<SpectralMatch> { best, repeat, decoyMatch },
+                    CurrentRawFileList = new List<string> { fileA, fileB },
+                    MyFileManager = new MyFileManager(true),
+                    FixedModifications = new List<Modification>(),
+                    VariableModifications = new List<Modification>(),
+                    ListOfDigestionParams = new HashSet<IDigestionParams> { digestionParams },
+                    DatabaseFilenameList = new List<DbForTask>(),
+                    FileSettingsList = new FileSpecificParameters[] { null, null },
+                };
+                PostSearchAnalysisTask task = new()
+                {
+                    Parameters = parameters,
+                    CommonParameters = commonParameters,
+                    FileSpecificParameters = new List<(string, CommonParameters)> { (fileA, commonParameters), (fileB, commonParameters) },
+                };
+
+                InvokePrivate(task, "ConstructResultsDictionary");
+                InvokePrivate(task, "ProteinAnalysis");
+                InvokePrivate(task, "WriteProteinResults");
+
+                var results = (Dictionary<(string, string), string>)typeof(PostSearchAnalysisTask)
+                    .GetProperty("ResultsDictionary", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(task);
+                string proteins = $"{GlobalVariables.AnalyteType.GetBioPolymerLabel()}s";
+                Assert.That(results[("a", proteins)], Does.EndWith(": 1"));
+                Assert.That(results[("b", proteins)], Does.EndWith(": 1"),
+                    "in b.mzML X ranks by its peptide's whole-search PEP q-value, 0.001, ahead of the decoy's 0.005");
+            }
+            finally
+            {
+                if (Directory.Exists(outputFolder))
+                {
+                    Directory.Delete(outputFolder, true);
+                }
+            }
+        }
+
+        private const string TargetSequence = "PEPTIDEK";
+        private const string ContaminantSequence = "ACDEFGHIK";
+
+        /// <summary>
+        /// Drives QuantificationAnalysis and then WriteFlashLFQResults over one target protein and one
+        /// contaminant protein, and returns what the two FlashLFQ tables say plus the target's intensity
+        /// as the engine computed it. beforeWrite, when given, sees the results between the engine and
+        /// the writers.
+        /// </summary>
+        private static (string Peptides, string Peaks, double TargetIntensity, double ContaminantIntensityInEngine)
+            RunQuantificationAndWriteTables(string folderName, bool writeContaminants,
+                Action<FlashLFQ.FlashLfqResults> beforeWrite = null)
+        {
+            CommonParameters commonParameters = new();
+            string outputFolder = Path.Combine(TestContext.CurrentContext.TestDirectory, folderName);
+            if (Directory.Exists(outputFolder))
+            {
+                Directory.Delete(outputFolder, true);
+            }
+            Directory.CreateDirectory(outputFolder);
+
+            try
+            {
+                string mzmlPath = Path.Combine(outputFolder, "fake.mzML");
+                var digestionParams = new DigestionParams(protease: "trypsin", minPeptideLength: 1);
+
+                var target = new Protein(TargetSequence, "TARGET_ACC");
+                var contaminant = new Protein(ContaminantSequence, "CONTAM_ACC", isContaminant: true);
+
+                SpectralMatch targetPsm = ContaminantTestPsm(target, digestionParams, commonParameters, mzmlPath, 1);
+                SpectralMatch contaminantPsm = ContaminantTestPsm(contaminant, digestionParams, commonParameters, mzmlPath, 2);
+
+                // The flag is what the filter reads; if it ever stops being set, the assertions in the
+                // tests above would pass while measuring nothing.
+                Assert.That(contaminantPsm.IsContaminant, Is.True, "precondition: the contaminant PSM is flagged");
+                Assert.That(targetPsm.IsContaminant, Is.False, "precondition: the target PSM is not");
+
+                WriteMs1FixtureFor(mzmlPath, TargetSequence, ContaminantSequence);
+
+                PostSearchAnalysisParameters parameters = new()
+                {
+                    SearchParameters = new SearchParameters
+                    {
+                        DoLabelFreeQuantification = true,
+                        DoMultiplexQuantification = false,
+                        MatchBetweenRuns = false,
+                        Normalize = false,
+                        WriteContaminants = writeContaminants,
+                        WriteIndividualFiles = false,
+                    },
+                    OutputFolder = outputFolder,
+                    IndividualResultsOutputFolder = outputFolder,
+                    SearchTaskId = "TestTask",
+                    AllSpectralMatches = new List<SpectralMatch> { targetPsm, contaminantPsm },
+                    CurrentRawFileList = new List<string> { mzmlPath },
+                    MyFileManager = new MyFileManager(true),
+                    FixedModifications = new List<Modification>(),
+                    VariableModifications = new List<Modification>(),
+                    ListOfDigestionParams = new HashSet<IDigestionParams> { digestionParams },
+                    DatabaseFilenameList = new List<DbForTask>(),
+                    FileSettingsList = new FileSpecificParameters[] { null },
+                };
+
+                PostSearchAnalysisTask task = new()
+                {
+                    Parameters = parameters,
+                    CommonParameters = commonParameters,
+                    FileSpecificParameters = new List<(string, CommonParameters)> { (mzmlPath, commonParameters) },
+                };
+
+                InvokePrivate(task, "QuantificationAnalysis");
+
+                // Read the target's intensity BEFORE the writers run, so it is what the engine produced
+                // rather than what survived the filter.
+                var quantFile = parameters.FlashLfqResults.SpectraFiles.Single();
+                double targetIntensity = parameters.FlashLfqResults.PeptideModifiedSequences[TargetSequence]
+                    .GetIntensity(quantFile);
+                double contaminantIntensityInEngine =
+                    parameters.FlashLfqResults.PeptideModifiedSequences.TryGetValue(ContaminantSequence, out var contaminantPeptide)
+                        ? contaminantPeptide.GetIntensity(quantFile)
+                        : 0;
+
+                beforeWrite?.Invoke(parameters.FlashLfqResults);
+
+                InvokePrivate(task, "WriteFlashLFQResults");
+
+                string peptidesPath = Path.Combine(outputFolder, "AllQuantified" + GlobalVariables.AnalyteType + "s.tsv");
+                string peaksPath = Path.Combine(outputFolder, "AllQuantifiedPeaks.tsv");
+                Assert.That(File.Exists(peptidesPath), Is.True, peptidesPath + " was not written");
+                Assert.That(File.Exists(peaksPath), Is.True, peaksPath + " was not written");
+
+                return (File.ReadAllText(peptidesPath), File.ReadAllText(peaksPath), targetIntensity,
+                    contaminantIntensityInEngine);
+            }
+            finally
+            {
+                if (Directory.Exists(outputFolder))
+                {
+                    Directory.Delete(outputFolder, true);
+                }
+            }
+        }
+
+        /// <summary>
+        /// A resolved, passing PSM on the whole of a one-peptide protein, carrying PEPTIDE-level FDR
+        /// info as well as PSM-level. The peptide-level half matters here and nowhere else in this
+        /// fixture: peptideSequencesForQuantification is built with filterAtPeptideLevel, so without
+        /// PeptideFdrInfo the filter yields nothing, FlashLFQ reads the empty list as "no restriction"
+        /// (FlashLfqEngine's peptideSequencesToQuantify.IsNotNullOrEmpty() check) and quantifies every
+        /// identification. A fixture missing it measures that fallback instead of the filter, and the
+        /// contaminant would then be quantified whatever the call site said.
+        /// </summary>
+        private static SpectralMatch ContaminantTestPsm(Protein protein, DigestionParams digestionParams,
+            CommonParameters commonParameters, string mzmlPath, int scanNumber)
+        {
+            var digestionProduct = protein.Digest(digestionParams, new List<Modification>(), new List<Modification>())
+                .Cast<PeptideWithSetModifications>()
+                .First(p => p.BaseSequence == protein.BaseSequence);
+
+            SpectralMatch psm = ResolvedPsm(digestionProduct, mzmlPath, commonParameters, scanNumber);
+            psm.PeptideFdrInfo = new EngineLayer.FdrAnalysis.FdrInfo
+            {
+                CumulativeTarget = 1,
+                CumulativeDecoy = 0,
+                QValue = 0,
+                CumulativeTargetNotch = 1,
+                CumulativeDecoyNotch = 0,
+                QValueNotch = 0,
+                PEP = 0,
+                PEP_QValue = 0
+            };
+            return psm;
+        }
+
+        private static void InvokePrivate(PostSearchAnalysisTask task, string methodName) =>
+            typeof(PostSearchAnalysisTask)
+                .GetMethod(methodName, BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(task, null);
 
         /// <summary>
         /// Writes an mzML whose MS1 scans carry the real isotopic envelope of each named peptide at

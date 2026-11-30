@@ -1,4 +1,5 @@
 ﻿using Chemistry;
+using EngineLayer.Util;
 using MassSpectrometry;
 using Omics;
 using Omics.Fragmentation;
@@ -22,6 +23,13 @@ namespace EngineLayer.ModernSearch
         protected readonly DissociationType DissociationType;
         protected readonly double MaxMassThatFragmentIonScoreIsDoubled;
 
+        /// <summary>
+        /// Whether the per-scan score table stamps cells instead of clearing them. Worth it when a scan
+        /// touches a small slice of the peptide index; see <see cref="ScanScoringTable.IsWorthStamping"/> and
+        /// <see cref="ScanScoringTable.MaxWindowShareWorthStamping"/>.
+        /// </summary>
+        protected readonly bool UseStampedScoringTable;
+
         public ModernSearchEngine(SpectralMatch[] globalPsms, Ms2ScanWithSpecificMass[] listOfSortedms2Scans, IEnumerable<IBioPolymerWithSetMods> peptideIndex,
             Indexing.FragmentIndex fragmentIndex, int currentPartition, CommonParameters commonParameters, List<(string fileName, CommonParameters fileSpecificParameters)> fileSpecificParameters, MassDiffAcceptor massDiffAcceptor, double maximumMassThatFragmentIonScoreIsDoubled,
             List<string> nestedIds) : base(commonParameters, fileSpecificParameters, nestedIds)
@@ -34,6 +42,52 @@ namespace EngineLayer.ModernSearch
             MassDiffAcceptor = massDiffAcceptor;
             DissociationType = commonParameters.DissociationType;
             MaxMassThatFragmentIonScoreIsDoubled = maximumMassThatFragmentIonScoreIsDoubled;
+            UseStampedScoringTable = ScanScoringTable.IsWorthStamping(massDiffAcceptor) && PrecursorWindowsAreNarrowEnoughToStamp();
+        }
+
+        /// <summary>
+        /// Whether this engine's scans, on average, put few enough of the index in their precursor window for stamping to win;
+        /// see <see cref="ScanScoringTable.MaxWindowShareWorthStamping"/>. When that cannot be measured (no scans, no peptides,
+        /// or an index not sorted by mass) the acceptor alone decides, as it did before. Either table gives the same scores.
+        /// </summary>
+        private bool PrecursorWindowsAreNarrowEnoughToStamp()
+        {
+            if (ListOfSortedMs2Scans == null || PeptideIndex == null || !PeptideIndexIsSortedForBinSearch(PeptideIndex))
+            {
+                return true;
+            }
+
+            var precursorMasses = ListOfSortedMs2Scans.Select(scan => scan.GetPrecursorMassForSearch(CommonParameters));
+            return ScanScoringTable.IsWindowNarrowEnoughToStamp(MeanWindowShareOfIndex(PeptideIndex, precursorMasses, MassDiffAcceptor));
+        }
+
+        /// <summary>
+        /// The share of <paramref name="peptideIndex"/> inside the precursor window <see cref="IndexScoreScan"/> scores for each mass,
+        /// averaged over <paramref name="precursorMasses"/>, or zero when there are none. The coarse scoring touches only peptides
+        /// in that window, so this bounds how much of the scoring table a scan touches. Two binary searches per scan, and only
+        /// meaningful on an index for which <see cref="IsSortedForBinSearch"/> is true.
+        /// </summary>
+        internal static double MeanWindowShareOfIndex(List<IBioPolymerWithSetMods> peptideIndex, IEnumerable<double> precursorMasses,
+            MassDiffAcceptor massDiffAcceptor)
+        {
+            if (peptideIndex.Count == 0)
+            {
+                return 0;
+            }
+
+            long peptidesInWindows = 0;
+            int scans = 0;
+            foreach (double precursorMass in precursorMasses)
+            {
+                // The same min/max collapse IndexScoreScan makes: one window spanning every allowed notch.
+                List<AllowedIntervalWithNotch> notches = massDiffAcceptor.GetAllowedPrecursorMassIntervalsFromObservedMass(precursorMass).ToList();
+                int lastBelowWindow = LastPeptideIdAtOrBelow(peptideIndex, notches.Min(p => p.Minimum));
+                int lastInWindow = LastPeptideIdAtOrBelow(peptideIndex, notches.Max(p => p.Maximum));
+                peptidesInWindows += Math.Max(0, lastInWindow - lastBelowWindow);
+                scans++;
+            }
+
+            return scans == 0 ? 0 : (double)peptidesInWindows / scans / peptideIndex.Count;
         }
 
         protected override MetaMorpheusEngineResults RunSpecific()
@@ -50,9 +104,10 @@ namespace EngineLayer.ModernSearch
 
             Parallel.ForEach(threads, (scanIndex) =>
             {
-                byte[] scoringTable = new byte[PeptideIndex.Count];
+                var scoringTable = new ScanScoringTable(PeptideIndex.Count, UseStampedScoringTable);
                 List<int> idsOfPeptidesPossiblyObserved = new List<int>(PeptideIndex.Count);
                 List<Product> peptideTheorProducts = new List<Product>();
+                var scoreSorter = new DescendingScoreSorter();
 
                 for (; scanIndex < ListOfSortedMs2Scans.Length; scanIndex += maxThreadsPerFile)
                 {
@@ -68,7 +123,7 @@ namespace EngineLayer.ModernSearch
                     IndexScoreScan(scan, scoringTable, byteScoreCutoff, idsOfPeptidesPossiblyObserved, CommonParameters.DissociationType);
 
                     // take indexed-scored peptides and re-score them using the more accurate but slower scoring algorithm
-                    FineScorePeptides(idsOfPeptidesPossiblyObserved, scan, scanIndex, scoringTable, CommonParameters.DissociationType, peptideTheorProducts);
+                    FineScorePeptides(idsOfPeptidesPossiblyObserved, scan, scanIndex, scoringTable, CommonParameters.DissociationType, peptideTheorProducts, scoreSorter);
 
                     //report search progress
                     progress++;
@@ -95,7 +150,7 @@ namespace EngineLayer.ModernSearch
         /// This is a first-pass scoring method which is supposed to be *very fast* but may sometimes miscount the number of truly matched fragments. The number
         /// of matched fragments should always be overestimated, never underestimated.
         /// </summary>
-        protected void IndexScoreScan(Ms2ScanWithSpecificMass scan, byte[] scoringTable, byte byteScoreCutoff, List<int> peptidesPossiblyObserved, DissociationType dissociationType)
+        protected void IndexScoreScan(Ms2ScanWithSpecificMass scan, ScanScoringTable scoringTable, byte byteScoreCutoff, List<int> peptidesPossiblyObserved, DissociationType dissociationType)
         {
             // get allowed theoretical masses from the known experimental mass
             // note that this is the OPPOSITE of the classic search (which calculates experimental masses from theoretical values)	
@@ -105,9 +160,21 @@ namespace EngineLayer.ModernSearch
             double lowestMassPeptideToLookFor = notches.Min(p => p.Minimum);
             double highestMassPeptideToLookFor = notches.Max(p => p.Maximum);
 
-            // clear the scoring table to score the new scan (conserves memory compared to allocating a new array)
-            Array.Clear(scoringTable, 0, scoringTable.Length);
+            // retire the previous scan's scores (conserves memory compared to allocating a new array)
+            scoringTable.BeginScan();
             peptidesPossiblyObserved.Clear();
+
+            // The window as one range of peptide ids for the whole scan, so each bin below is cut to it by searching the bin's own
+            // ids instead of reading a peptide's mass at every probe; null on an index out of mass order. See PeptideIdWindowOf.
+            // A bin holding one of the few peptides out of order in an index read back from its cache is still cut by mass.
+            (int FirstId, int LastId)? peptideIdWindow = PeptideIdWindowOf(lowestMassPeptideToLookFor, highestMassPeptideToLookFor);
+            ulong[] binsHoldingOutOfOrder = peptideIdWindow == null ? null : BinsHoldingOutOfOrderPeptides();
+
+            // no peptide is heavy enough and light enough at once, so no bin has anything to score; a bin cut by mass might
+            if (peptideIdWindow is (int firstIdInWindow, int lastIdInWindow) && firstIdInWindow > lastIdInWindow && binsHoldingOutOfOrder == null)
+            {
+                return;
+            }
 
             if (dissociationType == DissociationType.LowCID)
             {
@@ -124,7 +191,8 @@ namespace EngineLayer.ModernSearch
                     if (!bin.IsEmpty)
                     {
                         // filter bin by peptide mass
-                        var (start, end) = GetFirstAndLastIndexesInBinToIncrement(lowestMassPeptideToLookFor, highestMassPeptideToLookFor, bin, scan.PrecursorMass);
+                        var (start, end) = BinRangeToIncrement(peptideIdWindow, lowestMassPeptideToLookFor, highestMassPeptideToLookFor,
+                            HoldsOutOfOrderPeptide(binsHoldingOutOfOrder, fragmentBin), bin, scan.PrecursorMass);
 
                         // add +1 to each peptide score
                         IncrementPeptideScoresInBin(start, end, bin, scoringTable, scan, byteScoreCutoff, peptidesPossiblyObserved, CommonParameters.DissociationType);
@@ -145,7 +213,8 @@ namespace EngineLayer.ModernSearch
                                 if (!bin.IsEmpty)
                                 {
                                     // filter bin by peptide mass
-                                    var (start, end) = GetFirstAndLastIndexesInBinToIncrement(lowestMassPeptideToLookFor, highestMassPeptideToLookFor, bin, scan.PrecursorMass);
+                                    var (start, end) = BinRangeToIncrement(peptideIdWindow, lowestMassPeptideToLookFor, highestMassPeptideToLookFor,
+                                        HoldsOutOfOrderPeptide(binsHoldingOutOfOrder, fragmentBin), bin, scan.PrecursorMass);
 
                                     // add +1 to each peptide score
                                     IncrementPeptideScoresInBin(start, end, bin, scoringTable, scan, byteScoreCutoff, peptidesPossiblyObserved, CommonParameters.DissociationType);
@@ -181,7 +250,8 @@ namespace EngineLayer.ModernSearch
                         }
 
                         // filter bin by peptide mass
-                        var (start, end) = GetFirstAndLastIndexesInBinToIncrement(lowestMassPeptideToLookFor, highestMassPeptideToLookFor, bin, scan.PrecursorMass);
+                        var (start, end) = BinRangeToIncrement(peptideIdWindow, lowestMassPeptideToLookFor, highestMassPeptideToLookFor,
+                            HoldsOutOfOrderPeptide(binsHoldingOutOfOrder, b), bin, scan.PrecursorMass);
 
                         // add +1 to each peptide score
                         IncrementPeptideScoresInBin(start, end, bin, scoringTable, scan, byteScoreCutoff, peptidesPossiblyObserved, CommonParameters.DissociationType);
@@ -210,7 +280,8 @@ namespace EngineLayer.ModernSearch
                                     }
 
                                     // filter bin by peptide mass
-                                    var (start, end) = GetFirstAndLastIndexesInBinToIncrement(lowestMassPeptideToLookFor, highestMassPeptideToLookFor, bin, scan.PrecursorMass);
+                                    var (start, end) = BinRangeToIncrement(peptideIdWindow, lowestMassPeptideToLookFor, highestMassPeptideToLookFor,
+                                        HoldsOutOfOrderPeptide(binsHoldingOutOfOrder, b), bin, scan.PrecursorMass);
 
                                     // add +1 to each peptide score
                                     IncrementPeptideScoresInBin(start, end, bin, scoringTable, scan, byteScoreCutoff, peptidesPossiblyObserved, CommonParameters.DissociationType);
@@ -253,6 +324,57 @@ namespace EngineLayer.ModernSearch
             }
 
             return (start, end);
+        }
+
+        /// <summary>
+        /// The precursor window [lowest, highest] as the ids of the first and last peptide inside it, or null when the index is
+        /// not sorted by mass, or not nearly enough (see <see cref="AnalyzeBinSearchOrder"/>). On a nearly sorted index the ids
+        /// bound the peptides in mass order, and a bin holding a peptide out of order is cut by mass instead. First above last means
+        /// no peptide in order is inside. An infinite bound leaves that end of the index open, as it leaves that end of every bin
+        /// open in <see cref="GetFirstAndLastIndexesInBinToIncrement"/>.
+        ///
+        /// The indexing engine sorts the index by mass (undefined masses first, read as negative infinity) and numbers peptides
+        /// by position, and ids ascend within every bin. So "mass at or below the bound" is "id at or below the last id at or below
+        /// the bound", and likewise at the lower end, and a bin's part of the window is two searches over the bin's own ids. The
+        /// mass searches this replaces read a peptide object, and rounded its mass, at every probe of every bin: on the mouse
+        /// proteome (9.25 M peptides) that was ~18,500 peptide reads per scan against ~2,500 scores incremented, and 86% of the
+        /// search's CPU.
+        /// </summary>
+        protected (int FirstId, int LastId)? PeptideIdWindowOf(double lowestPeptideMassToLookFor, double highestPeptideMassToLookFor)
+        {
+            if (PeptideIndex == null)
+            {
+                return null;
+            }
+
+            BinSearchOrder order = BinSearchOrderOf(PeptideIndex);
+            if (!order.IdWindowUsable)
+            {
+                return null;
+            }
+
+            int firstId = double.IsNegativeInfinity(lowestPeptideMassToLookFor) ? 0
+                : FirstPeptideIdAtOrAbove(PeptideIndex, lowestPeptideMassToLookFor, order.BoundMassOfOutOfOrder);
+            int lastId = double.IsPositiveInfinity(highestPeptideMassToLookFor) ? PeptideIndex.Count - 1
+                : LastPeptideIdAtOrBelow(PeptideIndex, highestPeptideMassToLookFor, order.BoundMassOfOutOfOrder);
+            return (firstId, lastId);
+        }
+
+        /// <summary>
+        /// The first and last positions in the bin of the peptides to add a +1 score to: with the scan's window as peptide ids
+        /// (<see cref="PeptideIdWindowOf"/>), two searches over the bin's ids; without, or for a bin holding a peptide out of mass
+        /// order, <see cref="GetFirstAndLastIndexesInBinToIncrement"/>. Either way the positions that receive a score are the same:
+        /// first above last when none do.
+        /// </summary>
+        protected (int start, int end) BinRangeToIncrement((int FirstId, int LastId)? peptideIdWindow, double lowestPeptideMassToLookFor,
+            double highestPeptideMassToLookFor, bool binHoldsOutOfOrderPeptide, ReadOnlySpan<int> bin, double precursorMass)
+        {
+            if (peptideIdWindow is (int firstId, int lastId) && !binHoldsOutOfOrderPeptide)
+            {
+                return (FirstBinPositionAtOrAboveId(bin, firstId), LastBinPositionAtOrBelowId(bin, lastId));
+            }
+
+            return GetFirstAndLastIndexesInBinToIncrement(lowestPeptideMassToLookFor, highestPeptideMassToLookFor, bin, precursorMass);
         }
 
         /// <summary>
@@ -356,7 +478,7 @@ namespace EngineLayer.ModernSearch
         /// <summary>
         /// Adds a +1 score to all the peptides in the fragment mass bin that meet the precursor mass tolerance.
         /// </summary>
-        protected void IncrementPeptideScoresInBin(int start, int end, ReadOnlySpan<int> bin, byte[] scoringTable, Ms2ScanWithSpecificMass scan, byte byteScoreCutoff,
+        protected void IncrementPeptideScoresInBin(int start, int end, ReadOnlySpan<int> bin, ScanScoringTable scoringTable, Ms2ScanWithSpecificMass scan, byte byteScoreCutoff,
             List<int> peptidesPossiblyObserved, DissociationType dissociationType)
         {
             if (dissociationType == DissociationType.LowCID)
@@ -376,7 +498,7 @@ namespace EngineLayer.ModernSearch
                     }
 
                     // mark the peptide as potentially observed so it doesn't get added more than once
-                    scoringTable[peptideId] = 1;
+                    scoringTable.Set(peptideId, 1);
                 }
             }
             else
@@ -385,7 +507,7 @@ namespace EngineLayer.ModernSearch
                 for (int p = start; p <= end; p++)
                 {
                     int peptideId = bin[p];
-                    byte score = ++scoringTable[peptideId];
+                    byte score = scoringTable.Increment(peptideId);
 
                     // if the peptide has met the score cutoff, add it to the list of peptides 
                     // possibly observed so it can be re-scored with the "fine scoring" algorithm
@@ -436,8 +558,8 @@ namespace EngineLayer.ModernSearch
             return PeptideSpectralMatches[scanIndex];
         }
 
-        protected void FineScorePeptides(List<int> peptideIds, Ms2ScanWithSpecificMass scan, int scanIndex, byte[] scoringTable, 
-            DissociationType dissociationType, List<Product> peptideTheorProducts)
+        protected void FineScorePeptides(List<int> peptideIds, Ms2ScanWithSpecificMass scan, int scanIndex, ScanScoringTable scoringTable, 
+            DissociationType dissociationType, List<Product> peptideTheorProducts, DescendingScoreSorter scoreSorter)
         {
             // Every rough-scored candidate is fine-scored.
             //
@@ -454,18 +576,339 @@ namespace EngineLayer.ModernSearch
             // ordering below materialises the whole sort either way, and partly because partitioning itself
             // shrinks each loop. The ordering is kept so that equal-scoring matches are still recorded in a
             // stable order.
-            foreach (int id in peptideIds.OrderByDescending(p => scoringTable[p]))
+            foreach (int id in scoreSorter.Sort(peptideIds, scoringTable))
             {
                 FineScorePeptide(id, scan, scanIndex, peptideTheorProducts);
             }
         }
 
         /// <summary>
+        /// Whether every peptide's mass, as the bin searches see it (undefined reads as negative infinity), is at or above the one
+        /// before it. The indexing engine sorts the index this way, which is what lets a mass bound become a peptide id bound.
+        /// </summary>
+        protected static bool IsSortedForBinSearch(List<IBioPolymerWithSetMods> peptideIndex)
+        {
+            for (int id = 1; id < peptideIndex.Count; id++)
+            {
+                if (MassForBinSearch(peptideIndex[id].MonoisotopicMass) < MassForBinSearch(peptideIndex[id - 1].MonoisotopicMass))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// The last peptide id whose mass, as the bin searches see it, is at or below <paramref name="peptideMassToLookFor"/>, or -1
+        /// if there is none. Only meaningful on an index for which <see cref="IsSortedForBinSearch"/> is true, or on a nearly sorted
+        /// one given the stand-in masses <see cref="AnalyzeBinSearchOrder"/> found for it: the masses searched are then in order,
+        /// and the answer is exact for every peptide in order.
+        /// </summary>
+        protected static int LastPeptideIdAtOrBelow(List<IBioPolymerWithSetMods> peptideIndex, double peptideMassToLookFor,
+            Dictionary<int, double> boundMassOfOutOfOrder = null)
+        {
+            int low = 0;
+            int high = peptideIndex.Count - 1;
+            int result = -1;
+
+            while (low <= high)
+            {
+                int mid = low + ((high - low) / 2);
+
+                if (BoundMass(peptideIndex, mid, boundMassOfOutOfOrder) <= peptideMassToLookFor)
+                {
+                    result = mid;
+                    low = mid + 1;
+                }
+                else
+                {
+                    high = mid - 1;
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The first peptide id whose mass, as the bin searches see it, is at or above <paramref name="peptideMassToLookFor"/>, or the
+        /// index's count if there is none. The lower-bound twin of <see cref="LastPeptideIdAtOrBelow"/>, and like it only meaningful on
+        /// an index for which <see cref="IsSortedForBinSearch"/> is true, or on a nearly sorted one given its stand-in masses.
+        /// </summary>
+        protected static int FirstPeptideIdAtOrAbove(List<IBioPolymerWithSetMods> peptideIndex, double peptideMassToLookFor,
+            Dictionary<int, double> boundMassOfOutOfOrder = null)
+        {
+            int low = 0;
+            int high = peptideIndex.Count - 1;
+            int result = peptideIndex.Count;
+
+            while (low <= high)
+            {
+                int mid = low + ((high - low) / 2);
+
+                if (BoundMass(peptideIndex, mid, boundMassOfOutOfOrder) >= peptideMassToLookFor)
+                {
+                    result = mid;
+                    high = mid - 1;
+                }
+                else
+                {
+                    low = mid + 1;
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The mass the id-bound searches read for a peptide: its own, as the bin searches see it, or the stand-in
+        /// <see cref="AnalyzeBinSearchOrder"/> gave a peptide out of order.
+        /// </summary>
+        private static double BoundMass(List<IBioPolymerWithSetMods> peptideIndex, int id, Dictionary<int, double> boundMassOfOutOfOrder)
+        {
+            return boundMassOfOutOfOrder != null && boundMassOfOutOfOrder.TryGetValue(id, out double standIn)
+                ? standIn
+                : MassForBinSearch(peptideIndex[id].MonoisotopicMass);
+        }
+
+        /// <summary>
+        /// The position of the last id in the bin that is at or below <paramref name="maxPeptideId"/>, or -1 if there is none. Ids
+        /// ascend within a bin, so this is an integer search over the bin itself, with no peptide read.
+        /// </summary>
+        protected static int LastBinPositionAtOrBelowId(ReadOnlySpan<int> bin, int maxPeptideId)
+        {
+            int low = 0;
+            int high = bin.Length - 1;
+            int result = -1;
+
+            while (low <= high)
+            {
+                int mid = low + ((high - low) / 2);
+
+                if (bin[mid] <= maxPeptideId)
+                {
+                    result = mid;
+                    low = mid + 1;
+                }
+                else
+                {
+                    high = mid - 1;
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The position of the first id in the bin that is at or above <paramref name="minPeptideId"/>, or the bin's length if there
+        /// is none. The lower-bound twin of <see cref="LastBinPositionAtOrBelowId"/>: an integer search over the bin, no peptide read.
+        /// </summary>
+        protected static int FirstBinPositionAtOrAboveId(ReadOnlySpan<int> bin, int minPeptideId)
+        {
+            int low = 0;
+            int high = bin.Length - 1;
+            int result = bin.Length;
+
+            while (low <= high)
+            {
+                int mid = low + ((high - low) / 2);
+
+                if (bin[mid] >= minPeptideId)
+                {
+                    result = mid;
+                    high = mid - 1;
+                }
+                else
+                {
+                    low = mid + 1;
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The last peptide index checked with <see cref="AnalyzeBinSearchOrder"/> and the answer, so the check runs once per index
+        /// rather than once per scan. Held by reference: an index is built once and not changed while it is searched. A search
+        /// starts all its threads at once, so the check is made under a lock: it reads every peptide, and each thread repeating it
+        /// cost more than the scoring it was guarding.
+        /// </summary>
+        /// <param name="Sorted">Every peptide is in mass order, as the bin searches see it.</param>
+        /// <param name="BoundMassOfOutOfOrder">Null when sorted, or when too many peptides are out of order for the id window. Else,
+        /// for each peptide out of order, the mass the id-bound searches read for it instead of its own.</param>
+        private sealed record BinSearchOrder(List<IBioPolymerWithSetMods> PeptideIndex, bool Sorted, Dictionary<int, double> BoundMassOfOutOfOrder)
+        {
+            public bool IdWindowUsable => Sorted || BoundMassOfOutOfOrder != null;
+        }
+
+        private volatile BinSearchOrder _binSearchOrder;
+
+        private readonly object _binSearchOrderLock = new object();
+
+        private int _binSearchOrderChecks;
+
+        /// <summary>
+        /// How many times this engine has checked a peptide index's order, so a test can see the check is not repeated.
+        /// </summary>
+        internal int BinSearchOrderChecks => System.Threading.Volatile.Read(ref _binSearchOrderChecks);
+
+        private bool PeptideIndexIsSortedForBinSearch(List<IBioPolymerWithSetMods> peptideIndex) => BinSearchOrderOf(peptideIndex).Sorted;
+
+        private BinSearchOrder BinSearchOrderOf(List<IBioPolymerWithSetMods> peptideIndex)
+        {
+            BinSearchOrder known = _binSearchOrder;
+            if (known == null || !ReferenceEquals(known.PeptideIndex, peptideIndex))
+            {
+                lock (_binSearchOrderLock)
+                {
+                    known = _binSearchOrder;
+                    if (known == null || !ReferenceEquals(known.PeptideIndex, peptideIndex))
+                    {
+                        System.Threading.Interlocked.Increment(ref _binSearchOrderChecks);
+                        var (sorted, boundMassOfOutOfOrder) = AnalyzeBinSearchOrder(peptideIndex);
+                        known = new BinSearchOrder(peptideIndex, sorted, boundMassOfOutOfOrder);
+                        _binSearchOrder = known;
+                    }
+                }
+            }
+            return known;
+        }
+
+        /// <summary>
+        /// Whether the index is in mass order, as the bin searches see it, and if not, whether it is nearly enough for the id window.
+        ///
+        /// An index read back from its cache is not quite in order. Its peptides' masses are recomputed on reading, summing the
+        /// modifications in position order rather than the order digestion added them, so a few come out a unit in the last place
+        /// apart from the masses the index was sorted by: 9 of the bottom-up nightly's 9.8 M peptides, out of order at 5 places.
+        /// Without this, every spectra file searched with a read-back index, which is every file but the one that built it, and
+        /// every file once the index is cached, lost the id window.
+        ///
+        /// Walking the ids in order, a peptide is in order when its mass is at or above the heaviest mass in order before it; the
+        /// rest are out of order. The masses of the peptides in order then never decrease, so two peptides in order are never out
+        /// of order with each other, and any two that are include a peptide out of order. So a bin holding no peptide out of order
+        /// has its masses in order, the per-bin mass search cuts it at exactly the peptides inside the window, and so does the id
+        /// window as long as its bounds are right for the peptides in order. They are, if the id-bound searches read, for each
+        /// peptide out of order, the heaviest mass in order before it: the masses searched then never decrease, and each peptide in
+        /// order is read at its own mass. A bin that does hold a peptide out of order is cut by mass, as before.
+        ///
+        /// More than one peptide in a thousand out of order (a shuffled index, say) is not nearly sorted: the id window is not used.
+        /// </summary>
+        protected static (bool Sorted, Dictionary<int, double> BoundMassOfOutOfOrder) AnalyzeBinSearchOrder(List<IBioPolymerWithSetMods> peptideIndex)
+        {
+            int allowedOutOfOrder = peptideIndex.Count / 1000;
+            Dictionary<int, double> boundMassOfOutOfOrder = null;
+            double heaviestInOrder = double.NegativeInfinity;
+
+            for (int id = 0; id < peptideIndex.Count; id++)
+            {
+                double mass = MassForBinSearch(peptideIndex[id].MonoisotopicMass);
+                if (mass >= heaviestInOrder)
+                {
+                    heaviestInOrder = mass;
+                    continue;
+                }
+
+                boundMassOfOutOfOrder ??= new Dictionary<int, double>();
+                if (boundMassOfOutOfOrder.Count == allowedOutOfOrder)
+                {
+                    return (false, null);
+                }
+                boundMassOfOutOfOrder.Add(id, heaviestInOrder);
+            }
+
+            return (boundMassOfOutOfOrder == null, boundMassOfOutOfOrder);
+        }
+
+        /// <summary>
+        /// For the bins of <see cref="FragmentIndex"/> holding a peptide out of order in a nearly sorted <see cref="PeptideIndex"/>, so
+        /// <see cref="BinRangeToIncrement"/> cuts them by mass. Computed once per index pair, under a lock, as the order is.
+        /// </summary>
+        private sealed record OutOfOrderBins(BinSearchOrder Order, Indexing.FragmentIndex FragmentIndex, ulong[] Bins);
+
+        private volatile OutOfOrderBins _outOfOrderBins;
+
+        private readonly object _outOfOrderBinsLock = new object();
+
+        /// <summary>
+        /// One bit per fragment bin, set when the bin holds a peptide out of mass order, or null when no bin does (a sorted index).
+        /// </summary>
+        private ulong[] BinsHoldingOutOfOrderPeptides()
+        {
+            BinSearchOrder order = BinSearchOrderOf(PeptideIndex);
+            if (order.BoundMassOfOutOfOrder == null || FragmentIndex == null)
+            {
+                return null;
+            }
+
+            OutOfOrderBins known = _outOfOrderBins;
+            if (known == null || !ReferenceEquals(known.Order, order) || !ReferenceEquals(known.FragmentIndex, FragmentIndex))
+            {
+                lock (_outOfOrderBinsLock)
+                {
+                    known = _outOfOrderBins;
+                    if (known == null || !ReferenceEquals(known.Order, order) || !ReferenceEquals(known.FragmentIndex, FragmentIndex))
+                    {
+                        known = new OutOfOrderBins(order, FragmentIndex, FindBinsHolding(FragmentIndex, order.BoundMassOfOutOfOrder.Keys,
+                            PeptideIndex.Count, CommonParameters.MaxThreadsToUsePerFile));
+                        _outOfOrderBins = known;
+                    }
+                }
+            }
+            return known.Bins;
+        }
+
+        /// <summary>
+        /// One bit per bin of <paramref name="fragmentIndex"/>, set when the bin holds any of <paramref name="peptideIds"/>.
+        /// </summary>
+        protected static ulong[] FindBinsHolding(Indexing.FragmentIndex fragmentIndex, IEnumerable<int> peptideIds, int peptideCount, int maxThreads)
+        {
+            var wanted = new bool[peptideCount];
+            foreach (int id in peptideIds)
+            {
+                wanted[id] = true;
+            }
+
+            var bins = new ulong[(fragmentIndex.Length + 63) / 64];
+
+            // ranges start at multiples of 2^16, so no two share a word of the bit set
+            System.Threading.Tasks.Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, fragmentIndex.Length, 1 << 16),
+                new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, maxThreads) }, range =>
+                {
+                    for (int b = range.Item1; b < range.Item2; b++)
+                    {
+                        foreach (int id in fragmentIndex[b])
+                        {
+                            if (wanted[id])
+                            {
+                                bins[b >> 6] |= 1UL << (b & 63);
+                                break;
+                            }
+                        }
+                    }
+                });
+
+            return bins;
+        }
+
+        protected static bool HoldsOutOfOrderPeptide(ulong[] binsHoldingOutOfOrder, int bin)
+            => binsHoldingOutOfOrder != null && (binsHoldingOutOfOrder[bin >> 6] & (1UL << (bin & 63))) != 0;
+
+        /// <summary>
         /// Deprecated.
         /// </summary>
-        protected void IndexedScoring(Indexing.FragmentIndex FragmentIndex, List<int> binsToSearch, byte[] scoringTable, byte byteScoreCutoff, List<int> idsOfPeptidesPossiblyObserved, double scanPrecursorMass, double lowestMassPeptideToLookFor,
+        protected void IndexedScoring(Indexing.FragmentIndex FragmentIndex, List<int> binsToSearch, ScanScoringTable scoringTable, byte byteScoreCutoff, List<int> idsOfPeptidesPossiblyObserved, double scanPrecursorMass, double lowestMassPeptideToLookFor,
             double highestMassPeptideToLookFor, List<IBioPolymerWithSetMods> peptideIndex, MassDiffAcceptor massDiffAcceptor, double maxMassThatFragmentIonScoreIsDoubled, DissociationType dissociationType)
         {
+            // The window ends at the last peptide no heavier than the upper bound. On an index sorted by mass, as the indexing engine
+            // builds it, ids are in mass order, so that is one peptide id for the whole scan, and each bin's end is the last id at or
+            // below it: the same position the per-bin mass search finds, without reading a peptide in every bin.
+            bool windowEndsAtAPeptideId = !Double.IsInfinity(highestMassPeptideToLookFor) && PeptideIndexIsSortedForBinSearch(peptideIndex);
+            int lastPeptideIdInWindow = windowEndsAtAPeptideId ? LastPeptideIdAtOrBelow(peptideIndex, highestMassPeptideToLookFor) : -1;
+
+            // OpenSearchMode accepts every mass, so a candidate's mass need not be read to ask it; the glyco and crosslink searches
+            // use it, and that read was a trip to a peptide object for every candidate reaching the cutoff. Exactly that type only:
+            // a subclass may override Accepts.
+            bool acceptorAcceptsEveryMass = massDiffAcceptor.GetType() == typeof(OpenSearchMode);
+
             // get all theoretical fragments this experimental fragment could be
             for (int i = 0; i < binsToSearch.Count; i++) //binsToSearch is the list of fragment in Spectra
             {
@@ -484,8 +927,20 @@ namespace EngineLayer.ModernSearch
                 // get index for highest mass allowed
                 int highestPeptideMassIndex = peptideIdsInThisBin.Length - 1;
 
-                if (!Double.IsInfinity(highestMassPeptideToLookFor)) //check if the highest mass is infinity
+                if (windowEndsAtAPeptideId)
                 {
+                    highestPeptideMassIndex = LastBinPositionAtOrBelowId(peptideIdsInThisBin, lastPeptideIdInWindow);
+
+                    // nothing in this bin is light enough for the window
+                    if (highestPeptideMassIndex < 0)
+                    {
+                        continue;
+                    }
+                }
+                else if (!Double.IsInfinity(highestMassPeptideToLookFor)) //check if the highest mass is infinity
+                {
+                    // An index out of mass order cannot bound the window by id, so each bin is searched by mass. The walk below never
+                    // moves the end: the search already returns the last entry at or below the bound.
                     highestPeptideMassIndex = BinarySearchBinForPrecursorIndex(peptideIdsInThisBin, highestMassPeptideToLookFor, peptideIndex); //get index for maximum monoisotopic allowed
 
                     // nothing in this bin is light enough for the window
@@ -517,13 +972,13 @@ namespace EngineLayer.ModernSearch
                         int id = peptideIdsInThisBin[j];
 
                         // add possible search results to the hashset of id's (only once)
-                        if (scoringTable[id] == 0 && massDiffAcceptor.Accepts(scanPrecursorMass, peptideIndex[id].MonoisotopicMass) >= 0)
+                        if (scoringTable[id] == 0 && (acceptorAcceptsEveryMass || massDiffAcceptor.Accepts(scanPrecursorMass, peptideIndex[id].MonoisotopicMass) >= 0))
                         {
                             idsOfPeptidesPossiblyObserved.Add(id);
                         }
 
                         // mark the peptide as potentially observed so it doesn't get added more than once
-                        scoringTable[id] = 1;
+                        scoringTable.Set(id, 1);
                     }
                 }
                 else
@@ -532,10 +987,9 @@ namespace EngineLayer.ModernSearch
                     for (int j = lowestPeptideMassIndex; j <= highestPeptideMassIndex; j++) // iterate through the peptide index in the bin
                     {
                         int id = peptideIdsInThisBin[j];
-                        scoringTable[id]++;
 
                         // if the score of the peptide >3 (counts > 3 times), and the mass difference is accepted, add the peptide to the list of peptides possibly observed
-                        if (scoringTable[id] == byteScoreCutoff && massDiffAcceptor.Accepts(scanPrecursorMass, peptideIndex[id].MonoisotopicMass) >= 0)
+                        if (scoringTable.Increment(id) == byteScoreCutoff && (acceptorAcceptsEveryMass || massDiffAcceptor.Accepts(scanPrecursorMass, peptideIndex[id].MonoisotopicMass) >= 0))
                         {
                             idsOfPeptidesPossiblyObserved.Add(id);
                         }

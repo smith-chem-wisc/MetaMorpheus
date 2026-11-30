@@ -42,6 +42,10 @@ namespace MetaMorpheusGUI
 
         public MainWindow()
         {
+            // subscribed before startup so that what startup notices, such as a custom protease that
+            // collided with a built-in, is shown too. Queued rather than written, because the
+            // notifications box does not exist until InitializeComponent has run.
+            GlobalVariables.WarnHandler += (sender, e) => Dispatcher.BeginInvoke(new Action(() => NotificationHandler(sender, e)));
             GlobalVariables.SetUpGlobalVariables();
             InitializeComponent();
 
@@ -930,49 +934,53 @@ namespace MetaMorpheusGUI
                 NotificationHandler(null, new StringEventArgs("You need to add at least one protein database!", null));
             }
 
-            // check that experimental design is defined if normalization is enabled
+            // check that no task's digestion asks for seed peptides it cannot use
+            foreach (var preRunTask in PreRunTasks)
+            {
+                if (!TaskValidator.CheckDigestionSearchMode(preRunTask.metaMorpheusTask, preRunTask.DisplayName))
+                {
+                    return;
+                }
+            }
+
+            // only checked spectra files are run, so only they may define the experimental design
+            List<string> spectraFilePathsToUse = SpectraFiles.Where(p => p.Use).Select(p => p.FilePath).ToList();
+            if (!spectraFilePathsToUse.Any())
+            {
+                NotificationHandler(null, new StringEventArgs("You need to check at least one spectra file!", null));
+                return;
+            }
+
+            // check the design files as the command line does (EngineLayer.ExperimentalDesignCheck): both kinds, and
+            // never both at once; a design is required when a search task normalizes
             var searchTasks = PreRunTasks
                 .Where(p => p.metaMorpheusTask.TaskType == MyTask.Search)
                 .Select(p => (SearchTask)p.metaMorpheusTask);
 
-            string pathToExperDesign = Directory.GetParent(SpectraFiles.First().FilePath).FullName;
-            pathToExperDesign = Path.Combine(pathToExperDesign, GlobalVariables.ExperimentalDesignFileName);
+            var designCheck = ExperimentalDesignCheck.Check(Directory.GetParent(spectraFilePathsToUse.First()).FullName,
+                spectraFilePathsToUse, searchTasks.Any(p => p.SearchParameters.Normalize));
 
-            if (!File.Exists(pathToExperDesign))
+            if (designCheck.Verdict == ExperimentalDesignVerdict.Refuse)
             {
-                if (searchTasks.Any(p => p.SearchParameters.Normalize))
+                string reason = string.Join("\n", designCheck.Messages);
+                if (designCheck.Problem == ExperimentalDesignProblem.MissingForNormalization)
                 {
-                    MessageBox.Show("Experimental design must be defined for normalization!\n" +
-                    "Click the \"Set Experimental Design\" button in the the spectra files tab");
-                    return;
+                    reason += "\nClick the \"Set Experimental Design\" or \"Set TMT Experimental Design\" button in the spectra files tab.";
                 }
+                MessageBox.Show(reason);
+                return;
             }
-            else
+
+            if (designCheck.Verdict == ExperimentalDesignVerdict.AskToContinueWithoutDesign)
             {
-                ExperimentalDesign.ReadExperimentalDesign(pathToExperDesign, SpectraFiles.Select(p => p.FilePath).ToList(), out var errors);
+                // Proceed without reading the file rather than deleting it (#2780): the prompt only offers to continue
+                // without an experimental design, and PostSearchAnalysisTask resolves the design from the used files itself.
+                var result = MessageBox.Show(designCheck.Question + "\nThe error was: " + designCheck.Errors.First(), "Error",
+                    MessageBoxButton.YesNo);
 
-                if (errors.Any())
+                if (result != MessageBoxResult.Yes)
                 {
-                    if (searchTasks.Any(p => p.SearchParameters.Normalize))
-                    {
-                        MessageBox.Show(errors.First());
-                        return;
-                    }
-                    else
-                    {
-                        var result = MessageBox.Show("An experimental design file was found, but an error " +
-                            "occurred reading it. Do you wish to continue with an empty experimental design?" +
-                            "\nThe error was: " + errors.First(), "Error", MessageBoxButton.YesNo);
-
-                        if (result == MessageBoxResult.Yes)
-                        {
-                            File.Delete(pathToExperDesign);
-                        }
-                        else
-                        {
-                            return;
-                        }
-                    }
+                    return;
                 }
             }
 
@@ -1031,7 +1039,7 @@ namespace MetaMorpheusGUI
 
             // everything is ready to run
             EverythingRunnerEngine a = new EverythingRunnerEngine(InProgressTasks.Select(b => (b.DisplayName, b.Task)).ToList(),
-                SpectraFiles.Where(b => b.Use).Select(b => b.FilePath).ToList(),
+                spectraFilePathsToUse,
                 ProteinDatabases.Where(b => b.Use).Select(b => new DbForTask(b.FilePath, b.Contaminant, b.DecoyIdentifier)).ToList(),
                 outputFolder);
 
@@ -1357,6 +1365,12 @@ namespace MetaMorpheusGUI
         private void AddCustomMonosaccharide_Click(object sender, RoutedEventArgs e)
         {
             var dialog = new CustomMonosaccharideWindow();
+            dialog.ShowDialog();
+        }
+
+        private void AddCustomGlycan_Click(object sender, RoutedEventArgs e)
+        {
+            var dialog = new CustomGlycanWindow();
             dialog.ShowDialog();
         }
 
@@ -1923,11 +1937,18 @@ namespace MetaMorpheusGUI
                                     var average = Toml.ReadFile<SpectralAveragingTask>(filePath, MetaMorpheusTask.tomlConfig);
                                     AddTaskToCollection(average);
                                     break;
+
+                                default:
+                                    // a task type the GUI does not list.
+                                    NotificationHandler(null, new StringEventArgs("Task type \"" + tomlFile.Get<string>("TaskType")
+                                        + "\" cannot be run from the GUI; run it from the command line: " + filePath, null));
+                                    break;
                             }
                         }
                         catch (Exception e)
                         {
-                            NotificationHandler(null, new StringEventArgs("Cannot read task toml: " + e.Message, null));
+                            // Nett wraps a converter's exception in several layers; the innermost message says what is wrong
+                            NotificationHandler(null, new StringEventArgs("Cannot read task toml: " + e.GetBaseException().Message, null));
                         }
                     }
                     break;

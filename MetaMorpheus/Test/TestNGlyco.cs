@@ -1,4 +1,5 @@
-﻿using EngineLayer;
+﻿using Chemistry;
+using EngineLayer;
 using EngineLayer.GlycoSearch;
 using MassSpectrometry;
 using NUnit.Framework;
@@ -15,6 +16,7 @@ using MzLibUtil;
 using Nett;
 using NUnit.Framework.Legacy;
 using Omics.Modifications;
+using Readers;
 
 namespace Test
 {
@@ -111,6 +113,28 @@ namespace Test
         }
 
         [Test]
+        public static void GlyTest_ModificationSites_SequonCutByTheProtease()
+        {
+            // Trypsin cuts the sequon NKS between K and S, so PEPTIDENK ends before the S. The N is still in a sequon in
+            // the protein, which is where the glycan was attached.
+            var digestionParams = new DigestionParams(minPeptideLength: 5);
+            var cut = new Protein("AAAKPEPTIDENKSAMPLER", "accession")
+                .Digest(digestionParams, new List<Modification>(), new List<Modification>())
+                .Single(p => p.BaseSequence == "PEPTIDENK");
+            var sites = GlycoSpectralMatch.GetPossibleModSites(cut, new string[] { "Nxs", "Nxt" });
+            Assert.That(sites.Keys, Is.EquivalentTo(new[] { 9 }));
+            Assert.That(sites[9], Is.EqualTo("Nxs"));
+            Assert.That(GlycoSpectralMatch.MotifExist(cut, new string[] { "Nxt", "Nxs" }), Is.True);
+
+            // A sequon that runs off the end of the protein is not a sequon.
+            var atTheEnd = new Protein("AAAKPEPTIDENK", "accession")
+                .Digest(digestionParams, new List<Modification>(), new List<Modification>())
+                .Single(p => p.BaseSequence == "PEPTIDENK");
+            Assert.That(GlycoSpectralMatch.GetPossibleModSites(atTheEnd, new string[] { "Nxs", "Nxt" }), Is.Empty);
+            Assert.That(GlycoSpectralMatch.MotifExist(atTheEnd, new string[] { "Nxt", "Nxs" }), Is.False);
+        }
+
+        [Test]
         public static void GlyTest_GlyGetTheoreticalFragments()
         {
             Protein pep = new Protein("TKPREEQYNSTYR", "accession");
@@ -160,6 +184,28 @@ namespace Test
                     db
                 }, Path.Combine(Environment.CurrentDirectory, @"TESTGlycoData")).Run();
             Directory.Delete(Path.Combine(Environment.CurrentDirectory, @"TESTGlycoData"), true);
+        }
+
+        [Test]
+        public static void GlyTest_RunTask_SummaryCountsTheNGlycoPsms()
+        {
+            string outputFolder = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TESTNGlycoSummary");
+            var task = Toml.ReadFile<GlycoSearchTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, @"GlycoTestData\NGlycanSearchTaskconfig.toml"), MetaMorpheusTask.tomlConfig);
+            DbForTask db = new DbForTask(Path.Combine(TestContext.CurrentContext.TestDirectory, @"GlycoTestData\Q9C0Y4.fasta"), false);
+            string raw = Path.Combine(TestContext.CurrentContext.TestDirectory, @"GlycoTestData\yeast_glycan_25170.mgf");
+            new EverythingRunnerEngine(new List<(string, MetaMorpheusTask)> { ("Task", task) }, new List<string> { raw }, new List<DbForTask> { db }, outputFolder).Run();
+
+            string[] summary = File.ReadAllLines(Path.Combine(outputFolder, "allResults.txt"));
+            int Count(string label) => int.Parse(summary.First(l => l.Contains(label)).Split(':').Last().Trim());
+            var nGlycoPsms = SpectrumMatchTsvReader.ReadGlycoPsmTsv(Path.Combine(outputFolder, "Task", "nglyco.psmtsv"), out var errors)
+                .Where(p => p.QValue <= 0.01 && p.DecoyContamTarget == "T").ToList();
+            Assert.That(errors, Is.Empty);
+            Assert.That(nGlycoPsms, Is.Not.Empty);
+
+            Assert.That(Count("All target N-Glyco PSMs within"), Is.EqualTo(nGlycoPsms.Count));
+            // An N-glycan PSM is never given a localization level, so none is Level 1.
+            Assert.That(Count("All target Level 1 N-Glyco PSMs within"), Is.EqualTo(nGlycoPsms.Count(p => p.GlycanLocalizationLevel == LocalizationLevel.Level1)));
+            Directory.Delete(outputFolder, true);
         }
 
         [Test]
@@ -289,7 +335,7 @@ namespace Test
         [Test]
         public static void GlyTest_NGlycanCompositionFragments()
         {
-            var testKind = GlycanDatabase.String2Kind("HexNAc(3)Hex(4)Fuc(2)NeuAc(1)Xylose(1)");
+            var testKind = GlycanDatabase.ParseComposition("HexNAc(3)Hex(4)Fuc(2)NeuAc(1)Xylose(1)");
 
             var ions_NotFucExtended = GlycanDatabase.NGlycanCompositionFragments(testKind);
 
@@ -300,7 +346,7 @@ namespace Test
             Assert.That(ions_fucExtended.Count == 43);
 
 
-            var kind = GlycanDatabase.String2Kind("HexNAc(3)Hex(4)Fuc(2)NeuAc(1)");
+            var kind = GlycanDatabase.ParseComposition("HexNAc(3)Hex(4)Fuc(2)NeuAc(1)");
 
             Glycan glycan = Glycan.Struct2Glycan("(N(F)(N(H(H)(H(N(F)(H(A)))))))", 0).FirstOrDefault();
 
@@ -342,7 +388,7 @@ namespace Test
                 Assert.That(Glycan.NameCharDic["HexA"].Item2, Is.EqualTo(11));
                 Assert.That(Glycan.CharMassDic['U'], Is.EqualTo(17603209));
 
-                byte[] kind = GlycanDatabase.String2Kind("HexNAc(2)Hex(5)HexA(1)");
+                byte[] kind = GlycanDatabase.ParseComposition("HexNAc(2)Hex(5)HexA(1)");
                 Assert.That(kind.Length, Is.EqualTo(12));
                 Assert.That(kind[0], Is.EqualTo(5));   // Hex
                 Assert.That(kind[1], Is.EqualTo(2));   // HexNAc
@@ -477,23 +523,35 @@ namespace Test
         }
 
         [Test]
-        public static void LoadCustomMonosaccharides_DiagnosticIonsEmittedWhenPresent()
+        public static void LoadCustomMonosaccharides_DiagnosticIonsEmittedAsNeutralMassWhenPresent()
         {
+            // Column 4 holds observed singly-charged m/z, but GlycanDiagnosticIons feeds
+            // Modification.DiagnosticIons, which mzLib treats as NEUTRAL mass -- which is why every
+            // built-in literal in the property subtracts a proton. This test used to assert the raw
+            // m/z came back out, locking in the opposite: the ion was searched a proton high and never
+            // matched, so custom ions contributed nothing to the diagnostic-ion score.
             string tsv = "HexA\tU\t176.03209\t175.02482,157.01425\tHexuronic acid";
             string path = Path.GetTempFileName();
+            int protonScaled = Convert.ToInt32(PeriodicTable.GetElement("H").PrincipalIsotope.AtomicMass * 1E5);
             try
             {
                 Glycan.ResetCustomMonosaccharides();
                 File.WriteAllText(path, tsv);
                 GlycanDatabase.LoadCustomMonosaccharides(path);
 
-                byte[] kind = GlycanDatabase.String2Kind("HexNAc(2)HexA(1)");
+                byte[] kind = GlycanDatabase.ParseComposition("HexNAc(2)HexA(1)");
                 var glycan = new Glycan(null, Glycan.GetMass(kind), kind, null, false, "Nxs", GlycanType.N_glycan);
 
-                int expectedIon1 = (int)Math.Round(175.02482 * 1E5);
-                int expectedIon2 = (int)Math.Round(157.01425 * 1E5);
-                Assert.That(glycan.GlycanDiagnosticIons.Contains(expectedIon1));
-                Assert.That(glycan.GlycanDiagnosticIons.Contains(expectedIon2));
+                int expectedIon1 = (int)Math.Round(175.02482 * 1E5) - protonScaled;
+                int expectedIon2 = (int)Math.Round(157.01425 * 1E5) - protonScaled;
+                Assert.Multiple(() =>
+                {
+                    Assert.That(glycan.GlycanDiagnosticIons.Contains(expectedIon1));
+                    Assert.That(glycan.GlycanDiagnosticIons.Contains(expectedIon2));
+                    // The kind also carries HexNAc, so a built-in ion is emitted alongside and anchors
+                    // the convention these two are being held to.
+                    Assert.That(glycan.GlycanDiagnosticIons.Contains(20408720 - protonScaled));
+                });
             }
             finally
             {

@@ -190,6 +190,9 @@
                                     </ComboBox>
                                 </StackPanel>
 
+                                <!-- RNA terminal caps (takes the place of the initiator methionine in RNA mode) -->
+                                <local:RnaTerminalCapsControl x:Name="RnaTerminalCapsControl" Margin="5 5 5 0" Grid.Column="1" Grid.Row="3" />
+
                                 <!-- Separation type -->
                                 <StackPanel Orientation="Horizontal" Margin="5 5 5 0" Grid.Column="1" Grid.Row="4">
                                     <Label x:Name="separationTypeLabel" Content="Separation Type:" Width="150" />
@@ -263,35 +266,30 @@
                                     </local:IntegerTexBoxControl>
                                 </StackPanel>
 
-                                <!-- Q-Value Filter -->
-                                <StackPanel Orientation="Horizontal" Margin="5 5 5 0" Grid.Column="0" Grid.Row="5">
-                                    <Label x:Name="QValueThreshold" Content="Q-Value Threshold:" Width="150" />
-                                    <local:DoubleTextBoxControl x:Name="QValueThresholdTextBox"  Width="45" 
-                                             ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500"
-                                             IsEnabled="{Binding ElementName=PepQValueThresholdCheckbox, Path=IsChecked, Converter={StaticResource InvertedBooleanConverter}}">
-                                        <TextBox.ToolTip>
-                                            <TextBlock>
-                                                   The maximum q-value of peptides used for quantification and spectral library generation. Protein group construction is not affected by this threshold.
+                                <!-- Identification filter and its threshold: GuiFunctions.Util.TaskWindowIdentificationFilter -->
+                                <StackPanel Orientation="Horizontal" Margin="5 5 5 0" Grid.Column="0" Grid.Row="5" Grid.ColumnSpan="2">
+                                    <Label Content="Identification filter:" Width="150" />
+                                    <ComboBox x:Name="IdentificationFilterComboBox" Width="125" DisplayMemberPath="Label" SelectedValuePath="Filter"
+                                              ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
+                                        <ComboBox.ItemContainerStyle>
+                                            <Style TargetType="ComboBoxItem">
+                                                <Setter Property="ToolTip" Value="{Binding Description}" />
+                                                <Setter Property="ToolTipService.ShowDuration" Value="999999" />
+                                            </Style>
+                                        </ComboBox.ItemContainerStyle>
+                                        <ComboBox.ToolTip>
+                                            <TextBlock MaxWidth="600" TextWrapping="Wrap">
+                                                The value that decides whether a match or peptide counts as identified. Point at a choice in the list for what it means. Unless a task names one, the PEP q-value bottom-up, and the q-value notch for top-down and RNA.
                                                 <LineBreak />
-                                                    If the q-value threshold is set, PEP q-value filtering will not be performed.
+                                                A match whose PEP could not be trained is judged by its q-value notch at the same threshold, and the search says so.
                                             </TextBlock>
-                                        </TextBox.ToolTip>
-                                    </local:DoubleTextBoxControl>
-                                </StackPanel>
-
-                                <!-- PEP Q-Value Filter -->
-                                <StackPanel Orientation="Horizontal" Margin="5 5 5 0" Grid.Column="1" Grid.Row="5">
-                                    <!-- pep 1-value button -->
-                                    <CheckBox x:Name="PepQValueThresholdCheckbox" Content="PEP Q-Value Threshold:" 
-                                                 IsChecked="False" Margin="5,5,2,0" />
-                                    <local:DoubleTextBoxControl x:Name="PepQValueThresholdTextBox"
-                                             IsEnabled="{Binding IsChecked, ElementName=PepQValueThresholdCheckbox}" Width="45"
-                                             Height="23" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
+                                        </ComboBox.ToolTip>
+                                    </ComboBox>
+                                    <Label Content="at most" Margin="5 0 0 0" />
+                                    <local:DoubleTextBoxControl x:Name="FilterThresholdTextBox" Width="45" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
                                         <TextBox.ToolTip>
-                                            <TextBlock>
-                                                    The maximum q-value of peptides used for quantification and spectral library generation. Protein group construction is not affected by this threshold.
-                                                    <LineBreak />
-                                                    If the PEP q-value threshold is set, traditional q-value filtering will not be performed.
+                                            <TextBlock MaxWidth="600" TextWrapping="Wrap">
+                                                The most the chosen value can be for a match or peptide to count as identified: above 0, at most 1. 0.01 by default. 1 keeps every match.
                                             </TextBlock>
                                         </TextBox.ToolTip>
                                     </local:DoubleTextBoxControl>
@@ -496,7 +494,7 @@
                     </GroupBox>
 
                     <!-- Quantification options -->
-                    <GroupBox Header="Quantification" DockPanel.Dock="Top" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
+                    <GroupBox Header="Quantification" DockPanel.Dock="Top">
                         <!-- Radio Buttons for Quant Method -->
                         <StackPanel Margin="5">
                             <RadioButton x:Name="CheckBoxNoQuant" Content="No quantification" GroupName="QuantType">
@@ -699,7 +697,16 @@
                                                  ConverterParameter="Write PSMs &amp; peptides with q-value above threshold"/>
                                     </CheckBox.Content>
                                 </CheckBox>
-                                <CheckBox x:Name="WriteIndividualResultsCheckBox" Content="Write individual file results" />
+                                <CheckBox x:Name="WriteIndividualResultsCheckBox" Content="Write individual file results" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
+                                    <CheckBox.ToolTip>
+                                        <ToolTip>
+                                            <ToolTip.Content>
+                                                <Binding Converter="{StaticResource ProteinRnaTerminologyConverter}"
+                                                         ConverterParameter="When more than one spectra file is searched, also write PSM, peptide, protein group and quantified peak tables for each file to 'Individual File Results', with PSM and peptide FDR recalculated for that file alone. Off by default. Per-file .mzID files are written whenever Write .mzID is checked."/>
+                                            </ToolTip.Content>
+                                        </ToolTip>
+                                    </CheckBox.ToolTip>
+                                </CheckBox>
                                 <CheckBox x:Name="WriteSpectralLibraryCheckBox" Content="Write spectral library" />
                                 <CheckBox x:Name="UpdateSpectralLibraryCheckBox" Content="Update spectral library" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}" />
                                 <CheckBox x:Name="CompressIndividualResultsCheckBox" Content="Compress individual file results" IsEnabled="{Binding IsChecked, ElementName=WriteIndividualResultsCheckBox}"/>
@@ -709,6 +716,22 @@
                                             Writes a FASTA file containing all target and decoy sequences loaded from the database.
                                             <LineBreak/>
                                             This can be useful for verifying the decoy generation and database sanitization.
+                                        </TextBlock>
+                                    </CheckBox.ToolTip>
+                                </CheckBox>
+                                <CheckBox x:Name="WriteSdrfCheckBox" Content="Write SDRF experimental-design file">
+                                    <CheckBox.ToolTip>
+                                        <TextBlock>
+                                            Writes an SDRF-Proteomics file describing this experiment alongside the results,
+                                            so searches can be compared and mined across experiments.
+                                            <LineBreak/>
+                                            Reads the sample metadata from ExperimentalDesign.tsv beside the spectra files: an SDRF
+                                            records which sample each file came from, and nothing in a search knows that. Without
+                                            it the search still runs, a warning names what is missing, and those columns say
+                                            "not available".
+                                            <LineBreak/>
+                                            A TMT or iTRAQ search reads TmtDesign.txt instead, and writes one row for each sample
+                                            in each channel.
                                         </TextBlock>
                                     </CheckBox.ToolTip>
                                 </CheckBox>
@@ -743,20 +766,20 @@
                                     <GroupBox Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
                                         <GroupBox.Header>
                                             <Binding Converter="{StaticResource ProteinRnaTerminologyConverter}" 
-                                                     ConverterParameter="Add Protein Truncation and Proteolysis Products"/>
+                                                     ConverterParameter="Truncation Search"/>
                                         </GroupBox.Header>
                                         <StackPanel>
                                             <StackPanel Orientation="Horizontal" Margin="10,5,5,5">
-                                                <CheckBox x:Name="AddTruncationsCheckBox" IsChecked="False" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500" Checked="AddTruncationsCheckBox_Checked">
+                                                <CheckBox x:Name="AddTruncationsCheckBox" IsChecked="False" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
                                                     <CheckBox.Content>
                                                         <Binding Converter="{StaticResource ProteinRnaTerminologyConverter}"
-                                                                 ConverterParameter="Add Protein Truncation and Proteolysis Products. Automatically sets initiator methionine to retain."/>
+                                                                 ConverterParameter="Search for N- and C-terminally truncated forms of the identified proteins"/>
                                                     </CheckBox.Content>
                                                     <CheckBox.ToolTip>
                                                         <ToolTip>
                                                             <ToolTip.Content>
                                                                 <Binding Converter="{StaticResource ProteinRnaTerminologyConverter}"
-                                                                         ConverterParameter="Enables search of protein and proteolysis products with terminal degration from either terminus of up to 5 amino acids including any PTMs."/>
+                                                                         ConverterParameter="After the search, re-searches the MS2 scans for truncations, from either terminus, of the proteins this search identified, keeping their PTMs. Writes AllTruncatedPSMs.psmtsv and AllTruncatedProteoforms.psmtsv beside the search results."/>
                                                             </ToolTip.Content>
                                                         </ToolTip>
                                                     </CheckBox.ToolTip>
@@ -765,6 +788,47 @@
                                         </StackPanel>
                                     </GroupBox>
                                     <local:HostDeconParamControl x:Name="DeisotopingControl" DataContext="{Binding}"/>
+                                    <GroupBox Header="Retention Time Filtering">
+
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <!-- Retention time range -->
+                                            <StackPanel Orientation="Horizontal" Margin="5 5 5 0" Grid.Column="0">
+                                                <Label Content="Min Retention Time (min):" Width="150" />
+                                                <local:DoubleTextBoxControl x:Name="MinRetentionTimeTextBox" Width="55" LowerBound="0"
+                                                                ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
+                                                    <TextBox.ToolTip>
+                                                        <TextBlock>
+                                                Minimum retention time to include in the search, in minutes.
+                                                <LineBreak />
+                                                Scans before this time are ignored.
+                                                        </TextBlock>
+                                                    </TextBox.ToolTip>
+                                                </local:DoubleTextBoxControl>
+                                            </StackPanel>
+
+                                            <StackPanel Orientation="Horizontal" Margin="5 5 5 0" Grid.Column="1">
+                                                <Label Content="Max Retention Time (min):" Width="150" />
+                                                <local:DoubleTextBoxControl x:Name="MaxRetentionTimeTextBox" Width="55" LowerBound="0"
+                                                                ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
+                                                    <TextBox.ToolTip>
+                                                        <TextBlock>
+                                                Maximum retention time to include in the search, in minutes.
+                                                <LineBreak />
+                                                Leave blank to search through the end of the file.
+                                                        </TextBlock>
+                                                    </TextBox.ToolTip>
+                                                </local:DoubleTextBoxControl>
+                                            </StackPanel>
+                                        </Grid>
+
+                                    </GroupBox>
+                                    
+                                    
                                     <GroupBox Header="Peak Trimming">
                                         <StackPanel>
                                             <StackPanel Orientation="Horizontal" Margin="10,5,5,5">
@@ -971,6 +1035,20 @@
                                                     </TextBlock>
                                                 </RadioButton.ToolTip>
                                             </RadioButton>
+                                            <CheckBox x:Name="CheckBoxRespectCleavagePromotingModifications" Content="Respect cleavage-promoting modifications" Margin="5 1 1 1" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500"
+                                                      Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
+                                                <CheckBox.ToolTip>
+                                                    <TextBlock>
+                                                    Some proteases cut only beside a modified residue: StcE, for example, needs an O-glycan two residues before the cut.
+                                                    <LineBreak />
+                                                    Checked: such a protease cuts only where the search can place that modification (a variable modification, or one annotated in the database).
+                                                    <LineBreak />
+                                                    Unchecked: it cuts wherever its sequence motif matches, as if the modification were always there.
+                                                    <LineBreak />
+                                                    No effect on other proteases, or on semi-specific and non-specific searches.
+                                                    </TextBlock>
+                                                </CheckBox.ToolTip>
+                                            </CheckBox>
                                             <StackPanel Orientation="Horizontal" Margin="2">
                                                 <Label x:Name="maxModificationIsoformsLabel" Content="Max Modification Isoforms:" Width="250" />
                                                 <local:IntegerTexBoxControl x:Name="maxModificationIsoformsTextBox" Width="45" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
@@ -1081,6 +1159,34 @@
                                                              GroupName="RTPredictorType" Content="Prosit 2020 (network)"
                                                              ToolTip="Deep-learning retention time predictor served via Koina (network required). Same as Prosit2019iRT but trained for TMT-labeled peptides." />
                                             </Grid>
+                                        </StackPanel>
+                                    </GroupBox>
+                                    <GroupBox Header="Posterior Error Probability">
+                                        <StackPanel Margin="2" Orientation="Horizontal">
+                                            <CheckBox Margin="5 0 10 0" x:Name="IterativePepTrainingCheckBox" Content="Iterative PEP training"  VerticalAlignment="Center">
+                                                <ToolTipService.ToolTip>
+                                                    <ToolTip ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
+                                                        <TextBlock>
+                                                            Retrain the PEP model on its own output until the number of accepted target peptides stops growing (semi-supervised, as in Percolator and mokapot).
+                                                            <LineBreak />
+                                                            Unchecked, PEP trains once, on labels from the search-score q-value.
+                                                        </TextBlock>
+                                                    </ToolTip>
+                                                </ToolTipService.ToolTip>
+                                            </CheckBox>
+                                            <StackPanel Orientation="Horizontal" Margin="10 0" VerticalAlignment="Center">
+                                                <Label Content="PEP training q-value:" Width="120" />
+                                                <local:DoubleTextBoxControl x:Name="PepTrainingQValueTextBox" Width="45"
+                                                         ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
+                                                    <TextBox.ToolTip>
+                                                        <TextBlock>
+                                                            Targets with a q-value at or below this value are the positive examples the PEP model trains on.
+                                                            <LineBreak />
+                                                            Defaults: 0.005 for bottom-up, 0.025 for top-down and 0.05 for RNA. Values below 0.005 (0.025 for top-down) are raised to it.
+                                                        </TextBlock>
+                                                    </TextBox.ToolTip>
+                                                </local:DoubleTextBoxControl>
+                                            </StackPanel>
                                         </StackPanel>
                                     </GroupBox>
                                     <GroupBox Header="Mass Difference Histogram Analysis">
