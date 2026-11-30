@@ -245,14 +245,20 @@ namespace Test
             Assert.That(task.Parameters.SearchTaskResults.NewDatabases, Is.Null);
         }
 
-        [Test]
-        public void Stop_DuringThePredictedTimes_WritesNoLibrary()
+        [TestCase(false, TestName = "Stop_DuringThePredictedTimes_WritesNoLibrary")]
+        [TestCase(true, TestName = "Stop_DuringThePredictedTimes_WhenThePredictorCancels_WritesNoLibrary")]
+        public void Stop_DuringThePredictedTimes_WritesNoLibrary(bool predictorCancels)
         {
-            // Only step 3 asks for a peptide the search never measured
+            // Only step 3 asks for a peptide the search never measured. The predictor either answers (Stop is then
+            // seen after step 3) or cancels, as the chunk loop does when Stop is pressed between its calls.
             var task = TaskUpdating(WriteLibrary(), sequences =>
             {
                 if (sequences.Contains(NeverMeasured))
+                {
                     GlobalVariables.StopLoops = true;
+                    if (predictorCancels)
+                        throw new OperationCanceledException("Stop was pressed.");
+                }
                 return sequences.Select(PredictedIrt).ToArray();
             });
 
