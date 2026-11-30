@@ -327,10 +327,6 @@ public static class DiaNeighbourEvidence
     }
 
     /// <summary>
-    /// Appends log(1 + protein support) to each measured row, from the confident targets' peptides. Only the measured and the
-    /// confident rows are read, so a library is not walked whole.
-    /// </summary>
-    /// <summary>
     /// Protein support is read only when measured decoys are in a supported protein at least this share as often as measured
     /// targets are. A decoy counts toward its target's protein, so it lands in one about as often as a false target does.
     /// When decoy accessions name no target protein, no decoy is ever supported, and the trees would tell targets from decoys
@@ -338,7 +334,11 @@ public static class DiaNeighbourEvidence
     /// </summary>
     public const double MinDecoySupportShare = 0.1;
 
-    /// <summary>Appends <see cref="ProteinSupportColumnName"/> to every measured row, or to none; returns what it did.</summary>
+    /// <summary>
+    /// Appends log(1 + protein support) (<see cref="ProteinSupportColumnName"/>) to every measured row, or to none, from the
+    /// confident targets' peptides, and returns what it did. Only the measured and the confident rows are read, so a library
+    /// is not walked whole.
+    /// </summary>
     private static string AppendProteinSupport(IReadOnlyList<DiaPrecursorMatch> matches, double[]?[] columns, int[] measured, double[] q,
         Func<int, (string? Accession, string BaseSequence)?> proteinOf, Func<string, string>? proteinKey)
     {
