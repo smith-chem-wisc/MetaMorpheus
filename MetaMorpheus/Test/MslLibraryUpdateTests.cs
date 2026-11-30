@@ -7,6 +7,7 @@ using NUnit.Framework;
 using Omics.Fragmentation;
 using Omics.SpectralMatch.MslSpectralLibrary;
 using Omics.SpectrumMatch;
+using PredictionClients.Koina.Client;
 using Proteomics;
 using Proteomics.ProteolyticDigestion;
 using Readers.SpectralLibrary;
@@ -17,6 +18,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
+using System.Threading.Tasks;
 using TaskLayer;
 
 namespace Test
@@ -133,6 +135,8 @@ namespace Test
             Assert.That(entries[(LongNeverMeasured, false)].RetentionTime, Is.Not.NaN, () => "Chronologer, mapped onto the library's iRT: " + task.Parameters.SearchTaskResults);
             Assert.That(asked, Does.Not.Contain(LongNeverMeasured), "Prosit is not asked past 30 residues");
             Assert.That(entries.ContainsKey((Decoy, true)), "the library's decoy is kept as a decoy");
+            Assert.That(entries[(Decoy, true)].RetentionTime, Is.EqualTo(77.0).Within(1e-4), "an untimed decoy gets its own sequence's prediction");
+            Assert.That(entries[(Decoy, true)].RtIsCalibrated, Is.False);
 
             // Each sequence is asked once for the whole update: the peptide in the void is asked as a calibration
             // candidate, refused a time, and not asked again for a predicted one
@@ -144,7 +148,7 @@ namespace Test
             Assert.That(summary, Does.Contain("Spectral library updated as .msl"));
             Assert.That(summary, Does.Contain($"{Peptides.Count - 1} added, 1 replaced, 6 kept"));
             Assert.That(summary, Does.Contain("2 of 2 files calibrated"));
-            Assert.That(summary, Does.Contain("Predicted times given to 2 entries never measured"));
+            Assert.That(summary, Does.Contain("Predicted times given to 2 targets never measured and 1 decoys; 2 have none."), "none for NoPrediction and InTheVoid");
         }
 
         [Test]
@@ -215,14 +219,28 @@ namespace Test
         }
 
         [Test]
-        public void Stop_BeforeTheTimes_WritesNoLibrary()
+        public void Stop_BeforeTheTimes_WritesNoLibrary_AndNeverAsksKoina()
         {
-            // No substitute predictor, so this is the Koina model; Stop is checked before each call, so it is never asked
+            // No substitute predictor, so this is the Koina model, built offline. Each call to it is announced just
+            // after the Stop check, so with Stop pressed there must be no announcement. A later Stop check would still
+            // write no library, so the files alone do not show that Koina was never asked.
+            var statuses = new List<string>();
+            void CaptureStatus(object sender, StringEventArgs e) => statuses.Add(e.S);
             var task = TaskUpdating(WriteLibrary(), predictor: null);
             GlobalVariables.StopLoops = true;
 
-            task.UpdateSpectralLibrary();
+            MetaMorpheusTask.OutLabelStatusHandler += CaptureStatus;
+            try
+            {
+                task.UpdateSpectralLibrary();
+            }
+            finally
+            {
+                MetaMorpheusTask.OutLabelStatusHandler -= CaptureStatus;
+            }
 
+            Assert.That(statuses, Has.None.StartsWith("Predicting retention times"));
+            Assert.That(statuses, Has.Some.StartsWith("Updating the .msl spectral library"), "the status listener heard the update");
             Assert.That(Directory.GetFiles(_folder, "updateSpectralLibrary_*"), Is.Empty);
             Assert.That(task.Parameters.SearchTaskResults.NewDatabases, Is.Null);
         }
@@ -296,9 +314,14 @@ namespace Test
         }
 
         [Test]
-        public void APredictorGivingTheWrongNumberOfTimes_UpdatesNoTimes_AndSaysWhy()
+        public void APredictorGivingTheWrongNumberOfTimes_UpdatesNoTimes_IsNotAskedAgain_AndSaysWhy()
         {
-            var task = TaskUpdating(WriteLibrary(), _ => Array.Empty<double>());
+            int calls = 0;
+            var task = TaskUpdating(WriteLibrary(), _ =>
+            {
+                calls++;
+                return Array.Empty<double>();
+            });
 
             task.UpdateSpectralLibrary();
 
@@ -306,7 +329,9 @@ namespace Test
             var entries = library.GetAllEntries().ToDictionary(e => (e.FullSequence, e.IsDecoy));
             Assert.That(entries[(Peptides[0].Sequence, false)].MatchedFragmentIons, Has.Count.EqualTo(5), "the spectra still update");
             Assert.That(entries[(Peptides[5].Sequence, false)].RetentionTime, Is.NaN);
-            Assert.That(_warnings[0], Does.Contain("retention times were not updated: InvalidOperationException: The iRT predictor returned 0 values for"));
+            Assert.That(calls, Is.EqualTo(1), "a predictor that answered wrongly is not asked again");
+            Assert.That(_warnings.Single(), Does.Contain("retention times were not updated: InvalidOperationException: The iRT predictor returned 0 values for"));
+            Assert.That(task.Parameters.SearchTaskResults.ToString(), Does.Contain("No predicted times given: the predictor was unavailable"));
         }
 
         [Test]
@@ -445,6 +470,8 @@ namespace Test
         {
             if (sequence == NeverMeasured)
                 return 42.0;
+            if (sequence == Decoy)
+                return 77.0;
             int i = Peptides.FindIndex(p => p.Sequence == sequence);
             return i < 0 ? double.NaN : Peptides[i].Irt;
         }
@@ -507,8 +534,11 @@ namespace Test
 
                 task.UpdateSpectralLibrary();
 
+                // Skipped only when Koina could not be reached or failed on its side (mzLib's KoinaServiceException).
+                // Any other failure of a step, such as a request Koina refuses, is a regression and fails here.
                 string summary = task.Parameters.SearchTaskResults.ToString();
-                if (summary.Contains("No predicted times given"))
+                string[] unavailable = { nameof(HttpRequestException), nameof(KoinaServiceException), nameof(TaskCanceledException) };
+                if (unavailable.Any(name => summary.Contains($": {name}: ")))
                     Assert.Ignore($"Koina unavailable: {summary}");
                 Assert.That(summary, Does.Contain("Prosit_2025_irt_40PTM"));
                 using var library = MslLibrary.Load(Directory.GetFiles(folder, "updateSpectralLibrary_*").Single());

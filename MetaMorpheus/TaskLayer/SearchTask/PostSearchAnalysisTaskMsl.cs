@@ -75,7 +75,9 @@ namespace TaskLayer
             string timesPath = Path.Combine(Parameters.OutputFolder, $"updateSpectralLibrary_{stamp}_times.msl.partial");
             try
             {
-                // 1. Spectra. The best match per precursor, as the .msp update chooses it, without its time.
+                // 1. Spectra. The best match per precursor, as the .msp update picks it, without its time.
+                // UpdateAndSave keeps it only when it has more matched ions than the library's spectrum, so a tie
+                // keeps the library's; the .msp update gives a tie to the search.
                 Dictionary<(string, int), SpectralMatch> best = psms
                     .Where(p => p.BioPolymerWithSetModsMonoisotopicMass.HasValue)
                     .GroupBy(p => (p.FullSequence, p.ScanPrecursorCharge))
@@ -140,10 +142,17 @@ namespace TaskLayer
                 {
                     try
                     {
-                        // Chronologer is mapped with the times step 2 just gave, not the ones it started from
+                        // Decoys too: the DIA search skips any precursor without a time, so a target given one
+                        // while its decoy has none would be searched with no decoy to compete with. Each decoy gets
+                        // its own sequence's iRT, as in a library mzLib predicts (MslLibraryBuilder).
+                        // Chronologer is mapped with the times step 2 just gave, not the ones it started from.
+                        var unchanged = entries;
                         entries = MslPredictedRetentionTimes.Assign(entries, predictIrt, MslPredictedIrtMode.FillMissing,
                             out var predicted, LongPeptideIrtPredictor(KnownIrt(entries.Where(e => !e.IsDecoy)), report));
                         report.Predicted = predicted;
+                        // Assign returns a copy of each entry it selected, and every other entry as it was
+                        report.DecoysPredicted = entries.Where((e, i) => e.IsDecoy && !ReferenceEquals(e, unchanged[i])
+                            && double.IsFinite(e.RetentionTime)).Count();
                     }
                     catch (OperationCanceledException) when (GlobalVariables.StopLoops)
                     {
@@ -201,15 +210,16 @@ namespace TaskLayer
                     try
                     {
                         values = predict(chunk);
+                        if (values is null || values.Count != chunk.Length)
+                            throw new InvalidOperationException(
+                                $"The iRT predictor returned {values?.Count.ToString() ?? "null"} values for {chunk.Length} sequences.");
                     }
                     catch
                     {
+                        // Failed, or answered wrongly: either way it is not asked again in this update
                         report.PredictorFailed = true;
                         throw;
                     }
-                    if (values is null || values.Count != chunk.Length)
-                        throw new InvalidOperationException(
-                            $"The iRT predictor returned {values?.Count.ToString() ?? "null"} values for {chunk.Length} sequences.");
                     for (int i = 0; i < chunk.Length; i++)
                     {
                         known[chunk[i]] = double.IsFinite(values[i]) ? values[i] : double.NaN;
@@ -330,7 +340,7 @@ namespace TaskLayer
             public MslPredictedIrtResult Predicted;
             public string PredictionsNotGiven;
             public string LongPeptidePredictorNotUsed;
-            public int Requested, WithoutPrediction, DissociationTypesSet;
+            public int Requested, WithoutPrediction, DissociationTypesSet, DecoysPredicted;
             public bool PredictorFailed, LongPeptidePredictorUsed;
 
             public string Describe(string outputPath)
@@ -353,8 +363,8 @@ namespace TaskLayer
                     text.Append($" Retention times not updated: {TimesNotUpdated}.");
 
                 if (Predicted is not null)
-                    text.Append($" Predicted times given to {Predicted.FromIrtPredictor + Predicted.FromLongPeptidePredictor} entries never measured; " +
-                        $"{Predicted.NoPrediction} have none.");
+                    text.Append($" Predicted times given to {Predicted.FromIrtPredictor + Predicted.FromLongPeptidePredictor - DecoysPredicted} " +
+                        $"targets never measured and {DecoysPredicted} decoys; {Predicted.NoPrediction} have none.");
                 else if (PredictionsNotGiven is not null)
                     text.Append($" No predicted times given: {PredictionsNotGiven}.");
 
