@@ -56,6 +56,11 @@ public sealed record DiaPrecursorMatch(
     /// fragments a quantity sums are chosen across runs.</summary>
     public float[]? FragmentCorrelations { get; init; }
 
+    /// <summary>Each scored fragment's index among the library entry's fragment ions, as <see cref="FragmentAreas"/>, in
+    /// ascending order. Each run scores its own top fragments by its own calibrated intensities, so the runs' fragments are
+    /// lined up by these before a quantity's fragments are chosen across them. Null is read as 0, 1, 2, ….</summary>
+    public int[]? FragmentIndices { get; init; }
+
     /// <summary>
     /// The precursor's quantity in this run from its fragments (QuantProject's DEF-DIA-PREC): a value, below the floor, or
     /// nothing looked at, with its floor. The DIA task sets it once every run is in (its QuantifyAcrossRuns); null before.

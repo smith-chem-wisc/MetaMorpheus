@@ -727,12 +727,33 @@ public class DiaLibrarySearchTaskTests
         Assert.That(DiaLibrarySearchTask.Reported(runPassing, global, 0.01), Is.EqualTo(new[] { runPassing[0], runPassing[2] }));
     }
 
-    private static EngineLayer.DiaLibrarySearch.DiaPrecursorMatch Quantifiable(int index, float[]? areas, float[]? correlations) =>
+    private static EngineLayer.DiaLibrarySearch.DiaPrecursorMatch Quantifiable(int index, float[]? areas, float[]? correlations, int[]? ions = null) =>
         new(index, "PEPTIDEK", 2, 500, false, new MzLibUtil.Irt(10), new MzLibUtil.RtMinutes(5), new MzLibUtil.Irt(10), 1, [1.0], QValue: 0.001)
         {
             FragmentAreas = areas,
             FragmentCorrelations = correlations,
+            FragmentIndices = ions,
         };
+
+    /// <summary>
+    /// Each run scores its own top fragments by its own calibrated intensities, so the f-th scored fragment can be a different
+    /// ion in each run. The fragments are lined up by library ion before they are chosen: here run 0 scored ion 3 where run 1
+    /// scored ion 4, so by slot the two would sum different ions (70 and 1030), and by ion both sum ions 0, 2 and 5.
+    /// </summary>
+    [Test]
+    public void FragmentsAreLinedUpByLibraryIonAcrossRuns()
+    {
+        var runs = new List<IReadOnlyList<EngineLayer.DiaLibrarySearch.DiaPrecursorMatch>>
+        {
+            new[] { Quantifiable(7, [10, 100, 20, 40, 7], [0.9f, 0.1f, 0.8f, 0.95f, 0.5f], [0, 1, 2, 3, 5]) },
+            new[] { Quantifiable(7, [10, 100, 20, 1000, 9], [0.9f, 0.1f, 0.8f, 0.95f, 0.5f], [0, 1, 2, 4, 5]) },
+        };
+
+        var quantified = DiaLibrarySearchTask.QuantifyAcrossRuns(runs, new EngineLayer.DiaLibrarySearch.DiaLibrarySearchParameters(QuantityFragmentCount: 3));
+
+        Assert.That(QuantityOf(quantified, 0, 0), Is.EqualTo(new PrecursorQuantity(37, PrecursorQuantityKind.Value, 0)));
+        Assert.That(QuantityOf(quantified, 1, 0), Is.EqualTo(new PrecursorQuantity(39, PrecursorQuantityKind.Value, 0)));
+    }
 
     private static PrecursorQuantity QuantityOf(List<List<EngineLayer.DiaLibrarySearch.DiaPrecursorMatch>> runs, int run, int item) =>
         runs[run][item].Ms2Quantity ?? throw new AssertionException($"run {run}, item {item} has no quantity");

@@ -42,8 +42,9 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
     private const double TightToleranceFraction = 0.45;
 
     /// <summary>
-    /// The run q-value a target must pass to be read for its quantity (<see cref="DiaPrecursorMatch.FragmentAreas"/>): looser than
-    /// any reporting threshold, so the runs a precursor's fragments are chosen over are never fewer than those it is reported in.
+    /// The run q-value a target must pass to be read for its quantity (<see cref="DiaPrecursorMatch.FragmentAreas"/>), or the
+    /// search's reporting threshold (CommonParameters.FilterThreshold) when that is looser, so the runs a precursor's
+    /// fragments are chosen over are never fewer than those it is reported in.
     /// </summary>
     public const double QuantityQValue = 0.05;
 
@@ -179,7 +180,8 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         for (int w = 0; w < windows.Count; w++)
             foreach (var scan in windows[w].Scans)
                 windowOfScan[scan.OneBasedScanNumber] = w;
-        int[] toRead = Enumerable.Range(0, matches.Count).Where(i => !matches[i].IsDecoy && matches[i].QValue <= QuantityQValue).ToArray();
+        double readQValue = Math.Max(QuantityQValue, CommonParameters.FilterThreshold);
+        int[] toRead = Enumerable.Range(0, matches.Count).Where(i => !matches[i].IsDecoy && matches[i].QValue <= readQValue).ToArray();
         var read = new DiaPrecursorMatch?[toRead.Length];
         System.Threading.Tasks.Parallel.For(0, toRead.Length,
             new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = CommonParameters.MaxThreadsToUsePerFile },
@@ -204,6 +206,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 {
                     FragmentAreas = again.FragmentAreas,
                     FragmentCorrelations = again.FragmentCorrelations,
+                    FragmentIndices = again.FragmentIndices,
                     Ms1Quantity = again.Ms1Quantity,
                 };
         return quantified;
@@ -240,8 +243,8 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 eligible = count;
             }
         }
-        var fragments = FragmentCoElution.TopIndices(allIntensities, Math.Min(_parameters.TopFragmentCount, eligible))
-            .Select(i => entry.MatchedFragmentIons[i]).ToList();
+        int[] fragmentIndices = FragmentCoElution.TopIndices(allIntensities, Math.Min(_parameters.TopFragmentCount, eligible));
+        var fragments = fragmentIndices.Select(i => entry.MatchedFragmentIons[i]).ToList();
         double[] libraryIntensities = fragments.Select(LibraryIntensity).ToArray();
         // Fragments after the top N, by library intensity, read only as their own features (ExtraFragmentCount)
         var extraFragments = _parameters.ExtraFragmentCount == 0 ? [] : Enumerable.Range(0, allIntensities.Length)
@@ -902,6 +905,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 ApexScanNumber = scans[reachable[apex]].OneBasedScanNumber,
                 FragmentAreas = fragmentAreas,
                 FragmentCorrelations = fragmentQuantityCorrelations,
+                FragmentIndices = fragmentAreas is null ? null : fragmentIndices,
                 Ms1Quantity = ms1Quantity,
             };
         }

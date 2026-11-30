@@ -1473,11 +1473,11 @@ public class DiaLibrarySearchEngineTests
         Assert.That(ratios.Where(r => !r.Doubled).Select(r => r.Ratio).ToList(), Has.Count.GreaterThan(20).And.All.InRange(0.9, 1.1));
     }
 
-    private List<DiaPrecursorMatch> Search(SyntheticDiaRun run, DiaLibrarySearchParameters parameters)
+    private List<DiaPrecursorMatch> Search(SyntheticDiaRun run, DiaLibrarySearchParameters parameters, CommonParameters? commonParameters = null)
     {
         string libraryPath = run.WriteLibrary(_directory);
         using var library = MslLibrary.Load(libraryPath);
-        return ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, EndpointMap, parameters, new CommonParameters(), [], []).Run()).Matches;
+        return ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, EndpointMap, parameters, commonParameters ?? new CommonParameters(), [], []).Run()).Matches;
     }
 
     private static bool Quantified(DiaPrecursorMatch match) => !match.IsDecoy && match.QValue <= DiaLibrarySearchEngine.QuantityQValue;
@@ -1501,6 +1501,7 @@ public class DiaLibrarySearchEngineTests
         {
             Assert.That(match.FragmentAreas, Is.Not.Null);
             Assert.That(match.FragmentCorrelations, Has.Length.EqualTo(match.FragmentAreas!.Length).And.Length.InRange(3, 12));
+            Assert.That(match.FragmentIndices, Has.Length.EqualTo(match.FragmentAreas.Length).And.Ordered.Ascending.And.Unique);
             Assert.That(match.FragmentAreas.Where(float.IsFinite).Sum(a => (double)a), Is.EqualTo(match.Quantity).Within(1e-5).Percent);
             Assert.That(match.FragmentCorrelations, Is.All.InRange(-1f, 1f));
             Assert.That(match.Ms1Quantity, Is.Not.Null);
@@ -1513,6 +1514,22 @@ public class DiaLibrarySearchEngineTests
         Assert.That(others.Count(m => m.IsDecoy), Is.GreaterThan(60));
         Assert.That(others.Select(m => m.FragmentAreas ?? m.FragmentCorrelations), Is.All.Null);
         Assert.That(others.Select(m => m.Ms1Quantity), Is.All.Null);
+    }
+
+    /// <summary>
+    /// A search reporting above a run q-value of 5% (CommonParameters.FilterThreshold) reads every target it can report, so no
+    /// reported row's quantity is blank for want of a read. (Noise, so that targets spread across q-values.)
+    /// </summary>
+    [Test]
+    public void AReportingThresholdAboveFivePercentIsReadToo()
+    {
+        var run = SyntheticDiaRun.Build(100, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, withMs1: true, noisePeaksPerScan: 3000);
+
+        var matches = Search(run, new DiaLibrarySearchParameters(), new CommonParameters(filterThreshold: 0.5));
+
+        var reportable = matches.Where(m => !m.IsDecoy && m.QValue <= 0.5).ToList();
+        Assert.That(reportable.Count(m => m.QValue > DiaLibrarySearchEngine.QuantityQValue), Is.GreaterThan(0), "targets between 5% and the threshold");
+        Assert.That(reportable.Select(m => m.FragmentAreas), Is.All.Not.Null);
     }
 
     /// <summary>

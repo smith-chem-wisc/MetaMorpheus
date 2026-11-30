@@ -155,7 +155,9 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// <see cref="DiaLibrarySearchParameters.QuantityFragmentCount"/> with the highest mean correlation (every scored fragment
     /// when null), and FragmentQuantity.Quantify sums them in each run, a fragment correlating below
     /// <see cref="DiaLibrarySearchParameters.QuantityCorrelationGate"/> there counting as not measured. A target the engine
-    /// did not read for its quantity is nothing looked at.
+    /// did not read for its quantity is nothing looked at. Each run scores its own top fragments, so the runs are lined up by
+    /// library ion (<see cref="DiaPrecursorMatch.FragmentIndices"/>) over every ion any of them scored, an ion a run did not
+    /// score being not measured there.
     /// </summary>
     public static List<List<DiaPrecursorMatch>> QuantifyAcrossRuns(IReadOnlyList<IReadOnlyList<DiaPrecursorMatch>> runs,
         DiaLibrarySearchParameters parameters)
@@ -163,16 +165,29 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         var selected = runs.SelectMany(run => run).Where(m => m.FragmentCorrelations is not null).GroupBy(m => m.PrecursorIndex)
             .ToDictionary(precursor => precursor.Key, precursor =>
             {
-                var correlations = precursor.Select(m => m.FragmentCorrelations!).ToList();
-                int scored = correlations[0].Length;
-                return FragmentQuantity.SelectAcrossRuns(correlations, Math.Min(parameters.QuantityFragmentCount ?? scored, scored));
+                int[] ions = precursor.SelectMany(IonsOf).Distinct().Order().ToArray();
+                var correlations = precursor.Select(m => ByIon(m.FragmentCorrelations!, IonsOf(m), ions)).ToList();
+                return (Ions: ions, Chosen: FragmentQuantity.SelectAcrossRuns(correlations, Math.Min(parameters.QuantityFragmentCount ?? ions.Length, ions.Length)));
             });
         return runs.Select(run => run.Select(m => m with
         {
             Ms2Quantity = m.FragmentAreas is { } areas && m.FragmentCorrelations is { } correlations
-                ? FragmentQuantity.Quantify(Gated(areas, correlations, parameters.QuantityCorrelationGate), selected[m.PrecursorIndex], DiaLibrarySearchEngine.QuantityFloor)
+                ? FragmentQuantity.Quantify(ByIon(Gated(areas, correlations, parameters.QuantityCorrelationGate), IonsOf(m), selected[m.PrecursorIndex].Ions),
+                    selected[m.PrecursorIndex].Chosen, DiaLibrarySearchEngine.QuantityFloor)
                 : NotLooked,
         }).ToList()).ToList();
+    }
+
+    /// <summary>The library ions a match's fragment arrays are in the order of.</summary>
+    private static int[] IonsOf(DiaPrecursorMatch match) => match.FragmentIndices ?? Enumerable.Range(0, match.FragmentCorrelations!.Length).ToArray();
+
+    /// <summary>One run's values placed at their ions among <paramref name="allIons"/> (ascending); NaN at an ion it did not score.</summary>
+    private static float[] ByIon(float[] values, int[] ions, int[] allIons)
+    {
+        var byIon = Enumerable.Repeat(float.NaN, allIons.Length).ToArray();
+        for (int f = 0; f < ions.Length; f++)
+            byIon[Array.BinarySearch(allIons, ions[f])] = values[f];
+        return byIon;
     }
 
     /// <summary>The quantity of a match never read for one: nothing looked at.</summary>
