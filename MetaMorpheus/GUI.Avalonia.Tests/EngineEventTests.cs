@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using EngineLayer;
 using MetaMorpheusAvalonia.ViewModels;
@@ -47,6 +48,45 @@ public class EngineEventTests
             Assert.That(viewModel.Progress, Is.EqualTo(63), "inner-engine progress must move the bar");
             Assert.That(viewModel.Status, Is.EqualTo("engine-status"));
         });
+    }
+
+    /// <summary>
+    /// With no SynchronizationContext to marshal to, an update runs inline on whichever thread raised
+    /// the event. Posting it anywhere would leave nothing to run it.
+    /// </summary>
+    [Test]
+    public void WithNoSynchronizationContextUpdatesRunOnTheRaisingThread()
+    {
+        SynchronizationContext original = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            using var viewModel = new MainWindowViewModel();
+            int updatedOn = -1;
+            viewModel.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(MainWindowViewModel.Status))
+                {
+                    updatedOn = Environment.CurrentManagedThreadId;
+                }
+            };
+
+            int raisedOn = Task.Run(() =>
+            {
+                Raise(typeof(MetaMorpheusEngine), "OutLabelStatusHandler", new StringEventArgs("inline-status", null));
+                return Environment.CurrentManagedThreadId;
+            }).GetAwaiter().GetResult();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(viewModel.Status, Is.EqualTo("inline-status"));
+                Assert.That(updatedOn, Is.EqualTo(raisedOn), "the update should have run on the raising thread");
+            });
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(original);
+        }
     }
 
     /// <summary>

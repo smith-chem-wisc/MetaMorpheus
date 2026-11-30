@@ -197,8 +197,9 @@ internal sealed partial class MainWindowViewModel : ObservableObject, IDisposabl
     /// missing that way, and it would have looked like the events were never raised.
     ///
     /// Capturing the SynchronizationContext at construction settles it: Avalonia installs its own on
-    /// the UI thread, so this marshals properly in the running app and under [AvaloniaTest], and is
-    /// null in tests that drive the engines with no application, where inline is correct.
+    /// the UI thread, so this marshals properly in the running app and under [AvaloniaTest]. With no
+    /// context at all, the update runs inline on the raising thread. (Plain NUnit tests are not that
+    /// case: NUnit installs its own context, so they marshal through Post too.)
     /// </summary>
     private void OnUiThread(Action update)
     {
@@ -298,10 +299,6 @@ internal sealed partial class MainWindowViewModel : ObservableObject, IDisposabl
             : path;
     }
 
-    internal static bool IsThermoRawUnsupportedHere(string path) =>
-        Path.GetExtension(path).Equals(".raw", StringComparison.OrdinalIgnoreCase)
-        && OperatingSystem.IsMacOS();
-
     /// <summary>Databases are filtered against GlobalVariables too, so .msp and .msl libraries load.</summary>
     public void AddDatabases(IEnumerable<string> paths)
     {
@@ -341,9 +338,10 @@ internal sealed partial class MainWindowViewModel : ObservableObject, IDisposabl
     /// "+ADD DEFAULT CONTAMINANTS" button does.
     /// </summary>
     [RelayCommand]
-    private void AddDefaultContaminants()
+    private void AddDefaultContaminants() => AddContaminantsFrom(Path.Combine(GlobalVariables.DataDir, "Contaminants"));
+
+    internal void AddContaminantsFrom(string folder)
     {
-        string folder = Path.Combine(GlobalVariables.DataDir, "Contaminants");
         if (!Directory.Exists(folder))
         {
             Append($"No contaminants folder at {folder}");
@@ -406,14 +404,6 @@ internal sealed partial class MainWindowViewModel : ObservableObject, IDisposabl
         if (Tasks.Count == 0 || SpectraFiles.Count == 0 || Databases.Count == 0)
         {
             Append("Add at least one spectra file, one database and one task before running.");
-            return;
-        }
-
-        var unsupported = SpectraFiles.Where(f => IsThermoRawUnsupportedHere(f.FilePath)).ToList();
-        if (unsupported.Count > 0)
-        {
-            Append($"Thermo .raw reading is not available on macOS. Convert to mzML first: "
-                + string.Join(", ", unsupported.Select(f => f.FileName)));
             return;
         }
 

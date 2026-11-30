@@ -90,7 +90,6 @@ internal sealed partial class TaskSettingsViewModel : ObservableObject
     [ObservableProperty] private bool _isSearchTask;
     [ObservableProperty] private bool _doParsimony = true;
     [ObservableProperty] private bool _noOneHitWonders;
-    [ObservableProperty] private bool _doQuantification = true;
     [ObservableProperty] private bool _matchBetweenRuns;
     [ObservableProperty] private bool _writePrunedDatabase;
     [ObservableProperty] private bool _doLabelFreeQuantification = true;
@@ -172,7 +171,6 @@ internal sealed partial class TaskSettingsViewModel : ObservableObject
                 IsSearchTask = true;
                 DoParsimony = search.SearchParameters.DoParsimony;
                 NoOneHitWonders = search.SearchParameters.NoOneHitWonders;
-                DoQuantification = search.SearchParameters.DoLabelFreeQuantification;
                 DoLabelFreeQuantification = search.SearchParameters.DoLabelFreeQuantification;
                 MatchBetweenRuns = search.SearchParameters.MatchBetweenRuns;
                 WritePrunedDatabase = search.SearchParameters.WritePrunedDatabase;
@@ -361,7 +359,7 @@ internal sealed partial class TaskSettingsViewModel : ObservableObject
         CommonParameters existing = _task.CommonParameters ?? new CommonParameters();
         IDigestionParams digestion = BuildDigestionParams(existing.DigestionParams);
 
-        // CloneWithNewValues, not the constructor: this view model shows 13 of the settings
+        // CloneWithNewValues, not the constructor: this view model shows 14 of the settings
         // CommonParameters holds, and the constructor would default the rest back.
         _task.CommonParameters = existing.CloneWithNewValues(
             dissociationType: DissociationType,

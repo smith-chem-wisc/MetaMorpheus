@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Linq;
 using Avalonia.Headless.NUnit;
 using EngineLayer;
+using EngineLayer.SpectrumMatch;
 using MassSpectrometry;
 using MetaMorpheusAvalonia.ViewModels;
 using MetaMorpheusAvalonia.Views;
@@ -394,6 +395,139 @@ public class TaskSettingsTests
         Assert.That(settings.Validate(), valid ? Is.Empty : Is.Not.Empty);
     }
 
+    /// <summary>
+    /// The identification filter and its threshold decide which matches are reported, so a non-default
+    /// choice has to load into the dialog, survive a Save, and carry an edit through to the task.
+    /// </summary>
+    [Test]
+    public void IdentificationFilterAndThresholdRoundTrip()
+    {
+        var task = new SearchTask
+        {
+            CommonParameters = new CommonParameters(identificationFilter: FilterType.QValue, filterThreshold: 0.05),
+        };
+
+        var loaded = new TaskSettingsViewModel(task, "Search");
+        Assert.Multiple(() =>
+        {
+            Assert.That(loaded.IdentificationFilter, Is.EqualTo(FilterType.QValue));
+            Assert.That(loaded.FilterThreshold, Is.EqualTo(0.05));
+        });
+
+        loaded.Apply();
+        Assert.Multiple(() =>
+        {
+            Assert.That(task.CommonParameters.IdentificationFilter, Is.EqualTo(FilterType.QValue),
+                "an unedited Save must not reset the filter to its default");
+            Assert.That(task.CommonParameters.FilterThreshold, Is.EqualTo(0.05));
+        });
+
+        new TaskSettingsViewModel(task, "Search")
+        {
+            IdentificationFilter = FilterType.QValueNotch,
+            FilterThreshold = 0.02,
+        }.Apply();
+        var reloaded = new TaskSettingsViewModel(task, "Search");
+        Assert.Multiple(() =>
+        {
+            Assert.That(task.CommonParameters.IdentificationFilter, Is.EqualTo(FilterType.QValueNotch));
+            Assert.That(task.CommonParameters.FilterThreshold, Is.EqualTo(0.02));
+            Assert.That(reloaded.IdentificationFilter, Is.EqualTo(FilterType.QValueNotch));
+            Assert.That(reloaded.FilterThreshold, Is.EqualTo(0.02));
+        });
+    }
+
+    [Test]
+    public void EveryFilterTypeIsOffered()
+    {
+        var settings = new TaskSettingsViewModel(new SearchTask(), "Search");
+
+        Assert.That(settings.IdentificationFilters, Is.EquivalentTo(System.Enum.GetValues<FilterType>()));
+    }
+
+    [Test]
+    public void ANonsenseProductToleranceIsReported()
+    {
+        var settings = new TaskSettingsViewModel(new SearchTask(), "Search") { ProductTolerance = "0" };
+
+        Assert.That(settings.Validate(), Is.EqualTo(new[] { "Product mass tolerance must be a number greater than zero." }));
+    }
+
+    [Test]
+    public void AMinimumPeptideLengthBelowOneIsReported()
+    {
+        var settings = new TaskSettingsViewModel(new SearchTask(), "Search") { MinPeptideLength = 0 };
+
+        Assert.That(settings.Validate(), Is.EqualTo(new[] { "Minimum peptide length must be at least 1." }));
+    }
+
+    [Test]
+    public void NegativeMissedCleavagesAreReported()
+    {
+        var settings = new TaskSettingsViewModel(new SearchTask(), "Search") { MaxMissedCleavages = -1 };
+
+        Assert.That(settings.Validate(), Is.EqualTo(new[] { "Missed cleavages cannot be negative." }));
+    }
+
+    /// <summary>
+    /// A tolerance Validate() would reject still has to produce a usable one if Apply() is reached:
+    /// the defaults, 5 ppm precursor and 20 product, keeping the unit the user chose.
+    /// </summary>
+    [Test]
+    public void AnUnreadableToleranceFallsBackToTheDefault()
+    {
+        var task = new SearchTask();
+        new TaskSettingsViewModel(task, "Search")
+        {
+            PrecursorTolerance = "abc",
+            ProductTolerance = "-3",
+            ProductToleranceIsPpm = false,
+        }.Apply();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(task.CommonParameters.PrecursorMassTolerance, Is.TypeOf<PpmTolerance>());
+            Assert.That(task.CommonParameters.PrecursorMassTolerance.Value, Is.EqualTo(5));
+            Assert.That(task.CommonParameters.ProductMassTolerance, Is.TypeOf<AbsoluteTolerance>());
+            Assert.That(task.CommonParameters.ProductMassTolerance.Value, Is.EqualTo(20));
+        });
+    }
+
+    /// <summary>
+    /// Digestion parameters of a type the dialog does not recognise are rebuilt as a plain proteolytic
+    /// digestion from the values shown, rather than thrown away or passed through unedited.
+    /// </summary>
+    [Test]
+    public void UnrecognisedDigestionParametersAreRebuiltFromTheDialog()
+    {
+        var task = new SearchTask
+        {
+            CommonParameters = new CommonParameters(digestionParams: new UnrecognisedDigestionParams()),
+        };
+
+        new TaskSettingsViewModel(task, "Search")
+        {
+            Protease = "Asp-N",
+            MaxMissedCleavages = 3,
+            MinPeptideLength = 6,
+            MaxPeptideLength = 30,
+            MaxModificationIsoforms = 512,
+            MaxModsPerPeptide = 4,
+        }.Apply();
+
+        Assert.That(task.CommonParameters.DigestionParams, Is.TypeOf<DigestionParams>());
+        var digestion = (DigestionParams)task.CommonParameters.DigestionParams;
+        Assert.Multiple(() =>
+        {
+            Assert.That(digestion.Protease.Name, Is.EqualTo("Asp-N"));
+            Assert.That(digestion.MaxMissedCleavages, Is.EqualTo(3));
+            Assert.That(digestion.MinLength, Is.EqualTo(6));
+            Assert.That(digestion.MaxLength, Is.EqualTo(30));
+            Assert.That(digestion.MaxModificationIsoforms, Is.EqualTo(512));
+            Assert.That(digestion.MaxMods, Is.EqualTo(4));
+        });
+    }
+
     private static Dictionary<string, string> Snapshot(CommonParameters parameters) =>
         typeof(CommonParameters).GetProperties()
             .Where(p => p.CanRead && p.GetIndexParameters().Length == 0)
@@ -418,4 +552,20 @@ public class TaskSettingsTests
         Assert.That(window.IsVisible, Is.True);
         Assert.That(window.Saved, Is.False, "nothing is saved until the user clicks Save");
     }
+}
+
+/// <summary>An IDigestionParams that is neither DigestionParams nor RnaDigestionParams.</summary>
+internal sealed class UnrecognisedDigestionParams : IDigestionParams
+{
+    public int MaxMissedCleavages { get; set; } = 1;
+    public int MinLength { get; set; } = 5;
+    public int MaxLength { get; set; } = 50;
+    public int MaxModificationIsoforms { get; set; } = 64;
+    public int MaxMods { get; set; } = 1;
+    public DigestionAgent DigestionAgent => null;
+    public DigestionAgent SpecificDigestionAgent => null;
+    public FragmentationTerminus FragmentationTerminus => FragmentationTerminus.Both;
+    public CleavageSpecificity SearchModeType => CleavageSpecificity.Full;
+    public IDigestionParams Clone(FragmentationTerminus? newTerminus = null) => this;
+    public bool Equals(IDigestionParams other) => ReferenceEquals(this, other);
 }

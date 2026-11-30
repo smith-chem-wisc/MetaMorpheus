@@ -131,17 +131,142 @@ public class SpectraFileHandlingTests
 
         Assert.That(viewModel.Databases.Select(d => d.FileName), Is.EqualTo(new[] { "library.msl" }));
     }
+}
 
-    /// <summary>
-    /// Thermo .raw reading works on Windows and Linux only. Rejecting it up front with a reason beats
-    /// failing part-way into a run, which is what would otherwise happen on macOS.
-    /// </summary>
-    [Test]
-    public void ThermoRawIsRejectedOnMacOsOnly()
+/// <summary>
+/// RunAsync refuses to start when there is nothing it could run. Each refusal has to say why and leave
+/// the window idle, rather than handing EverythingRunnerEngine empty lists.
+/// </summary>
+public class RejectedRunTests
+{
+    private string _outputFolder;
+
+    [SetUp]
+    public void SetUp()
     {
-        bool rejected = MainWindowViewModel.IsThermoRawUnsupportedHere("run.raw");
-        Assert.That(rejected, Is.EqualTo(OperatingSystem.IsMacOS()));
-        Assert.That(MainWindowViewModel.IsThermoRawUnsupportedHere("run.mzML"), Is.False);
+        _outputFolder = Path.Combine(Path.GetTempPath(), "mm-avalonia-" + Guid.NewGuid().ToString("N"));
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        GlobalVariables.StopLoops = false;
+        if (Directory.Exists(_outputFolder))
+        {
+            Directory.Delete(_outputFolder, recursive: true);
+        }
+    }
+
+    [Test]
+    public void ARunIsRefusedWhenStartUpFailed()
+    {
+        using var viewModel = MainWindowViewModel.ThatFailedToStart(new DirectoryNotFoundException("no Mods"));
+        viewModel.OutputFolder = _outputFolder;
+        viewModel.AddSpectraFiles(new[] { "run.mzML" });
+        viewModel.AddDatabases(new[] { "db.fasta" });
+        viewModel.AddSearchTaskCommand.Execute(null);
+        GlobalVariables.StopLoops = true;
+
+        viewModel.RunCommand.Execute(null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(viewModel.Log, Does.Contain("Cannot run: MetaMorpheus did not finish starting up."));
+            Assert.That(viewModel.IsRunning, Is.False);
+            Assert.That(GlobalVariables.StopLoops, Is.True, "a refused run must return before touching engine state");
+            Assert.That(Directory.Exists(_outputFolder), Is.False, "nothing should have been written");
+        });
+    }
+
+    [TestCase(false, true, true, TestName = "ARunIsRefusedWithNoTask")]
+    [TestCase(true, false, true, TestName = "ARunIsRefusedWithNoSpectraFile")]
+    [TestCase(true, true, false, TestName = "ARunIsRefusedWithNoDatabase")]
+    public void ARunIsRefusedWhenAnInputListIsEmpty(bool addTask, bool addSpectra, bool addDatabase)
+    {
+        using var viewModel = new MainWindowViewModel { OutputFolder = _outputFolder };
+        if (addSpectra) viewModel.AddSpectraFiles(new[] { "run.mzML" });
+        if (addDatabase) viewModel.AddDatabases(new[] { "db.fasta" });
+        if (addTask) viewModel.AddSearchTaskCommand.Execute(null);
+
+        Assert.That(viewModel.CanRun, Is.False);
+        viewModel.RunCommand.Execute(null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(viewModel.Log,
+                Does.Contain("Add at least one spectra file, one database and one task before running."));
+            Assert.That(viewModel.Log, Does.Not.Contain("Running "), "the runner must not have been started");
+            Assert.That(viewModel.IsRunning, Is.False);
+            Assert.That(Directory.Exists(_outputFolder), Is.False, "nothing should have been written");
+        });
+    }
+
+    [Test]
+    public void ClearTasksEmptiesTheListAndResetsProgress()
+    {
+        using var viewModel = new MainWindowViewModel();
+        viewModel.AddSpectraFiles(new[] { "run.mzML" });
+        viewModel.AddDatabases(new[] { "db.fasta" });
+        viewModel.AddSearchTaskCommand.Execute(null);
+        viewModel.AddCalibrationTaskCommand.Execute(null);
+        viewModel.Progress = 40;
+        viewModel.Status = "Searching...";
+
+        viewModel.ClearTasksCommand.Execute(null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(viewModel.Tasks, Is.Empty);
+            Assert.That(viewModel.Progress, Is.EqualTo(0));
+            Assert.That(viewModel.Status, Is.EqualTo("Ready."));
+            Assert.That(viewModel.CanRun, Is.False, "no tasks, nothing to run");
+            Assert.That(viewModel.SpectraFiles, Has.Count.EqualTo(1), "clearing tasks must leave the inputs alone");
+            Assert.That(viewModel.Databases, Has.Count.EqualTo(1), "clearing tasks must leave the inputs alone");
+        });
+    }
+}
+
+/// <summary>The contaminant button pointed at a folder that is missing or holds no databases.</summary>
+public class DefaultContaminantFolderTests
+{
+    private string _folder;
+
+    [SetUp]
+    public void SetUp() =>
+        _folder = Path.Combine(Path.GetTempPath(), "mm-avalonia-contaminants-" + Guid.NewGuid().ToString("N"));
+
+    [TearDown]
+    public void TearDown()
+    {
+        if (Directory.Exists(_folder))
+        {
+            Directory.Delete(_folder, recursive: true);
+        }
+    }
+
+    [Test]
+    public void AMissingContaminantsFolderIsReported()
+    {
+        using var viewModel = new MainWindowViewModel();
+
+        viewModel.AddContaminantsFrom(_folder);
+
+        Assert.That(viewModel.Log, Does.Contain($"No contaminants folder at {_folder}"));
+        Assert.That(viewModel.Databases, Is.Empty);
+    }
+
+    [Test]
+    public void AContaminantsFolderWithNoDatabasesIsReported()
+    {
+        Directory.CreateDirectory(_folder);
+        File.WriteAllText(Path.Combine(_folder, "readme.txt"), "not a database");
+        using var viewModel = new MainWindowViewModel();
+
+        viewModel.AddContaminantsFrom(_folder);
+
+        Assert.That(viewModel.Log, Does.Contain($"No contaminant databases found in {_folder}"));
+        Assert.That(viewModel.Log, Does.Not.Contain("contaminant database(s)."));
+        Assert.That(viewModel.Databases, Is.Empty);
     }
 }
 
