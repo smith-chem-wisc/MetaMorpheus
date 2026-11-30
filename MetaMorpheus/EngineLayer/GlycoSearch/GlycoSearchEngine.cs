@@ -37,11 +37,11 @@ namespace EngineLayer.GlycoSearch
         /// The precursor mass offsets a candidate may explain, as the Classic and Modern searches allow them: the notches of a
         /// <see cref="DotMassDiffAcceptor"/> built by SearchTask.GetMassDiffAcceptor (OneMM, TwoMM, ThreeMM, PlusOrMinusThreeMM),
         /// or a single-notch exact acceptor. A large glycopeptide's monoisotopic peak is small, so the precursor is often picked one
-        /// or more 13C peaks heavy. Each notch is its own hypothesis: a candidate's mass is accepted by the notch's own window
-        /// (<see cref="IDiscreteNotchMassDiffAcceptor.GetObservedMassBounds"/>, as in the Classic search), its glycan Y ions are built
-        /// from the observed precursor mass minus the notch's offset, and the match records the notch.
-        /// Only acceptors with discrete notches (<see cref="IDiscreteNotchMassDiffAcceptor"/>) are accepted; an interval or open acceptor
-        /// is rejected. Unset, the exact acceptor for the precursor tolerance is used: only the observed precursor mass, notch 0.
+        /// or more 13C peaks heavy. Each notch is its own hypothesis: a candidate's mass is accepted by the notch's own window, taken
+        /// from the acceptor exactly as the Classic search takes it (<see cref="NotchWindow"/>); its glycan Y ions are built from the
+        /// observed precursor mass minus the notch's offset; and the match records the notch.
+        /// Only the exact and dot acceptors are supported; an interval or open acceptor has a range rather than offsets and is rejected.
+        /// Unset, the exact acceptor for the precursor tolerance is used: only the observed precursor mass, notch 0.
         /// </summary>
         public MassDiffAcceptor PrecursorMassDiffAcceptor
         {
@@ -49,8 +49,8 @@ namespace EngineLayer.GlycoSearch
             init
             {
                 _precursorMassDiffAcceptor = value;
-                Notches = value == null ? Notches : DiscreteNotchesOf(value);
-                PrecursorMassOffsets = OrderedNotches(Notches);
+                NotchAcceptor = value == null ? NotchAcceptor : CheckedNotchAcceptor(value);
+                PrecursorMassOffsets = OrderedNotches(NotchAcceptor);
                 // The first pass only scores peptides no heavier than the precursor plus this margin; a negative offset means the
                 // corrected precursor, and so the peptide, can be heavier than the observed precursor by that much.
                 FirstPassMassMargin = 1 + Math.Max(0, -PrecursorMassOffsets.Min(o => o.Offset));
@@ -59,27 +59,59 @@ namespace EngineLayer.GlycoSearch
         private readonly MassDiffAcceptor _precursorMassDiffAcceptor;
 
         /// <summary> The acceptor whose notches and windows the search uses (the exact acceptor for the precursor tolerance when unset). </summary>
-        private readonly IDiscreteNotchMassDiffAcceptor Notches;
+        private readonly MassDiffAcceptor NotchAcceptor;
 
-        /// <summary> Every notch to search as (index into <see cref="Notches"/>, notch ID, offset in Da), exact first. </summary>
+        /// <summary> Every notch to search as (index among the acceptor's notches, notch ID, offset in Da), exact first. </summary>
         private readonly (int Index, int Notch, double Offset)[] PrecursorMassOffsets;
 
         /// <summary> How far above the observed precursor mass the first-pass scoring still accepts a peptide. </summary>
         private readonly double FirstPassMassMargin = 1;
 
-        /// <summary> The acceptor as one with discrete notches, or an error naming it when it has a range rather than notches. </summary>
-        internal static IDiscreteNotchMassDiffAcceptor DiscreteNotchesOf(MassDiffAcceptor acceptor)
+        /// <summary>
+        /// The acceptor, if glyco search can use it: the exact acceptors (one notch at 0) and the dot acceptor (one notch per offset). An
+        /// interval or open acceptor has a range rather than offsets, so there is no corrected precursor mass to build Y ions from.
+        /// </summary>
+        internal static MassDiffAcceptor CheckedNotchAcceptor(MassDiffAcceptor acceptor)
         {
-            return acceptor as IDiscreteNotchMassDiffAcceptor
-                ?? throw new MetaMorpheusException("Glyco search supports only an exact or isotope-offset (dot) precursor mass difference acceptor, not " + acceptor);
+            if (acceptor is DotMassDiffAcceptor or SinglePpmAroundZeroSearchMode or SingleAbsoluteAroundZeroSearchMode)
+            {
+                return acceptor;
+            }
+            throw new MetaMorpheusException("Glyco search supports only an exact or isotope-offset (dot) precursor mass difference acceptor, not " + acceptor);
         }
 
         /// <summary> The exact acceptor for a precursor tolerance: one notch, at 0, with that tolerance. </summary>
-        internal static IDiscreteNotchMassDiffAcceptor ExactNotchesFor(Tolerance precursorTolerance)
+        internal static MassDiffAcceptor ExactAcceptorFor(Tolerance precursorTolerance)
         {
             return precursorTolerance is PpmTolerance
                 ? new SinglePpmAroundZeroSearchMode(precursorTolerance.Value)
                 : new SingleAbsoluteAroundZeroSearchMode(precursorTolerance.Value);
+        }
+
+        /// <summary>
+        /// The window of observed precursor masses the <paramref name="j"/>th notch accepts for a theoretical mass, and the notch ID,
+        /// taken from the acceptor exactly as ClassicSearchEngine.FindAcceptableScans takes them: the dot acceptor's own interval, or
+        /// the acceptor's intervals around the theoretical mass. Not <see cref="MassDiffAcceptor.Accepts"/>: the dot acceptor's
+        /// binary search there runs over offsets sorted by size, not by value, and can miss a negative-offset match.
+        /// </summary>
+        internal static void NotchWindow(MassDiffAcceptor acceptor, int j, double theoreticalMass, out double minimum, out double maximum, out int notch)
+        {
+            if (acceptor is DotMassDiffAcceptor dot)
+            {
+                dot.GetAllowedPrecursorMassInterval(theoreticalMass, j, out minimum, out maximum, out notch);
+                return;
+            }
+            AllowedIntervalWithNotch interval = acceptor.GetAllowedPrecursorMassIntervalsFromTheoreticalMass(theoreticalMass).ElementAt(j);
+            minimum = interval.Minimum;
+            maximum = interval.Maximum;
+            notch = interval.Notch;
+        }
+
+        /// <summary> Whether the <paramref name="j"/>th notch accepts a theoretical mass for an observed precursor mass. </summary>
+        internal static bool NotchAccepts(MassDiffAcceptor acceptor, int j, double observedMass, double theoreticalMass)
+        {
+            NotchWindow(acceptor, j, theoreticalMass, out double minimum, out double maximum, out _);
+            return observedMass >= minimum && observedMass <= maximum;
         }
 
         /// <summary> The (notch, offset) pairs an acceptor searches, exact first, then by size of the offset. Unset means exact (notch 0 only). </summary>
@@ -87,39 +119,35 @@ namespace EngineLayer.GlycoSearch
         {
             return acceptor == null
                 ? new[] { (0, 0.0) }
-                : OrderedNotches(DiscreteNotchesOf(acceptor)).Select(o => (o.Notch, o.Offset)).ToArray();
+                : OrderedNotches(CheckedNotchAcceptor(acceptor)).Select(o => (o.Notch, o.Offset)).ToArray();
         }
-
-        private static (int Index, int Notch, double Offset)[] OrderedNotches(IDiscreteNotchMassDiffAcceptor notches)
-        {
-            // Exact first, then by size of the offset, so a match at the observed mass is always tried before a corrected one.
-            return Enumerable.Range(0, notches.NotchCount)
-                .Select(j => (Index: j, Notch: notches.GetNotch(j), Offset: notches.GetOffset(j)))
-                .OrderBy(o => Math.Abs(o.Offset)).ThenBy(o => o.Offset < 0).ToArray();
-        }
-
-        /// <summary> Whether the notch at <paramref name="notchIndex"/> accepts <paramref name="theoreticalMass"/> for the scan's observed precursor mass. </summary>
-        private bool NotchAccepts(int notchIndex, double observedMass, double theoreticalMass) => NotchAccepts(Notches, notchIndex, observedMass, theoreticalMass);
 
         /// <summary>
-        /// Whether a notch accepts a theoretical mass for an observed precursor mass: the observed mass lies in the notch's window,
-        /// the same window the Classic search uses, so glyco and Classic agree at the tolerance boundary.
+        /// Each notch's index, ID and offset. The offset is read from the notch's window around a theoretical mass: the window is the
+        /// tolerance around that mass plus the offset, symmetric, so its centre minus the mass is the offset.
         /// </summary>
-        internal static bool NotchAccepts(IDiscreteNotchMassDiffAcceptor notches, int notchIndex, double observedMass, double theoreticalMass)
+        private static (int Index, int Notch, double Offset)[] OrderedNotches(MassDiffAcceptor acceptor)
         {
-            notches.GetObservedMassBounds(notchIndex, theoreticalMass, out double minimum, out double maximum);
-            return observedMass >= minimum && observedMass <= maximum;
+            const double referenceMass = 10000;
+            return Enumerable.Range(0, acceptor.NumNotches)
+                .Select(j =>
+                {
+                    NotchWindow(acceptor, j, referenceMass, out double minimum, out double maximum, out int notch);
+                    return (Index: j, Notch: notch, Offset: (minimum + maximum) / 2 - referenceMass);
+                })
+                // Exact first, then by size of the offset, so a match at the observed mass is always tried before a corrected one.
+                .OrderBy(o => Math.Abs(o.Offset)).ThenBy(o => o.Offset < 0).ToArray();
         }
 
         /// <summary>
         /// A range of theoretical masses that holds every mass the notch can accept for the observed precursor mass: centred on the
         /// observed mass minus the offset, as wide as the notch's whole window there on each side. Only for finding where to start
-        /// looking among sorted glycan masses; whether a mass is accepted is always decided by <see cref="NotchAccepts"/>.
+        /// looking among sorted glycan masses; whether a mass is accepted is always decided by the notch's window.
         /// </summary>
         private (double Low, double High) TheoreticalMassRange(int notchIndex, double observedMass, double offset)
         {
             double corrected = observedMass - offset;
-            Notches.GetObservedMassBounds(notchIndex, corrected, out double minimum, out double maximum);
+            NotchWindow(NotchAcceptor, notchIndex, corrected, out double minimum, out double maximum, out _);
             double width = maximum - minimum;
             return (corrected - width, corrected + width);
         }
@@ -197,8 +225,8 @@ namespace EngineLayer.GlycoSearch
             this._oglycanDatabase = oglycanDatabase;
             this._nglycanDatabase = nglycanDatabase;
             SecondFragmentIndex = secondFragmentIndex;
-            Notches = ExactNotchesFor(commonParameters.PrecursorMassTolerance); // replaced when PrecursorMassDiffAcceptor is set
-            PrecursorMassOffsets = OrderedNotches(Notches);
+            NotchAcceptor = ExactAcceptorFor(commonParameters.PrecursorMassTolerance); // replaced when PrecursorMassDiffAcceptor is set
+            PrecursorMassOffsets = OrderedNotches(NotchAcceptor);
             ProductSearchMode = new SinglePpmAroundZeroSearchMode(20); //For Oxonium ion only
 
             GlycanBoxes = glycanSearchSpace.GlycanBoxes;
@@ -335,7 +363,7 @@ namespace EngineLayer.GlycoSearch
                     // get fragment bins for this scan 
                     List<int> allBinsToSearch = GetBinsToSearch(scan, FragmentIndex, CommonParameters.DissociationType);
                   
-                    //Limit the high bound limitation, here assume it is possible to has max 3 Da shift. This allows for correcting precursor in the future.
+                    // Only peptides no heavier than the precursor plus FirstPassMassMargin: 1 Da, plus the largest negative precursor mass offset.
                     var high_bound_limitation = scan.PrecursorMass + FirstPassMassMargin;
 
                     // first-pass scoring
@@ -763,14 +791,14 @@ namespace EngineLayer.GlycoSearch
         /// <param name="precursorMass"> The observed precursor mass minus the offset of <paramref name="notch"/>; glycan masses that fit are
         /// decided by the notch's own window, this mass is what the fragments of the match are built from. </param>
         /// <param name="notch"> The precursor mass offset's notch (0 when the observed precursor mass is used as is). </param>
-        /// <param name="notchIndex"> The notch's index into <see cref="Notches"/>. </param>
+        /// <param name="notchIndex"> The notch's index among the acceptor's notches. </param>
         private void FindOGlycan(Ms2ScanWithSpecificMass theScan, int scanIndex, int scoreCutOff, PeptideWithSetModifications theScanBestPeptide, int ind, double possibleGlycanMassLow, double[] oxoniumIonIntensities, ref List<GlycoSpectralMatch> possibleMatches,
             double precursorMass, int notch, int notchIndex)
         {
             // The glycanBoxes will be filtered by the oxonium ions. If the oxonium ions don't make sense, we will remove the glycanBox.
 
             // Whether this notch accepts the peptide carrying the glycan box at index i, for the observed precursor mass.
-            bool BoxFits(int i) => NotchAccepts(notchIndex, theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass + GlycanBoxes[i].Mass);
+            bool BoxFits(int i) => NotchAccepts(NotchAcceptor, notchIndex, theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass + GlycanBoxes[i].Mass);
 
             int iDLow = GlycoPeptides.BinarySearchGetIndex(GlycanBoxMasses, possibleGlycanMassLow); // try to find the index that closet match to the "possibleGlycanMassLow" within the glycanBox
 
@@ -927,7 +955,7 @@ namespace EngineLayer.GlycoSearch
         /// <param name="precursorMass"> The observed precursor mass minus the offset of <paramref name="notch"/>. The glycan Y ions are
         /// built from it, so a corrected precursor also corrects them; which glycans fit is decided by the notch's own window. </param>
         /// <param name="notch"> The precursor mass offset's notch (0 when the observed precursor mass is used as is). </param>
-        /// <param name="notchIndex"> The notch's index into <see cref="Notches"/>. </param>
+        /// <param name="notchIndex"> The notch's index among the acceptor's notches. </param>
         private void FindNGlycan(Ms2ScanWithSpecificMass theScan, int scanIndex, int scoreCutOff, PeptideWithSetModifications theScanBestPeptide, int ind, double possibleGlycanMassLow, double[] oxoniumIonIntensities, ref List<GlycoSpectralMatch> possibleMatches,
             double precursorMass, int notch, int notchIndex)
         {
@@ -939,7 +967,7 @@ namespace EngineLayer.GlycoSearch
             }
 
             // Whether this notch accepts the peptide carrying the N-glycan at index i, for the observed precursor mass.
-            bool GlycanFits(int i) => NotchAccepts(notchIndex, theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass + (double)NGlycans[i].Mass / 1E5);
+            bool GlycanFits(int i) => NotchAccepts(NotchAcceptor, notchIndex, theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass + (double)NGlycans[i].Mass / 1E5);
 
             int iDLow = GlycoPeptides.BinarySearchGetIndex(NGlycanMasses, possibleGlycanMassLow);
             // possibleGlycanMassLow is a little below the lightest mass that can fit, so step over glycans still too light.
@@ -1043,7 +1071,7 @@ namespace EngineLayer.GlycoSearch
                     double precursorMass = theScan.PrecursorMass - offset;
 
                     //Considering coisolation, it doesn't mean it must from a glycopeptide even the scan contains oxonium ions.
-                    if (NotchAccepts(notchIndex, theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass))
+                    if (NotchAccepts(NotchAcceptor, notchIndex, theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass))
                     {
                         FindSingle(theScan, scanIndex, scoreCutOff, theScanBestPeptide, rank, ref possibleMatches, notch);
                     }
@@ -1112,7 +1140,7 @@ namespace EngineLayer.GlycoSearch
                 {
                     double precursorMass = theScan.PrecursorMass - offset;
 
-                    if (NotchAccepts(notchIndex, theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass)) // If the peptide mass is indentical to the precursor mass (or within the tolerance), we can directly search the glycopeptide.
+                    if (NotchAccepts(NotchAcceptor, notchIndex, theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass)) // If the peptide mass is indentical to the precursor mass (or within the tolerance), we can directly search the glycopeptide.
                     {
                         FindSingle(theScan, scanIndex, scoreCutOff, theScanBestPeptide, rank, ref possibleMatches, notch);
                     }
