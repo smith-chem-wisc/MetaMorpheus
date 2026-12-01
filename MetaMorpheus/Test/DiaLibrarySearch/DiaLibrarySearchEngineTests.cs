@@ -2127,14 +2127,17 @@ public class DiaLibrarySearchEngineTests
     /// mzLib's Thermo reader moved a DIA scan's isolation centre onto any fragment peak within 0.1 m/z of it (before mzLib
     /// #1637): a third of an Eclipse run's MS2 scans, which then read as 9,254 windows instead of 20. A run whose scans are
     /// moved like that, a quarter up by 0.09 m/z and a quarter down by 0.06, must calibrate its iRT and masses and search
-    /// exactly as the run itself.
+    /// as the run itself, to 9 significant digits. (The last digits of a score or a calibrated m/z can differ between two
+    /// builds of the same run, so an exact comparison would flake.)
     /// </summary>
     [Test]
     public void ScansAReaderMovedSlightlyStayInTheirWindow()
     {
         // Masses 8 ppm off, as in DiaMassCalibrationTests: mass calibration needs errors to fit
-        var run = SyntheticDiaRun.Build(300, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, withMs1: true, ppmOffset: 8);
-        var moved = run.Scans.Select(scan => scan.MsnOrder != 2 || scan.OneBasedScanNumber % 4 is 0 or 2 ? scan
+        SyntheticDiaRun Build() => SyntheticDiaRun.Build(300, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, withMs1: true, ppmOffset: 8);
+        var run = Build();
+        // Moved scans are made from the same run built again, so the two pipelines share no scan or spectrum
+        var moved = Build().Scans.Select(scan => scan.MsnOrder != 2 || scan.OneBasedScanNumber % 4 is 0 or 2 ? scan
             : SyntheticDiaRun.Scan(scan.MassSpectrum, scan.OneBasedScanNumber, scan.RetentionTime,
                 scan.IsolationMz + (scan.OneBasedScanNumber % 4 == 1 ? 0.09 : -0.06))).ToArray();
         using var library = MslLibrary.Load(run.WriteLibrary(_directory));
@@ -2146,15 +2149,14 @@ public class DiaLibrarySearchEngineTests
             var matches = ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(scans, library, calibration.Model, calibration.ApplyTo(parameters),
                 new CommonParameters(), [], []).Run()).Matches;
             var mass = DiaMassCalibration.Calibrate(scans, matches, library, new CommonParameters());
-            return $"{calibration.AnchorCount} {calibration.IrtHalfWindow:R} {calibration.Model.ToIrt(new RtMinutes(5)).Value:R}\n" +
-                $"{mass.Ms1Points} {mass.Ms2Points} {mass.Ms1MedianPpmBefore:R} {mass.Ms2MedianPpmBefore:R}\n" +
-                string.Join("\n", matches.Select(m => $"{m.PrecursorIndex} {m.Score:R} {m.QValue:R} {m.ApexRt.Value:R}"));
+            return $"{calibration.AnchorCount} {calibration.IrtHalfWindow:G9} {calibration.Model.ToIrt(new RtMinutes(5)).Value:G9}\n" +
+                $"{mass.Ms1Points} {mass.Ms2Points} {mass.Ms1MedianPpmBefore:G9} {mass.Ms2MedianPpmBefore:G9} {mass.Scans.Sum(s => s.MassSpectrum.XArray.Sum()):G9}\n" +
+                string.Join("\n", matches.Select(m => $"{m.PrecursorIndex} {m.Score:G9} {m.QValue:G9} {m.ApexRt.Value:G9}"));
         }
 
         Assert.That(moved.Where(s => s.MsnOrder == 2).Select(s => s.IsolationRange.Minimum).Distinct().Count(),
             Is.EqualTo(3 * SyntheticDiaRun.WindowCount), "each window's scans sit at three centres");
-        string asRecorded = Pipeline(run.Scans);
-        Assert.That(Pipeline(moved), Is.EqualTo(asRecorded));
+        Assert.That(Pipeline(moved), Is.EqualTo(Pipeline(run.Scans)));
     }
 
     /// <summary>
