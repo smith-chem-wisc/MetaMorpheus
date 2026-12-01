@@ -2127,8 +2127,7 @@ public class DiaLibrarySearchEngineTests
     /// mzLib's Thermo reader moved a DIA scan's isolation centre onto any fragment peak within 0.1 m/z of it (before mzLib
     /// #1637): a third of an Eclipse run's MS2 scans, which then read as 9,254 windows instead of 20. A run whose scans are
     /// moved like that, a quarter up by 0.09 m/z and a quarter down by 0.06, must calibrate its iRT and masses and search
-    /// as the run itself, to 9 significant digits. (The last digits of a score or a calibrated m/z can differ between two
-    /// builds of the same run, so an exact comparison would flake.)
+    /// exactly as the run itself.
     /// </summary>
     [Test]
     public void ScansAReaderMovedSlightlyStayInTheirWindow()
@@ -2149,9 +2148,9 @@ public class DiaLibrarySearchEngineTests
             var matches = ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(scans, library, calibration.Model, calibration.ApplyTo(parameters),
                 new CommonParameters(), [], []).Run()).Matches;
             var mass = DiaMassCalibration.Calibrate(scans, matches, library, new CommonParameters());
-            return $"{calibration.AnchorCount} {calibration.IrtHalfWindow:G9} {calibration.Model.ToIrt(new RtMinutes(5)).Value:G9}\n" +
-                $"{mass.Ms1Points} {mass.Ms2Points} {mass.Ms1MedianPpmBefore:G9} {mass.Ms2MedianPpmBefore:G9} {mass.Scans.Sum(s => s.MassSpectrum.XArray.Sum()):G9}\n" +
-                string.Join("\n", matches.Select(m => $"{m.PrecursorIndex} {m.Score:G9} {m.QValue:G9} {m.ApexRt.Value:G9}"));
+            return $"{calibration.AnchorCount} {calibration.IrtHalfWindow:R} {calibration.Model.ToIrt(new RtMinutes(5)).Value:R}\n" +
+                $"{mass.Ms1Points} {mass.Ms2Points} {mass.Ms1MedianPpmBefore:R} {mass.Ms2MedianPpmBefore:R} {mass.Scans.Sum(s => s.MassSpectrum.XArray.Sum()):R}\n" +
+                string.Join("\n", matches.Select(m => $"{m.PrecursorIndex} {m.Score:R} {m.QValue:R} {m.ApexRt.Value:R}"));
         }
 
         Assert.That(moved.Where(s => s.MsnOrder == 2).Select(s => s.IsolationRange.Minimum).Distinct().Count(),
