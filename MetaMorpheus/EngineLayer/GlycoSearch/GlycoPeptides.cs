@@ -78,15 +78,21 @@ namespace EngineLayer.GlycoSearch
         /// outside any envelope, where it is taken as 1+ and never matches. This looks for the filter's two base cores directly in
         /// the scan's peaks: Y* (peptide + 83.038, a cross-ring fragment of the innermost GlcNAc) and Y1 (peptide + 203.079, the
         /// innermost GlcNAc), each at any charge from 1 to the precursor charge (or the product deconvolution's maximum charge, if lower),
-        /// within the product tolerance. Both must be present;
-        /// a base core already matched counts. Only this pair is looked for, the strictest the filter accepts, so no other core
-        /// combination is let through this way.
+        /// within the product tolerance. Both must be present; a base core already matched counts. Only this pair is looked for, the
+        /// strictest the filter accepts, so no other core combination is let through this way.
+        /// At least one Y ion must also have matched the usual way: a candidate with none has no glycan score, so it would not be
+        /// reported as an N-glycopeptide, yet it could still win the scan from one that is. Such a candidate is never let through.
+        /// Positive mode only, as is glyco search.
         /// </summary>
         /// <param name="peptideMass"> The peptide's monoisotopic mass without the glycan (the mass of Y0). </param>
         /// <param name="maxFragmentCharge"> The highest fragment charge the search allows (the product deconvolution's maximum). </param>
         public static bool BaseCoresInRawPeaks(Ms2ScanWithSpecificMass scan, double peptideMass, List<MatchedFragmentIon> matchedFragmentIons, Glycan glycan,
             MzLibUtil.Tolerance productTolerance, int maxFragmentCharge)
         {
+            if (!matchedFragmentIons.Any(p => p.NeutralTheoreticalProduct.ProductType == ProductType.M))
+            {
+                return false; // no matched Y ion: no glycan score
+            }
             Dictionary<int, double> matchedCores = ScanGetTrimannosylCore(matchedFragmentIons, glycan);
             return (matchedCores.ContainsKey(83) || PeakAtAnyCharge(scan, peptideMass + Glycan.TrimannosylCores[83], productTolerance, maxFragmentCharge))
                 && (matchedCores.ContainsKey(203) || PeakAtAnyCharge(scan, peptideMass + Glycan.TrimannosylCores[203], productTolerance, maxFragmentCharge));
@@ -96,17 +102,17 @@ namespace EngineLayer.GlycoSearch
         /// Whether the scan has a peak at the m/z of <paramref name="neutralMass"/> at any charge from 1 up to the precursor charge or
         /// <paramref name="maxFragmentCharge"/>, whichever is lower: a fragment cannot carry more charge than its precursor, and the
         /// search's own fragment charge limit is respected. The tolerance applies to the mass, as for every fragment match, so its
-        /// m/z window shrinks with the charge.
+        /// m/z window shrinks with the charge. Positive mode only: a negative precursor or fragment charge finds nothing.
         /// </summary>
         internal static bool PeakAtAnyCharge(Ms2ScanWithSpecificMass scan, double neutralMass, MzLibUtil.Tolerance tolerance, int maxFragmentCharge)
         {
             MzSpectrum spectrum = scan.TheScan.MassSpectrum;
-            if (spectrum.Size == 0)
+            if (spectrum.Size == 0 || scan.PrecursorCharge <= 0 || maxFragmentCharge <= 0)
             {
                 return false;
             }
-            // The maximum charge to check is the lower of the precursor's charge and the search's fragment charge limit, but at least 1.
-            int maxCharge = Math.Max(1, Math.Min(Math.Abs(scan.PrecursorCharge), Math.Abs(maxFragmentCharge)));
+            // The maximum charge to check is the lower of the precursor's charge and the search's fragment charge limit.
+            int maxCharge = Math.Min(scan.PrecursorCharge, maxFragmentCharge);
             double minimumMass = tolerance.GetMinimumValue(neutralMass);
             double maximumMass = tolerance.GetMaximumValue(neutralMass);
             for (int charge = 1; charge <= maxCharge; charge++)
