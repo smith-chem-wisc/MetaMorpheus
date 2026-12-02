@@ -1010,7 +1010,11 @@ namespace EngineLayer.GlycoSearch
                     //TO DO: the current MatchFragmentIons only match one charge states.
                     var matchedIons = MatchFragmentIons(theScan, theoreticalProducts, CommonParameters);
 
-                    if (!GlycoPeptides.ScanTrimannosylCoreFilter(matchedIons, NGlycans[iDLow]))
+                    // The core Y ions are heavy and often multiply charged, so the deconvolution can miss them; when the matched ions fail
+                    // the core rule, the two base cores (Y* and Y1) may still be found as raw peaks at any charge up to the precursor's.
+                    if (!GlycoPeptides.ScanTrimannosylCoreFilter(matchedIons, NGlycans[iDLow])
+                        && !GlycoPeptides.BaseCoresInRawPeaks(theScan, theScanBestPeptide.MonoisotopicMass, matchedIons, NGlycans[iDLow], CommonParameters.ProductMassTolerance,
+                            CommonParameters.ProductDeconvolutionParameters.MaxAssumedChargeState))
                     {
                         continue;
                     }
