@@ -47,6 +47,16 @@ namespace TaskLayer
         public GlycoSearchParameters _glycoSearchParameters { get; set; }
 
         /// <summary>
+        /// The precursor mass difference acceptor the glyco search uses for a file: the task's
+        /// <see cref="GlycoSearchParameters.MassDiffAcceptorType"/> around that file's precursor mass tolerance, built exactly as
+        /// the Classic and Modern searches build theirs.
+        /// </summary>
+        internal MassDiffAcceptor GetPrecursorMassDiffAcceptor(CommonParameters commonParameters)
+        {
+            return SearchTask.GetMassDiffAcceptor(commonParameters.PrecursorMassTolerance, _glycoSearchParameters.MassDiffAcceptorType, null);
+        }
+
+        /// <summary>
         /// The methods-prose line naming one glycan database, saying so when the search was narrowed to a
         /// selection of it; and, when the selection names entries the file no longer holds, a warning.
         /// </summary>
@@ -111,6 +121,7 @@ namespace TaskLayer
             ProseCreatedWhileRunning.Append("fixed modifications = " + string.Join(", ", fixedModifications.Select(m => m.IdWithMotif)) + "; \n");
             ProseCreatedWhileRunning.Append("variable modifications = " + string.Join(", ", variableModifications.Select(m => m.IdWithMotif)) + "; \n");
             ProseCreatedWhileRunning.Append("parent mass tolerance(s) = " + CommonParameters.PrecursorMassTolerance + "; \n");
+            ProseCreatedWhileRunning.Append("precursor mass difference acceptor = " + GetPrecursorMassDiffAcceptor(CommonParameters).ToProseString() + "; \n");
             ProseCreatedWhileRunning.Append("product mass tolerance = " + CommonParameters.ProductMassTolerance + "; \n");
             ProseCreatedWhileRunning.Append("The combined search database contained " + proteinList.Count + " total entries including " + proteinList.Where(p => p.IsContaminant).Count() + " contaminant sequences. \n");
             if (_glycoSearchParameters.GlycoSearchType != GlycoSearchType.NGlycanSearch)
@@ -215,12 +226,13 @@ namespace TaskLayer
                 long freeBytes = IndexPartitioning.AvailableBytes();
                 FileParallelismPlan plan = FileParallelism.Decide(fileCount, threadBudget, freeBytes, bytesPerFile, _glycoSearchParameters.MaximumSpectraFilesInParallel, tableBytes);
 
-                // The split above sets how many files run at once and how many threads load each; the search itself draws on one budget
-                // shared by every file, so threads move from files that finish to files still searching.
+                // The split above sets how many files run at once and how many threads load each. Loading and searching both draw on one
+                // budget shared by every file, so the task never runs more than MaxThreadsToUsePerFile threads, and search threads move
+                // from files that finish to files still searching.
                 var searchThreads = new SearchThreadBudget(threadBudget);
                 ProseCreatedWhileRunning.Append("spectra files searched in parallel = " + plan.FilesInParallel + " of " + fileCount + " (limited by " + plan.LimitedBy + ")"
-                    + ", each loaded with " + plan.ThreadsPerFile + " threads and searched with threads shared from a budget of " + searchThreads.TotalThreads
-                    + " that move from files that finish to files still searching; \n");
+                    + ", each loaded with " + plan.ThreadsPerFile + " threads and searched with threads, both taken from one budget of " + searchThreads.TotalThreads
+                    + "; threads move from files that finish to files still searching; \n");
                 ProseCreatedWhileRunning.Append("memory free after building the index and loading the first spectra file = " + (freeBytes / 1e9).ToString("0.0") + " GB, estimated "
                     + (bytesPerFile / 1e9).ToString("0.0") + " GB for each further file and " + (tableBytes / 1e9).ToString("0.0") + " GB of scoring tables shared by all files; \n");
 
@@ -234,7 +246,10 @@ namespace TaskLayer
                 {
                     if (GlobalVariables.StopLoops) { return; }
 
-                    Ms2ScanWithSpecificMass[] scans = scansPerFile[spectraFileIndex] ?? LoadMs2Scans(spectraFileIndex, loadParamsPerFile[spectraFileIndex]);
+                    // A file loads with a fixed ThreadsPerFile, never more than its share of the budget, so it waits for that many threads
+                    // from the files already searching rather than running them on top of the budget.
+                    Ms2ScanWithSpecificMass[] scans = scansPerFile[spectraFileIndex]
+                        ?? searchThreads.RunHolding(plan.ThreadsPerFile, () => LoadMs2Scans(spectraFileIndex, loadParamsPerFile[spectraFileIndex]));
                     scansPerFile[spectraFileIndex] = null;
 
                     var gsms = new List<GlycoSpectralMatch>[scans.Length];
@@ -242,6 +257,7 @@ namespace TaskLayer
                         _glycoSearchParameters.OGlycanDatabasefile, _glycoSearchParameters.NGlycanDatabasefile, _glycoSearchParameters.GlycoSearchTopNum, _glycoSearchParameters.MaximumOGlycanAllowed, _glycoSearchParameters.OxoniumIonFilt, thisIds[spectraFileIndex])
                     {
                         CustomOxoniumThreshold = _glycoSearchParameters.CustomOxoniumThreshold,
+                        PrecursorMassDiffAcceptor = GetPrecursorMassDiffAcceptor(searchParamsPerFile[spectraFileIndex]),
                         ThreadBudget = searchThreads
                     }.Run();
                     gsmsPerFile[spectraFileIndex] = gsms;
@@ -292,7 +308,8 @@ namespace TaskLayer
                         return new GlycoSearchEngine(newCsmsPerMS2ScanPerFile, arrayOfMs2ScansSortedByMass, peptideIndex, fragmentIndex, secondFragmentIndex, currentPartition, indexParams, this.FileSpecificParameters, glycanSearchSpace,
                             _glycoSearchParameters.OGlycanDatabasefile, _glycoSearchParameters.NGlycanDatabasefile, _glycoSearchParameters.GlycoSearchTopNum, _glycoSearchParameters.MaximumOGlycanAllowed, _glycoSearchParameters.OxoniumIonFilt, thisId, candidates)
                         {
-                            CustomOxoniumThreshold = _glycoSearchParameters.CustomOxoniumThreshold
+                            CustomOxoniumThreshold = _glycoSearchParameters.CustomOxoniumThreshold,
+                            PrecursorMassDiffAcceptor = GetPrecursorMassDiffAcceptor(indexParams)
                         };
                     }
 
