@@ -1081,6 +1081,8 @@ namespace TaskLayer
                     spectraFileInfo = BuildUndefinedExperimentalDesign();
                 }
 
+                spectraFileInfo = QuantifyFromUnaveragedSpectra(spectraFileInfo);
+
                 // get PSMs to pass to FlashLFQ. A match ambiguous only in where its modifications sit is kept for now: it
                 // is quantified when it belongs to one protein group, which is decided once the groups are known, below.
                 // SILAC rebuilds each match from its first candidate, which would give such a match one site it never
@@ -1491,6 +1493,58 @@ namespace TaskLayer
 
                 EngineCrashed("Quantification", e);
             }
+        }
+
+        /// <summary>
+        /// With <see cref="SearchParameters.QuantifyUnaveragedSpectra"/>, each averaged file of the search is quantified from
+        /// the file it was averaged from (<see cref="PostSearchAnalysisParameters.UnaveragedSpectraFiles"/>): FlashLFQ reads
+        /// that file's MS1 spectra, and everything else, results and output names included, stays keyed by the averaged file,
+        /// which is the file's identity in <see cref="SpectraFileInfo"/>. A source that is no longer on disk is warned about,
+        /// and its averaged file quantified from its own spectra. What was done is said in results.txt.
+        /// </summary>
+        private List<SpectraFileInfo> QuantifyFromUnaveragedSpectra(List<SpectraFileInfo> spectraFileInfo)
+        {
+            if (!Parameters.SearchParameters.QuantifyUnaveragedSpectra
+                || Parameters.UnaveragedSpectraFiles is not { Count: > 0 } sources)
+            {
+                return spectraFileInfo;
+            }
+
+            var redirected = new List<string>();
+            var quantified = new List<SpectraFileInfo>(spectraFileInfo.Count);
+            foreach (var file in spectraFileInfo)
+            {
+                if (!sources.TryGetValue(Path.GetFullPath(file.FullFilePathWithExtension), out string source))
+                {
+                    quantified.Add(file);
+                    continue;
+                }
+
+                if (!File.Exists(source))
+                {
+                    Warn($"{source}, which {Path.GetFileName(file.FullFilePathWithExtension)} was averaged from, could not be found, " +
+                         "so it is quantified from its averaged spectra.");
+                    quantified.Add(file);
+                    continue;
+                }
+
+                quantified.Add(new SpectraFileInfo(file.FullFilePathWithExtension, file.Condition, file.BiologicalReplicate,
+                    file.TechnicalReplicate, file.Fraction)
+                {
+                    IsReference = file.IsReference,
+                    SpectraDataPath = source,
+                });
+                redirected.Add($"{Path.GetFileName(file.FullFilePathWithExtension)} from {Path.GetFileName(source)}");
+            }
+
+            if (redirected.Count > 0)
+            {
+                Parameters.SearchTaskResults.AddTaskSummaryText(
+                    $"Label-free quantification read the un-averaged spectra of {redirected.Count} averaged file(s): " +
+                    string.Join("; ", redirected));
+            }
+
+            return quantified;
         }
 
         /// <summary>
