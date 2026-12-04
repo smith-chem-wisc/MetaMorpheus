@@ -499,6 +499,16 @@ namespace TaskLayer
         public List<string> AcquiredSpectraFiles { get; set; }
 
         /// <summary>
+        /// For each file an Average task (DDA averaging) wrote earlier in the run, the file it was averaged from, keyed by
+        /// full path, case-insensitively. Set by <see cref="EverythingRunnerEngine"/>, as <see cref="AcquiredSpectraFiles"/>
+        /// is; empty when no averaged file is among the files this task is given, and null when a task is run on its own.
+        /// A search reads it to quantify averaged files from their un-averaged spectra
+        /// (<see cref="SearchParameters.QuantifyUnaveragedSpectra"/>).
+        /// </summary>
+        [TomlIgnore]
+        public IReadOnlyDictionary<string, string> UnaveragedSpectraFiles { get; set; }
+
+        /// <summary>
         /// The SDRF beside the run's spectra files, for this run only. Set by <see cref="EverythingRunnerEngine"/>, as
         /// <see cref="AcquiredSpectraFiles"/> is, and never written to the task file, so the task's own settings stay as the
         /// user saved them. A search reads it as its input SDRF unless the task names its own, and writes its own SDRF

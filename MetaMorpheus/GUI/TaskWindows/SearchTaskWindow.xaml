@@ -617,6 +617,13 @@
                                     <ToolTip Content="Use the 'Experimental Design' to normalize intensity values from FlashLFQ" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500" />
                                 </ToolTipService.ToolTip>
                             </CheckBox>
+                            <CheckBox x:Name="CheckBoxQuantifyUnaveragedSpectra" Content="Quantify averaged files from un-averaged spectra"
+                                      IsEnabled="{Binding IsChecked, ElementName=CheckBoxLFQ}"
+                                      Visibility="{Binding IsChecked, ElementName=CheckBoxLFQ, Converter={StaticResource bool2VisConverter}}">
+                                <ToolTipService.ToolTip>
+                                    <ToolTip Content="When an Average task (DDA averaging) runs before this search, search the averaged files but quantify each one from the spectra it was averaged from&#x0a;(the calibrated file when Calibrate runs before Average). Averaging gives more identifications; the un-averaged MS1 spectra give better quantification." ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500" />
+                                </ToolTipService.ToolTip>
+                            </CheckBox>
                             <CheckBox x:Name="CheckBoxUseSharedPeptidesForQuant" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500"
                                       IsEnabled="{Binding IsChecked, ElementName=CheckBoxLFQ}"
                                       Visibility="{Binding IsChecked, ElementName=CheckBoxLFQ, Converter={StaticResource bool2VisConverter}}">
