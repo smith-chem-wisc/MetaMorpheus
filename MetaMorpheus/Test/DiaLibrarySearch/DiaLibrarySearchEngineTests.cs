@@ -1936,27 +1936,46 @@ public class DiaLibrarySearchEngineTests
     }
 
     /// <summary>
-    /// The search runs candidates in parallel; the result must not depend on the thread count, match for match, in
-    /// order, including every feature, score and q-value.
+    /// The search runs candidates in parallel, and iRT self-calibration runs searches of its own. As the task runs them,
+    /// neither may depend on the thread count: calibration, then the search with that calibration applied. Its MS1 offset,
+    /// fragment intensity table and iRT composition fit are all read inside the parallel scoring. Compared exactly: the
+    /// calibration, and every match in order (index, score, q-value, apex and every feature).
     /// </summary>
     [Test]
-    public void ParallelSearchGivesTheSameResultAsOneThread()
+    public void ParallelCalibrationAndSearchGiveTheSameResultAsOneThread()
     {
-        var run = SyntheticDiaRun.Build(200, entry => SyntheticDiaRun.Bucket(entry, 4) != 0, noisePeaksPerScan: 600);
+        var run = SyntheticDiaRun.Build(200, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, noisePeaksPerScan: 600,
+            withMs1: true, ppmOffset: 8);
         using var library = MslLibrary.Load(run.WriteLibrary(_directory));
-        DiaLibrarySearchResults Run(int threads) => (DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, EndpointMap,
-            new DiaLibrarySearchParameters(), new CommonParameters(maxThreadsToUsePerFile: threads), [], []).Run();
-
-        var one = Run(1).Matches;
-        var four = Run(4).Matches;
-
-        Assert.That(four, Has.Count.EqualTo(one.Count));
-        for (int i = 0; i < one.Count; i++)
+        (DiaIrtCalibration Calibration, List<DiaPrecursorMatch> Matches) Run(int threads)
         {
-            Assert.That(four[i].PrecursorIndex, Is.EqualTo(one[i].PrecursorIndex), $"row {i}");
-            Assert.That(four[i].Score, Is.EqualTo(one[i].Score), $"row {i}");
-            Assert.That(four[i].QValue, Is.EqualTo(one[i].QValue), $"row {i}");
-            Assert.That(four[i].Features, Is.EqualTo(one[i].Features), $"row {i}");
+            var common = new CommonParameters(maxThreadsToUsePerFile: threads);
+            var parameters = new DiaLibrarySearchParameters();
+            var calibration = DiaIrtSelfCalibration.Calibrate(run.Scans, library, parameters, common);
+            return (calibration, ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, calibration.Model,
+                calibration.ApplyTo(parameters), common, [], []).Run()).Matches);
+        }
+
+        var one = Run(1);
+        var four = Run(4);
+
+        // Without these, the calibrated scoring is not what runs in parallel
+        Assert.That(one.Calibration.Ms1Offset, Is.Not.Null);
+        Assert.That(one.Calibration.FragmentIntensities, Is.Not.Null);
+        Assert.That(one.Calibration.IrtComposition, Is.Not.Null);
+        Assert.That(four.Calibration.AnchorCount, Is.EqualTo(one.Calibration.AnchorCount));
+        Assert.That(four.Calibration.IrtHalfWindow, Is.EqualTo(one.Calibration.IrtHalfWindow));
+        for (int minute = 0; minute <= 10; minute++)
+            Assert.That(four.Calibration.Model.ToIrt(new RtMinutes(minute)).Value,
+                Is.EqualTo(one.Calibration.Model.ToIrt(new RtMinutes(minute)).Value), $"iRT at {minute} min");
+        Assert.That(four.Matches, Has.Count.EqualTo(one.Matches.Count));
+        for (int i = 0; i < one.Matches.Count; i++)
+        {
+            Assert.That(four.Matches[i].PrecursorIndex, Is.EqualTo(one.Matches[i].PrecursorIndex), $"row {i}");
+            Assert.That(four.Matches[i].Score, Is.EqualTo(one.Matches[i].Score), $"row {i}");
+            Assert.That(four.Matches[i].QValue, Is.EqualTo(one.Matches[i].QValue), $"row {i}");
+            Assert.That(four.Matches[i].ApexRt.Value, Is.EqualTo(one.Matches[i].ApexRt.Value), $"row {i}");
+            Assert.That(four.Matches[i].Features, Is.EqualTo(one.Matches[i].Features), $"row {i}");
         }
     }
 
