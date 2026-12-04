@@ -133,6 +133,52 @@ namespace Test
             Directory.Delete(customDataDir, true);
         }
 
+        /// <summary>
+        /// --mmsettings is mostly used where the folder is a mounted volume or made by a job scheduler,
+        /// so it already exists on the first run, empty or holding only lost+found (#2839). The folder is
+        /// deliberately inside DataDir (the test bin dir), so seeding must not copy it into itself.
+        /// </summary>
+        [Test]
+        [NonParallelizable]
+        [TestCase(false, TestName = "TestCustomDataDirectoryThatAlreadyExistsIsSeeded(empty)")]
+        [TestCase(true, TestName = "TestCustomDataDirectoryThatAlreadyExistsIsSeeded(partlyPopulated)")]
+        public static void TestCustomDataDirectoryThatAlreadyExistsIsSeeded(bool partlyPopulated)
+        {
+            string customDataDir = Path.Combine(TestContext.CurrentContext.TestDirectory, "CustomDataDirAlreadyExists");
+            if (Directory.Exists(customDataDir))
+                Directory.Delete(customDataDir, true);
+            Directory.CreateDirectory(customDataDir);
+
+            string userFile = Path.Combine(customDataDir, "settings.toml");
+            const string userContent = "# written by the user, must survive seeding";
+            if (partlyPopulated)
+            {
+                Directory.CreateDirectory(Path.Combine(customDataDir, "lost+found"));
+                File.WriteAllText(userFile, userContent);
+            }
+
+            try
+            {
+                GlobalVariables.UserSpecifiedDataDir = customDataDir;
+                Assert.DoesNotThrow(GlobalVariables.SetUpGlobalVariables);
+
+                Assert.That(GlobalVariables.DataDir, Is.EqualTo(customDataDir));
+                Assert.That(File.Exists(Path.Combine(customDataDir, "Data", "Crosslinkers.tsv")));
+                Assert.That(File.Exists(Path.Combine(customDataDir, "Data", "ptmlist.txt")));
+                Assert.That(GlobalVariables.Crosslinkers, Is.Not.Empty);
+                if (partlyPopulated)
+                    Assert.That(File.ReadAllText(userFile), Is.EqualTo(userContent));
+            }
+            finally
+            {
+                GlobalVariables.UserSpecifiedDataDir = null;
+                GlobalVariables.SetUpGlobalVariables();
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                Directory.Delete(customDataDir, true);
+            }
+        }
+
         [Test]
         public static void TestEmbeddedFormalChargeTableMatchesTheShippedOneAndAMissingOneIsReported()
         {

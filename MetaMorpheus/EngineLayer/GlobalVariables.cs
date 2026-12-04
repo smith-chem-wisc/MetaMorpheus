@@ -490,14 +490,29 @@ namespace EngineLayer
 
         public static void CopyFilesRecursively(DirectoryInfo source, DirectoryInfo target)
         {
+            CopyFilesRecursively(source, target, Path.TrimEndingDirectorySeparator(Path.GetFullPath(target.FullName)));
+        }
+
+        private static void CopyFilesRecursively(DirectoryInfo source, DirectoryInfo target, string rootTarget)
+        {
             //https://stackoverflow.com/questions/58744/copy-the-entire-contents-of-a-directory-in-c-sharp
             foreach (DirectoryInfo dir in source.GetDirectories())
             {
-                CopyFilesRecursively(dir, target.CreateSubdirectory(dir.Name));
+                // A target inside the source would otherwise be copied into itself until the path is too long.
+                if (string.Equals(Path.TrimEndingDirectorySeparator(dir.FullName), rootTarget, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                CopyFilesRecursively(dir, target.CreateSubdirectory(dir.Name), rootTarget);
             }
+            // Existing files are left alone, so seeding a partly populated folder keeps what the user put there.
             foreach (FileInfo file in source.GetFiles())
             {
-                file.CopyTo(Path.Combine(target.FullName, file.Name));
+                string destination = Path.Combine(target.FullName, file.Name);
+                if (!File.Exists(destination))
+                {
+                    file.CopyTo(destination);
+                }
             }
         }
 
@@ -603,7 +618,8 @@ namespace EngineLayer
 
             if (UserSpecifiedDataDir != null)
             {
-                if (!Directory.Exists(UserSpecifiedDataDir))
+                // Seed on Data/, not the folder itself: a mounted volume or scheduler-made directory already exists (#2839).
+                if (!Directory.Exists(Path.Combine(UserSpecifiedDataDir, "Data")))
                 {
                     CopyFilesRecursively(new DirectoryInfo(DataDir), new DirectoryInfo(UserSpecifiedDataDir));
                 }
