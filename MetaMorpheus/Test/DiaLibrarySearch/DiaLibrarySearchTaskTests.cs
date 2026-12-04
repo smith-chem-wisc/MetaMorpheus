@@ -337,11 +337,20 @@ public class DiaLibrarySearchTaskTests
             Assert.That(row.LibraryIrt, Is.EqualTo(match.LibraryIrt.Value));
             Assert.That(row.PrecursorMz, Is.EqualTo(match.PrecursorMz));
             Assert.That(row.Score, Is.EqualTo(match.Score));
-            Assert.That(row.PrecursorQuantity, Is.EqualTo(double.IsNaN(match.Quantity) ? null : match.Quantity));
+            // One run, every scored fragment: the quantity is the unselected sum, as float areas, wherever it is a value
+            Assert.That(row.QuantityState, Is.Not.Null);
+            Assert.That(row.PrecursorQuantity is null, Is.EqualTo(row.QuantityState != PrecursorQuantityKind.Value));
+            if (row.QuantityState == PrecursorQuantityKind.Value)
+                Assert.That(row.PrecursorQuantity, Is.EqualTo(match.Quantity).Within(1e-5).Percent);
+            Assert.That(row.QuantityFloor, Is.EqualTo(EngineLayer.DiaLibrarySearch.DiaLibrarySearchEngine.QuantityFloor));
+            Assert.That(row.Ms1QuantityState, Is.Not.Null);
+            Assert.That(row.Ms1Quantity is null, Is.EqualTo(row.Ms1QuantityState != PrecursorQuantityKind.Value));
             var entry = run.Library.Single(e => e.FullSequence == row.FullSequence && e.ChargeState == row.PrecursorCharge);
             Assert.That(row.BaseSequence, Is.EqualTo(entry.BaseSequence));
             Assert.That(row.ProteinAccession, Is.EqualTo(entry.ProteinAccession ?? ""), "no accession is an empty cell");
         }
+        Assert.That(table.Results.Count(r => r.QuantityState == PrecursorQuantityKind.Value), Is.GreaterThan(0.9 * count), "planted precursors are measured");
+        Assert.That(table.Results.Count(r => r.Ms1QuantityState == PrecursorQuantityKind.Value), Is.GreaterThan(0.9 * count), "and their M0 elutes");
     }
 
     /// <summary>
@@ -716,6 +725,136 @@ public class DiaLibrarySearchTaskTests
         var global = new Dictionary<int, double> { [1] = 0.002, [2] = 0.03, [3] = 0.01 };
 
         Assert.That(DiaLibrarySearchTask.Reported(runPassing, global, 0.01), Is.EqualTo(new[] { runPassing[0], runPassing[2] }));
+    }
+
+    private static EngineLayer.DiaLibrarySearch.DiaPrecursorMatch Quantifiable(int index, float[]? areas, float[]? correlations, int[]? ions = null) =>
+        new(index, "PEPTIDEK", 2, 500, false, new MzLibUtil.Irt(10), new MzLibUtil.RtMinutes(5), new MzLibUtil.Irt(10), 1, [1.0], QValue: 0.001)
+        {
+            FragmentAreas = areas,
+            FragmentCorrelations = correlations,
+            FragmentIndices = ions,
+        };
+
+    /// <summary>
+    /// Each run scores its own top fragments by its own calibrated intensities, so the f-th scored fragment can be a different
+    /// ion in each run. The fragments are lined up by library ion before they are chosen: here run 0 scored ion 3 where run 1
+    /// scored ion 4, so by slot the two would sum different ions (70 and 1030), and by ion both sum ions 0, 2 and 5.
+    /// </summary>
+    [Test]
+    public void FragmentsAreLinedUpByLibraryIonAcrossRuns()
+    {
+        var runs = new List<IReadOnlyList<EngineLayer.DiaLibrarySearch.DiaPrecursorMatch>>
+        {
+            new[] { Quantifiable(7, [10, 100, 20, 40, 7], [0.9f, 0.1f, 0.8f, 0.95f, 0.5f], [0, 1, 2, 3, 5]) },
+            new[] { Quantifiable(7, [10, 100, 20, 1000, 9], [0.9f, 0.1f, 0.8f, 0.95f, 0.5f], [0, 1, 2, 4, 5]) },
+        };
+
+        var quantified = DiaLibrarySearchTask.QuantifyAcrossRuns(runs, new EngineLayer.DiaLibrarySearch.DiaLibrarySearchParameters(QuantityFragmentCount: 3));
+
+        Assert.That(QuantityOf(quantified, 0, 0), Is.EqualTo(new PrecursorQuantity(37, PrecursorQuantityKind.Value, 0)));
+        Assert.That(QuantityOf(quantified, 1, 0), Is.EqualTo(new PrecursorQuantity(39, PrecursorQuantityKind.Value, 0)));
+    }
+
+    private static PrecursorQuantity QuantityOf(List<List<EngineLayer.DiaLibrarySearch.DiaPrecursorMatch>> runs, int run, int item) =>
+        runs[run][item].Ms2Quantity ?? throw new AssertionException($"run {run}, item {item} has no quantity");
+
+    /// <summary>
+    /// A precursor's quantity sums one set of fragments in every run: the QuantityFragmentCount with the highest mean
+    /// correlation over the runs given (mzLib's FragmentQuantity.SelectAcrossRuns), here fragments 0, 2 and 4.
+    /// </summary>
+    [Test]
+    public void APrecursorSumsTheSameFragmentsInEveryRun()
+    {
+        var runs = new List<IReadOnlyList<EngineLayer.DiaLibrarySearch.DiaPrecursorMatch>>
+        {
+            new[] { Quantifiable(7, [10, 100, 20, 1000, 30], [0.9f, 0.1f, 0.8f, 0.7f, 0.2f]) },
+            new[] { Quantifiable(7, [1, 2, 3, 4, 5], [0.8f, 0.2f, 0.9f, 0.1f, 0.95f]) },
+        };
+
+        var quantified = DiaLibrarySearchTask.QuantifyAcrossRuns(runs, new EngineLayer.DiaLibrarySearch.DiaLibrarySearchParameters(QuantityFragmentCount: 3));
+
+        Assert.That(QuantityOf(quantified, 0, 0), Is.EqualTo(new PrecursorQuantity(60, PrecursorQuantityKind.Value, 0)));
+        Assert.That(QuantityOf(quantified, 1, 0), Is.EqualTo(new PrecursorQuantity(9, PrecursorQuantityKind.Value, 0)));
+        Assert.That(quantified[0][0] with { Ms2Quantity = null }, Is.EqualTo(runs[0][0]), "nothing else changes");
+    }
+
+    /// <summary>
+    /// By default every scored fragment is summed, as MetaMorpheus 1.1.16 did, leaving out the areas that are no measurement.
+    /// Fewer than three measured fragments is nothing looked at; silence across the peak is below the floor; and a target
+    /// that was never read for its quantity is nothing looked at.
+    /// </summary>
+    [Test]
+    public void EachKindOfQuantity()
+    {
+        var runs = new List<IReadOnlyList<EngineLayer.DiaLibrarySearch.DiaPrecursorMatch>>
+        {
+            new[]
+            {
+                Quantifiable(1, [10, float.NaN, 20, 30], [0.9f, 0.9f, 0.9f, 0.9f]),
+                Quantifiable(2, [10, float.NaN, float.NaN, 5], [0.9f, 0.9f, 0.9f, 0.9f]),
+                Quantifiable(3, [0, 0, 0], [0.9f, 0.9f, 0.9f]),
+                Quantifiable(4, null, null),
+            },
+        };
+
+        var quantified = DiaLibrarySearchTask.QuantifyAcrossRuns(runs, new EngineLayer.DiaLibrarySearch.DiaLibrarySearchParameters());
+
+        Assert.That(QuantityOf(quantified, 0, 0), Is.EqualTo(new PrecursorQuantity(60, PrecursorQuantityKind.Value, 0)));
+        Assert.That(QuantityOf(quantified, 0, 1).Kind, Is.EqualTo(PrecursorQuantityKind.NotLooked));
+        Assert.That(QuantityOf(quantified, 0, 2).Kind, Is.EqualTo(PrecursorQuantityKind.BelowFloor));
+        Assert.That(QuantityOf(quantified, 0, 3).Kind, Is.EqualTo(PrecursorQuantityKind.NotLooked));
+        Assert.That(quantified[0].Select(m => m.Ms2Quantity!.Value.Value).Skip(1), Is.All.NaN, "never 0");
+    }
+
+    /// <summary>
+    /// With a correlation gate, a chosen fragment correlating below it in a run counts as not measured there, so each run
+    /// sums the chosen fragments that pass in it.
+    /// </summary>
+    [Test]
+    public void AFragmentBelowTheGateIsNotMeasuredInThatRun()
+    {
+        var runs = new List<IReadOnlyList<EngineLayer.DiaLibrarySearch.DiaPrecursorMatch>>
+        {
+            new[] { Quantifiable(5, [1, 2, 3, 4], [0.9f, 0.9f, 0.9f, 0.3f]) },
+            new[] { Quantifiable(5, [1, 2, 3, 4], [0.9f, 0.9f, 0.4f, 0.9f]) },
+        };
+
+        var quantified = DiaLibrarySearchTask.QuantifyAcrossRuns(runs, new EngineLayer.DiaLibrarySearch.DiaLibrarySearchParameters(QuantityCorrelationGate: 0.5));
+
+        Assert.That(QuantityOf(quantified, 0, 0).Value, Is.EqualTo(6));
+        Assert.That(QuantityOf(quantified, 1, 0).Value, Is.EqualTo(7));
+    }
+
+    /// <summary>
+    /// A row of AllDiaPrecursors.tsv carries each quantity with its kind and floor, MS2 and MS1 apart, and reads back so: a
+    /// blank cell for every kind of nothing, never 0. A match never quantified is nothing looked at.
+    /// </summary>
+    [Test]
+    public void ARowCarriesEachQuantitysKindAndFloor()
+    {
+        var run = SyntheticDiaRun.Build(3, entry => !entry.IsDecoy);
+        using var library = Readers.SpectralLibrary.MslLibrary.Load(run.WriteLibrary(_directory));
+        var match = Quantifiable(0, null, null);
+        var matches = new[]
+        {
+            match with { Ms2Quantity = new PrecursorQuantity(123.5, PrecursorQuantityKind.Value, 0), Ms1Quantity = new PrecursorQuantity(double.NaN, PrecursorQuantityKind.BelowFloor, 2.5) },
+            match with { Ms2Quantity = new PrecursorQuantity(double.NaN, PrecursorQuantityKind.BelowFloor, 0), Ms1Quantity = new PrecursorQuantity(42, PrecursorQuantityKind.Value, 0) },
+            match,
+        };
+        Directory.CreateDirectory(Path.Combine(_directory, "kinds"));
+        string path = Path.Combine(_directory, "kinds", "AllDiaPrecursors.tsv");
+
+        new DiaPrecursorFile(path, matches.Select(m => DiaLibrarySearchTask.PrecursorRow(m, "a.mzML", library, 0.001)).ToList(), false).WriteResults(path);
+        var table = new DiaPrecursorFile(path);
+        table.LoadResults();
+
+        var rows = table.Results;
+        Assert.That(rows.Select(r => r.PrecursorQuantity), Is.EqualTo(new double?[] { 123.5, null, null }));
+        Assert.That(rows.Select(r => r.QuantityState), Is.EqualTo(new PrecursorQuantityKind?[] { PrecursorQuantityKind.Value, PrecursorQuantityKind.BelowFloor, PrecursorQuantityKind.NotLooked }));
+        Assert.That(rows.Select(r => r.QuantityFloor), Is.EqualTo(new double?[] { 0, 0, 0 }));
+        Assert.That(rows.Select(r => r.Ms1Quantity), Is.EqualTo(new double?[] { null, 42, null }));
+        Assert.That(rows.Select(r => r.Ms1QuantityState), Is.EqualTo(new PrecursorQuantityKind?[] { PrecursorQuantityKind.BelowFloor, PrecursorQuantityKind.Value, PrecursorQuantityKind.NotLooked }));
+        Assert.That(rows.Select(r => r.Ms1QuantityFloor), Is.EqualTo(new double?[] { 2.5, 0, 0 }));
     }
 
     /// <summary>

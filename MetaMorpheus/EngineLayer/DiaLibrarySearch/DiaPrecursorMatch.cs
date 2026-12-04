@@ -1,4 +1,5 @@
 #nullable enable
+using MassSpectrometry;
 using MzLibUtil;
 
 namespace EngineLayer.DiaLibrarySearch;
@@ -17,8 +18,8 @@ namespace EngineLayer.DiaLibrarySearch;
 /// Target-decoy q-value among targets; NaN for a decoy, which competes but is not itself reported.
 /// </param>
 /// <param name="Quantity">
-/// The fragments' summed peak areas (trapezoid over the peak, less each trace's baseline): the precursor's amount for
-/// quantification. NaN when not measured.
+/// The scored fragments' summed peak areas (trapezoid over the peak, less each trace's baseline), none selected: what the
+/// MS1 intensity features compare the fragments with. The quantity written is <see cref="Ms2Quantity"/>.
 /// </param>
 public sealed record DiaPrecursorMatch(
     int PrecursorIndex,
@@ -42,6 +43,33 @@ public sealed record DiaPrecursorMatch(
 
     /// <summary>The one-based scan number of the apex MS2 scan, so a match can point at a real spectrum (a USI).</summary>
     public int ApexScanNumber { get; init; }
+
+    /// <summary>
+    /// Each scored fragment's area within the peak (mzLib's FragmentQuantity.Area, or its interference-corrected areas with
+    /// <see cref="DiaLibrarySearchParameters.QuantityInterferenceCorrection"/>), in the order the fragments were scored; NaN
+    /// where the area is no measurement. Set only on targets passing <see cref="DiaLibrarySearchEngine.QuantityQValue"/>, for
+    /// their quantity across runs: the candidates are too many to carry it.
+    /// </summary>
+    public float[]? FragmentAreas { get; init; }
+
+    /// <summary>Each scored fragment's correlation with the elution profile, as <see cref="FragmentAreas"/>, by which the
+    /// fragments a quantity sums are chosen across runs.</summary>
+    public float[]? FragmentCorrelations { get; init; }
+
+    /// <summary>Each scored fragment's index among the library entry's fragment ions, as <see cref="FragmentAreas"/>, in
+    /// ascending order. Each run scores its own top fragments by its own calibrated intensities, so the runs' fragments are
+    /// lined up by these before a quantity's fragments are chosen across them. Null is read as 0, 1, 2, ….</summary>
+    public int[]? FragmentIndices { get; init; }
+
+    /// <summary>
+    /// The precursor's quantity in this run from its fragments (QuantProject's DEF-DIA-PREC): a value, below the floor, or
+    /// nothing looked at, with its floor. The DIA task sets it once every run is in (its QuantifyAcrossRuns); null before.
+    /// </summary>
+    public PrecursorQuantity? Ms2Quantity { get; init; }
+
+    /// <summary>The precursor's MS1 quantity in this run (DEF-DIA-MS1): its M0 trace's area within the peak. Set with
+    /// <see cref="FragmentAreas"/>.</summary>
+    public PrecursorQuantity? Ms1Quantity { get; init; }
 
     /// <summary>What each entry of <see cref="Features"/> measures, in order.</summary>
     public static readonly string[] FeatureNames =
