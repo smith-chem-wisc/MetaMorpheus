@@ -20,8 +20,15 @@ namespace EngineLayer.FdrAnalysis
                 () => new ChronologerRetentionTimePredictor(),
                 System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
 
-        // When non-null, GetChronologer() calls this factory instead of the real Lazy<>.
-        // Used exclusively by unit tests to inject a throwing factory without touching the readonly field.
+        // mzLib's fine-tuned, modification-aware Chronologer: the published model's % acetonitrile scale, plus tokens for
+        // modifications the published weights drop (deamidation, carbamylation, hydroxylation, citrullination, TMTpro, ...)
+        private static readonly Lazy<ChronologerRetentionTimePredictor> _chronologerPtmInstance =
+            new Lazy<ChronologerRetentionTimePredictor>(
+                () => ChronologerRetentionTimePredictor.CreatePtm(),
+                System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
+
+        // When non-null, GetChronologer() and GetChronologerPtm() call this factory instead of their Lazy<>.
+        // Used exclusively by unit tests to inject a throwing factory without touching the readonly fields.
         internal static Func<ChronologerRetentionTimePredictor> _chronologerFactoryOverride = null;
 
         private List<SpectralMatch> AllPsms;
@@ -588,6 +595,7 @@ namespace EngineLayer.FdrAnalysis
             return predictorName switch
             {
                 RTPredictorNames.Chronologer => GetChronologer(),
+                RTPredictorNames.ChronologerPtm => GetChronologerPtm(),
                 RTPredictorNames.SSRCalc => new SSRCalc3RetentionTimePredictor(),
                 RTPredictorNames.Prosit2019iRT => new Prosit2019iRT(),
                 RTPredictorNames.Prosit2020iRTTMT => new Prosit2020iRTTMT(),
@@ -603,13 +611,21 @@ namespace EngineLayer.FdrAnalysis
         /// PEP falls back to the default retention time predictor. A missing predictor should cost PEP accuracy,
         /// not the entire search.
         /// </summary>
-        internal static IRetentionTimePredictor GetChronologer()
+        internal static IRetentionTimePredictor GetChronologer() => LoadChronologer(() => _chronologerInstance.Value);
+
+        /// <summary>
+        /// mzLib's fine-tuned, modification-aware Chronologer (<see cref="ChronologerRetentionTimePredictor.CreatePtm"/>),
+        /// with the same fallback as <see cref="GetChronologer"/>: it runs on TorchSharp too.
+        /// </summary>
+        internal static IRetentionTimePredictor GetChronologerPtm() => LoadChronologer(() => _chronologerPtmInstance.Value);
+
+        private static IRetentionTimePredictor LoadChronologer(Func<ChronologerRetentionTimePredictor> load)
         {
             try
             {
                 return _chronologerFactoryOverride != null
                     ? _chronologerFactoryOverride()
-                    : _chronologerInstance.Value;
+                    : load();
             }
             catch (Exception e)
             {
