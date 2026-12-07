@@ -1152,17 +1152,21 @@
                                                     <ColumnDefinition Width="168*" />
                                                     <ColumnDefinition Width="168*" />
                                                     <ColumnDefinition Width="168*" />
+                                                    <ColumnDefinition Width="168*" />
                                                 </Grid.ColumnDefinitions>
                                                 <RadioButton x:Name="ChronologerRadioButton" Grid.Column="0" HorizontalAlignment="Center"
                                                              GroupName="RTPredictorType" Content="Chronologer"  IsChecked="True"
                                                              ToolTip="Deep-learning retention time predictor. More accurate but noticeably slower." Grid.ColumnSpan="2" />
-                                                <RadioButton x:Name="SSRCalcRadioButton" Grid.Column="2" HorizontalAlignment="Center"
+                                                <RadioButton x:Name="ChronologerPtmRadioButton" Grid.Column="2" HorizontalAlignment="Center"
+                                                             GroupName="RTPredictorType" Content="Chronologer PTM"
+                                                             ToolTip="Chronologer fine-tuned on modified peptides, with tokens for modifications the published weights drop (deamidation, carbamylation, hydroxylation, citrullination, TMTpro)." />
+                                                <RadioButton x:Name="SSRCalcRadioButton" Grid.Column="3" HorizontalAlignment="Center"
                                                              GroupName="RTPredictorType" Content="SSRCalc"
                                                              ToolTip="Classic hydrophobicity-based retention time calculator. Much faster, slightly less accurate." />
-                                                <RadioButton x:Name="Prosit2019iRTRadioButton" Grid.Column="3" HorizontalAlignment="Center"
+                                                <RadioButton x:Name="Prosit2019iRTRadioButton" Grid.Column="4" HorizontalAlignment="Center"
                                                              GroupName="RTPredictorType" Content="Prosit 2019 (network)"
                                                              ToolTip="Deep-learning retention time predictor served via Koina (network required). Predicts indexed RT for unmodified/oxidized peptides." />
-                                                <RadioButton x:Name="Prosit2020iRTTMTRadioButton" Grid.Column="4" HorizontalAlignment="Center"
+                                                <RadioButton x:Name="Prosit2020iRTTMTRadioButton" Grid.Column="5" HorizontalAlignment="Center"
                                                              GroupName="RTPredictorType" Content="Prosit 2020 (network)"
                                                              ToolTip="Deep-learning retention time predictor served via Koina (network required). Same as Prosit2019iRT but trained for TMT-labeled peptides." />
                                             </Grid>
