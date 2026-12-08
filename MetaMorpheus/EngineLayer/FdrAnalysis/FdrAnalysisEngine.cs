@@ -31,8 +31,14 @@ namespace EngineLayer.FdrAnalysis
         // Used exclusively by unit tests to inject a throwing factory without touching the readonly fields.
         internal static Func<ChronologerRetentionTimePredictor> _chronologerFactoryOverride = null;
 
-        // When non-null, GetChronologerSteepness() calls this factory instead of its Lazy<>. Unit tests only.
-        internal static Func<ChronologerSteepnessPredictor> _steepnessFactoryOverride = null;
+        // ChronologerPtm's steepness model: each peptide's covariates for a per-file calibration of PEP's retention times
+        private static readonly Lazy<PeptideSteepnessPredictor> _peptideSteepnessInstance =
+            new Lazy<PeptideSteepnessPredictor>(
+                () => PeptideSteepnessPredictor.CreatePtm(),
+                System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
+
+        // When non-null, GetPeptideSteepness() calls this factory instead of its Lazy<>. Unit tests only.
+        internal static Func<PeptideSteepnessPredictor> _steepnessFactoryOverride = null;
 
         private List<SpectralMatch> AllPsms;
         private readonly int MassDiffAcceptorNumNotches;
@@ -576,10 +582,12 @@ namespace EngineLayer.FdrAnalysis
             string searchType = GetPepSearchType(psms[0]);
 
             var rtPredictor = GetRTPredictor(searchType, fileSpecificParameters);
+            // ChronologerPtm's retention times are calibrated per file with its steepness model
+            var steepness = rtPredictor != null && PredictsWithChronologerPtm(searchType, fileSpecificParameters) ? GetPeptideSteepness() : null;
             // Iteration is on by default (SearchParameters.IterativePepTraining), read only by PostSearchAnalysisTask's main
             // FDR pass. Every other caller trains once, as before iteration existed: glyco, crosslink and nonspecific
             // searches, and the variant-peptide passes.
-            var pepEngine = new PepAnalysisEngine(psms, searchType, fileSpecificParameters, outputFolder, rtPredictor)
+            var pepEngine = new PepAnalysisEngine(psms, searchType, fileSpecificParameters, outputFolder, rtPredictor, steepness)
             {
                 MaxTrainingRounds = iterativePepTraining ? PepAnalysisEngine.IterativeTrainingRoundCap : 1
             };
@@ -606,6 +614,14 @@ namespace EngineLayer.FdrAnalysis
             };
         }
 
+        /// <summary>
+        /// Whether PEP predicts retention times with ChronologerPtm: only when the search names it. Every other predictor,
+        /// the published Chronologer included, is calibrated as before and never meets the steepness model.
+        /// </summary>
+        private static bool PredictsWithChronologerPtm(string searchType, List<(string fileName, CommonParameters fileSpecificParameters)> fileSpecificParameters) =>
+            searchType == "standard"
+            && fileSpecificParameters.FirstOrDefault().fileSpecificParameters?.RTPredictorName == RTPredictorNames.ChronologerPtm;
+
         private static bool _alreadyWarnedAboutChronologer = false;
 
         /// <summary>
@@ -622,8 +638,32 @@ namespace EngineLayer.FdrAnalysis
         /// </summary>
         internal static IRetentionTimePredictor GetChronologerPtm() => LoadChronologer(() => _chronologerPtmInstance.Value);
 
-        /// <summary>ChronologerPtm's steepness model, or null when it cannot be loaded. Not yet loaded.</summary>
-        internal static ChronologerSteepnessPredictor GetChronologerSteepness() => null;
+        private static bool _alreadyWarnedAboutSteepness = false;
+
+        /// <summary>
+        /// ChronologerPtm's steepness model (<see cref="PeptideSteepnessPredictor.CreatePtm"/>), or null when it cannot be
+        /// loaded: PEP then calibrates nothing with it and keeps its binned retention-time z-score, with one warning. It runs
+        /// on TorchSharp, as Chronologer does.
+        /// </summary>
+        internal static PeptideSteepnessPredictor GetPeptideSteepness()
+        {
+            try
+            {
+                return _steepnessFactoryOverride != null
+                    ? _steepnessFactoryOverride()
+                    : _peptideSteepnessInstance.Value;
+            }
+            catch (Exception e)
+            {
+                if (!_alreadyWarnedAboutSteepness)
+                {
+                    _alreadyWarnedAboutSteepness = true;
+                    WarnStatic("ChronologerPtm's steepness calibration was skipped due to an exception (" + e.Message.Trim() +
+                        "). PEP will use ChronologerPtm's retention times without it.");
+                }
+                return null;
+            }
+        }
 
         private static IRetentionTimePredictor LoadChronologer(Func<ChronologerRetentionTimePredictor> load)
         {

@@ -184,7 +184,7 @@ namespace Test
         {
             var (psms, fsp) = PrewarmedRetentionTimePredictorTest.SearchForPep("HPLC");
             using var predictor = ChronologerRetentionTimePredictor.CreatePtm();
-            using var steepness = ChronologerSteepnessPredictor.CreatePtm();
+            using var steepness = PeptideSteepnessPredictor.CreatePtm();
 
             var engine = new PepAnalysisEngine(psms, "standard", fsp, PrewarmedRetentionTimePredictorTest.PepOutputFolder(), predictor, steepness);
             string log = engine.ComputePEPValuesForAllPSMs();
@@ -231,9 +231,9 @@ namespace Test
             var original = overrideField.GetValue(null);
             try
             {
-                overrideField.SetValue(null, (Func<ChronologerSteepnessPredictor>)(() =>
+                overrideField.SetValue(null, (Func<PeptideSteepnessPredictor>)(() =>
                     throw new TypeInitializationException("TorchSharp.torch", new DllNotFoundException("Unable to load DLL 'LibTorchSharp'"))));
-                Assert.That(FdrAnalysisEngine.GetChronologerSteepness(), Is.Null);
+                Assert.That(FdrAnalysisEngine.GetPeptideSteepness(), Is.Null);
 
                 var (psms, fsp) = PrewarmedRetentionTimePredictorTest.SearchForPep("HPLC");
                 var parameters = new CommonParameters(digestionParams: new DigestionParams(), rtPredictorName: RTPredictorNames.ChronologerPtm);
