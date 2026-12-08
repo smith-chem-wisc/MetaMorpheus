@@ -6,6 +6,7 @@ using Chemistry;
 using EngineLayer.FdrAnalysis;
 using MassSpectrometry;
 using MzLibUtil;
+using Omics;
 using Omics.Digestion;
 using Omics.Fragmentation;
 using Omics.Modifications;
@@ -24,6 +25,12 @@ namespace EngineLayer.DiaLibrarySearch;
 /// </param>
 public sealed record DiaProteinInferenceResult(List<ProteinGroup> ProteinGroups, List<SpectralMatch> SpectralMatches, int UnmappedPeptides,
     int UnmappedTargets);
+
+/// <summary>One library entry's peptide and the accessions of the proteins it records, for groups fixed from the library.</summary>
+/// <param name="FullSequence">The entry's full sequence.</param>
+/// <param name="IsDecoy">Whether the entry is a decoy; a decoy accession not prefixed DECOY_ is prefixed.</param>
+/// <param name="Accessions">The proteins the entry names.</param>
+public sealed record LibraryPeptideProteins(string FullSequence, bool IsDecoy, IReadOnlyList<string> Accessions);
 
 /// <summary>
 /// Protein inference for the DIA search, by MetaMorpheus's DDA engines unchanged: <see cref="ProteinParsimonyEngine"/>
@@ -87,17 +94,33 @@ public static class DiaProteinInference
     /// Each accession becomes one decoy protein holding exactly the decoy peptides that name it, so the decoy side keeps
     /// the protein structure the library was built with, whatever made its decoys.
     /// </param>
+    /// <param name="libraryProteins">
+    /// Every library entry, target and decoy alike, with the proteins it records: when given, protein groups are fixed from
+    /// the library before the data (<see cref="FixedProteinGroups"/>) instead of parsimony over the peptides seen, and each
+    /// group is ranked on its own peptides only (<see cref="FixedGroupScoringAndFdrEngine"/>). Each peptide is placed on its
+    /// library proteins: a database protein of that accession where its sequence is, otherwise a protein made of that
+    /// accession's library peptides laid end to end. Null keeps parsimony.
+    /// </param>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentException">Decoys are given two ways to map.</exception>
     public static DiaProteinInferenceResult Infer(IReadOnlyList<DiaPeptideMatch> peptides, IEnumerable<Protein> proteins,
         CommonParameters commonParameters, string fullFilePath, List<Modification> fixedModifications, List<Modification> variableModifications,
-        Func<string, string?>? targetSequenceOfDecoy = null, Func<string, IReadOnlyList<string>?>? decoyAccessionsOf = null)
+        Func<string, string?>? targetSequenceOfDecoy = null, Func<string, IReadOnlyList<string>?>? decoyAccessionsOf = null,
+        IReadOnlyCollection<LibraryPeptideProteins>? libraryProteins = null)
     {
         ArgumentNullException.ThrowIfNull(peptides);
         ArgumentNullException.ThrowIfNull(fullFilePath);
         if (targetSequenceOfDecoy is not null && decoyAccessionsOf is not null)
         {
             throw new ArgumentException("Give one way to map decoy peptides: by their targets or by their library accessions, not both.", nameof(decoyAccessionsOf));
+        }
+        if (libraryProteins is not null)
+        {
+            if (targetSequenceOfDecoy is not null || decoyAccessionsOf is not null)
+            {
+                throw new ArgumentException("Groups fixed from the library place every peptide by its library entry; give no other way to map decoys.", nameof(libraryProteins));
+            }
+            return InferFromLibrary(peptides, proteins, commonParameters!, fullFilePath, libraryProteins);
         }
 
         var needed = peptides
@@ -120,6 +143,61 @@ public static class DiaProteinInference
     }
 
     /// <summary>
+    /// Protein groups fixed from the library before the data (<see cref="Infer"/>'s <c>libraryProteins</c>): each peptide
+    /// placed on its library proteins, every group listing the placed peptides of its proteins, and a group's own peptides
+    /// (<see cref="ProteinGroup.UniquePeptides"/>) those no other group holds.
+    /// </summary>
+    private static DiaProteinInferenceResult InferFromLibrary(IReadOnlyList<DiaPeptideMatch> peptides, IEnumerable<Protein> proteins,
+        CommonParameters commonParameters, string fullFilePath, IReadOnlyCollection<LibraryPeptideProteins> libraryProteins)
+    {
+        var placement = new LibraryPlacement(libraryProteins, proteins, commonParameters.DigestionParams);
+        var matches = BuildSpectralMatches(peptides, [], placement, commonParameters, fullFilePath, out int unmapped, out int unmappedTargets,
+            placeEveryPeptide: true);
+        var grouping = new FixedProteinGroups(placement.Entries);
+        var groupOfAccession = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int g = 0; g < grouping.Members.Count; g++)
+        {
+            foreach (string accession in grouping.Members[g])
+            {
+                groupOfAccession[accession] = g;
+            }
+        }
+
+        var listed = new Dictionary<int, HashSet<IBioPolymerWithSetMods>>();
+        var own = new Dictionary<int, HashSet<IBioPolymerWithSetMods>>();
+        foreach (var match in matches)
+        {
+            int owner = grouping.GroupOwning(match.FullSequence);
+            foreach (var peptide in match.BestMatchingBioPolymersWithSetMods.Select(p => p.SpecificBioPolymer))
+            {
+                // a protein whose library peptides are all another's is in no group
+                if (!groupOfAccession.TryGetValue(peptide.Parent.Accession, out int g))
+                {
+                    continue;
+                }
+                if (!listed.TryGetValue(g, out var groupPeptides))
+                {
+                    listed[g] = groupPeptides = [];
+                }
+                groupPeptides.Add(peptide);
+                if (g == owner)
+                {
+                    if (!own.TryGetValue(g, out var ownPeptides))
+                    {
+                        own[g] = ownPeptides = [];
+                    }
+                    ownPeptides.Add(peptide);
+                }
+            }
+        }
+        var groups = own.Keys.Order()
+            .Select(g => new ProteinGroup(grouping.Members[g].Select(a => (IBioPolymer)placement.ProteinOf(a)).ToHashSet(), listed[g], own[g]))
+            .ToList();
+        var scored = (ProteinScoringAndFdrResults)new FixedGroupScoringAndFdrEngine(groups, matches, commonParameters, null, []).Run();
+        return new DiaProteinInferenceResult(scored.SortedAndScoredProteinGroups, matches, unmapped, unmappedTargets);
+    }
+
+    /// <summary>
     /// One spectral match per peptide that a protein of its own kind yields, attached to every such protein. Scores are
     /// shifted by one constant so the lowest is 1: MetaMorpheus ignores a match scored at or below zero.
     /// </summary>
@@ -129,9 +207,10 @@ public static class DiaProteinInference
     /// searches. Protein q-values and the order of groups do not depend on it: picked protein FDR ranks on each group's
     /// best peptide, and one constant added to every score keeps that order.
     /// </remarks>
+    /// <param name="placeEveryPeptide">Place targets as well as decoys by <paramref name="decoys"/>, not by the digest.</param>
     private static List<SpectralMatch> BuildSpectralMatches(IReadOnlyList<DiaPeptideMatch> peptides,
         Dictionary<string, List<PeptideWithSetModifications>> index, IDecoyMap? decoys, CommonParameters commonParameters,
-        string fullFilePath, out int unmapped, out int unmappedTargets)
+        string fullFilePath, out int unmapped, out int unmappedTargets, bool placeEveryPeptide = false)
     {
         double shift = peptides.Count == 0 ? 0 : Math.Max(0, 1 - peptides.Min(p => p.Score));
         var matches = new List<SpectralMatch>();
@@ -139,7 +218,7 @@ public static class DiaProteinInference
         unmappedTargets = 0;
         foreach (var peptide in peptides)
         {
-            var yields = peptide.IsDecoy && decoys is not null
+            var yields = (peptide.IsDecoy || placeEveryPeptide) && decoys is not null
                 ? decoys.Yields(peptide.FullSequence, index)
                 : index.TryGetValue(peptide.FullSequence, out var all)
                     ? all.Where(p => p.Parent.IsDecoy == peptide.IsDecoy).ToList()
@@ -243,6 +322,97 @@ public static class DiaProteinInference
 
         public List<PeptideWithSetModifications> Yields(string decoyFullSequence, Dictionary<string, List<PeptideWithSetModifications>> index) =>
             _placed.TryGetValue(decoyFullSequence, out var placed) ? placed : [];
+    }
+
+    /// <summary>
+    /// Every peptide, target and decoy, placed by the proteins its library entry records. An accession is the database
+    /// protein of that accession when the database holds it, of the same kind, with every one of the accession's library
+    /// peptides in its sequence; otherwise a protein made of those library peptides laid end to end. A decoy accession not
+    /// prefixed DECOY_ is prefixed, as <see cref="LibraryDecoys"/> does.
+    /// </summary>
+    private sealed class LibraryPlacement : IDecoyMap
+    {
+        private const string DecoyPrefix = "DECOY_";
+        private readonly Dictionary<string, List<string>> _accessionsOf = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, SortedSet<string>> _sequencesOf = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, bool> _isDecoy = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Protein> _database = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Protein> _proteins = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<PeptideWithSetModifications>> _placed = new(StringComparer.Ordinal);
+        private readonly IDigestionParams _digestionParams;
+
+        public LibraryPlacement(IEnumerable<LibraryPeptideProteins> entries, IEnumerable<Protein> database, IDigestionParams digestionParams)
+        {
+            _digestionParams = digestionParams;
+            foreach (var entry in entries)
+            {
+                if (!_accessionsOf.TryGetValue(entry.FullSequence, out var accessions))
+                {
+                    _accessionsOf[entry.FullSequence] = accessions = [];
+                }
+                foreach (string given in entry.Accessions.Where(a => a.Length > 0))
+                {
+                    string accession = entry.IsDecoy && !given.StartsWith(DecoyPrefix, StringComparison.Ordinal) ? DecoyPrefix + given : given;
+                    if (!accessions.Contains(accession, StringComparer.Ordinal))
+                    {
+                        accessions.Add(accession);
+                    }
+                    if (!_sequencesOf.TryGetValue(accession, out var sequences))
+                    {
+                        _sequencesOf[accession] = sequences = new SortedSet<string>(StringComparer.Ordinal);
+                    }
+                    sequences.Add(entry.FullSequence);
+                    _isDecoy[accession] = entry.IsDecoy;
+                }
+            }
+            foreach (var protein in database)
+            {
+                _database.TryAdd(protein.Accession, protein);
+            }
+        }
+
+        /// <summary>Each library sequence with its proteins, for <see cref="FixedProteinGroups"/>.</summary>
+        public IEnumerable<(string Sequence, IEnumerable<string> Accessions)> Entries =>
+            _accessionsOf.Select(kv => (kv.Key, (IEnumerable<string>)kv.Value));
+
+        public Protein ProteinOf(string accession)
+        {
+            if (_proteins.TryGetValue(accession, out var known))
+            {
+                return known;
+            }
+            bool isDecoy = _isDecoy[accession];
+            var bases = _sequencesOf[accession].Select(BaseOf).ToList();
+            var protein = _database.TryGetValue(accession, out var fromDatabase) && fromDatabase.IsDecoy == isDecoy
+                && bases.All(b => fromDatabase.BaseSequence.Contains(b, StringComparison.Ordinal))
+                ? fromDatabase
+                : new Protein(string.Concat(bases), accession, isDecoy: isDecoy);
+            _proteins[accession] = protein;
+            return protein;
+        }
+
+        public List<PeptideWithSetModifications> Yields(string fullSequence, Dictionary<string, List<PeptideWithSetModifications>> index)
+        {
+            if (_placed.TryGetValue(fullSequence, out var placed))
+            {
+                return placed;
+            }
+            placed = [];
+            string baseSequence = BaseOf(fullSequence);
+            foreach (string accession in _accessionsOf.GetValueOrDefault(fullSequence) ?? [])
+            {
+                var protein = ProteinOf(accession);
+                int start = protein.BaseSequence.IndexOf(baseSequence, StringComparison.Ordinal) + 1;
+                placed.Add(new PeptideWithSetModifications(fullSequence, GlobalVariables.AllModsKnownDictionary, digestionParams: _digestionParams, p: protein,
+                    oneBasedStartResidueInProtein: start, oneBasedEndResidueInProtein: start + baseSequence.Length - 1, missedCleavages: 0,
+                    cleavageSpecificity: CleavageSpecificity.Full));
+            }
+            _placed[fullSequence] = placed;
+            return placed;
+        }
+
+        private static string BaseOf(string fullSequence) =>
+            new PeptideWithSetModifications(fullSequence, GlobalVariables.AllModsKnownDictionary).BaseSequence;
     }
 
     /// <summary>

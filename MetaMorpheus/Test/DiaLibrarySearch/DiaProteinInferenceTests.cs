@@ -358,6 +358,183 @@ public class DiaProteinInferenceTests
         Assert.That(result.ProteinGroups.Select(g => g.ProteinGroupName), Is.EquivalentTo(new[] { "A" }));
     }
 
+    // Groups fixed from the library before the data. A and B share LLLLLK; D and E hold the same peptides; F's only
+    // peptide is one of C's; H's oxidized peptide is one the search's digestion (no variable modifications) cannot make.
+    // Decoys name decoy accessions in the same pattern.
+    private static readonly List<Protein> LibraryTargets =
+    [
+        .. Targets,
+        new("IIIIIKMMMMMR", "D"),
+        new("IIIIIKMMMMMR", "E"),
+        new("VVVVVK", "F"),
+        new("MMMMMKSSSSSR", "H"),
+    ];
+
+    private const string OxidizedM = "M[Common Variable:Oxidation on M]MMMMK";
+
+    private static readonly Dictionary<string, IReadOnlyList<string>> Library = new()
+    {
+        ["LLLLLK"] = ["A", "B"],
+        ["EEEEER"] = ["A"],
+        ["GGGGGR"] = ["B"],
+        ["VVVVVK"] = ["C", "F"],
+        ["TTTTTR"] = ["C"],
+        ["IIIIIK"] = ["D", "E"],
+        ["MMMMMR"] = ["D", "E"],
+        [OxidizedM] = ["H"],
+        ["SSSSSR"] = ["H"],
+        ["KLLLLL"] = ["DECOY_A", "DECOY_B"],
+        ["REEEEE"] = ["DECOY_A"],
+        ["RGGGGG"] = ["DECOY_B"],
+        ["KVVVVV"] = ["DECOY_C", "DECOY_F"],
+        ["RTTTTT"] = ["DECOY_C"],
+    };
+
+    private static readonly List<LibraryPeptideProteins> LibraryEntries =
+        Library.Select(kv => new LibraryPeptideProteins(kv.Key, kv.Value.All(a => a.StartsWith("DECOY_", StringComparison.Ordinal)), kv.Value)).ToList();
+
+    private static DiaProteinInferenceResult InferFromLibrary(List<DiaPeptideMatch> peptides, CommonParameters? parameters = null) =>
+        DiaProteinInference.Infer(peptides, LibraryTargets, parameters ?? Parameters, "run.raw", [], [], libraryProteins: LibraryEntries);
+
+    /// <summary>
+    /// The case parsimony gets wrong (The et al., J Proteome Res 2018): B is absent, but its library peptides are a superset
+    /// of what was seen of A (the shared LLLLLK) plus one weak hit of its own. Parsimony keeps B and ranks it on the strong
+    /// shared peptide. With groups fixed from the library, A and B stay apart, the shared peptide counts for neither, and B
+    /// is ranked on its own weak peptide.
+    /// </summary>
+    [Test]
+    public void AnAbsentProteinIsRankedOnItsOwnPeptideNotOnOneItSharesWithAPresentProtein()
+    {
+        var peptides = new List<DiaPeptideMatch>
+        {
+            Peptide("LLLLLK", 0.001, score: 10, index: 0),
+            Peptide("GGGGGR", 0.009, score: 2, index: 1),
+        };
+
+        var parsimony = DiaProteinInference.Infer(peptides, LibraryTargets, Parameters, "run.raw", [], []);
+        var fixedGroups = InferFromLibrary(peptides);
+
+        Assert.That(parsimony.ProteinGroups.Single(g => g.ProteinGroupName == "B").BestPeptideQValue, Is.EqualTo(0.001), "parsimony ranks B on the shared peptide");
+        var b = fixedGroups.ProteinGroups.Single(g => !g.IsDecoy);
+        Assert.That(b.ProteinGroupName, Is.EqualTo("B"));
+        Assert.That(b.BestPeptideQValue, Is.EqualTo(0.009));
+        Assert.That(b.UniquePeptides.Select(p => p.FullSequence), Is.EquivalentTo(new[] { "GGGGGR" }));
+        Assert.That(b.AllPeptides.Select(p => p.FullSequence), Is.EquivalentTo(new[] { "LLLLLK", "GGGGGR" }), "the shared peptide is listed, not counted");
+    }
+
+    [Test]
+    public void ProteinsWithTheSameLibraryPeptidesFormOneGroup()
+    {
+        var result = InferFromLibrary([Peptide("IIIIIK", 0.001, index: 0)]);
+
+        var group = result.ProteinGroups.Single();
+        Assert.That(group.Proteins.Select(p => p.Accession), Is.EquivalentTo(new[] { "D", "E" }));
+        // placed once in each of the group's proteins
+        Assert.That(group.UniquePeptides.Select(p => (p.FullSequence, p.Parent.Accession)), Is.EquivalentTo(new[] { ("IIIIIK", "D"), ("IIIIIK", "E") }));
+    }
+
+    /// <summary>F's library peptides are all C's, so F is no group of its own, and VVVVVK is C's alone.</summary>
+    [Test]
+    public void AProteinWhoseLibraryPeptidesAreAllInAnothersFormsNoGroup()
+    {
+        var result = InferFromLibrary([Peptide("VVVVVK", 0.001, index: 0)]);
+
+        var group = result.ProteinGroups.Single();
+        Assert.That(group.ProteinGroupName, Is.EqualTo("C"));
+        Assert.That(group.UniquePeptides.Select(p => p.FullSequence), Is.EquivalentTo(new[] { "VVVVVK" }));
+    }
+
+    [Test]
+    public void DecoysAreGroupedExactlyAsTargetsAre()
+    {
+        var peptides = new List<DiaPeptideMatch>
+        {
+            Peptide("KLLLLL", 0.001, score: 10, isDecoy: true, index: 0),
+            Peptide("RGGGGG", 0.009, score: 2, isDecoy: true, index: 1),
+            Peptide("KVVVVV", 0.001, isDecoy: true, index: 2),
+        };
+
+        var result = InferFromLibrary(peptides);
+
+        Assert.That(result.ProteinGroups, Is.All.Matches<ProteinGroup>(g => g.IsDecoy));
+        Assert.That(result.ProteinGroups.Select(g => g.ProteinGroupName), Is.EquivalentTo(new[] { "DECOY_B", "DECOY_C" }));
+        Assert.That(result.ProteinGroups.Single(g => g.ProteinGroupName == "DECOY_B").BestPeptideQValue, Is.EqualTo(0.009));
+    }
+
+    /// <summary>
+    /// Classic target-decoy q-values on the groups, ranked on each group's best own peptide (q-value, then score), ties
+    /// broken by accession, made monotone. Here the decoy group ranks second of three: D/T is 0, 1 and 1/2 down the list,
+    /// so the decoy and the target below it both take 1/2.
+    /// </summary>
+    [Test]
+    public void GroupsTakeClassicQValuesRankedOnTheirBestOwnPeptide()
+    {
+        var peptides = new List<DiaPeptideMatch>
+        {
+            Peptide("EEEEER", 0.001, score: 10, index: 0),
+            Peptide("REEEEE", 0.002, score: 9, isDecoy: true, index: 1),
+            Peptide("TTTTTR", 0.003, score: 8, index: 2),
+        };
+
+        var result = InferFromLibrary(peptides, new CommonParameters(digestionParams: new DigestionParams(minPeptideLength: 5), filterThreshold: 0.05));
+
+        Assert.That(result.ProteinGroups.Select(g => (g.ProteinGroupName, g.QValue)),
+            Is.EqualTo(new[] { ("A", 0.0), ("DECOY_A", 0.5), ("C", 0.5) }));
+    }
+
+    [Test]
+    public void FixedGroupsDoNotDependOnTheOrderOfThePeptides()
+    {
+        var peptides = new List<DiaPeptideMatch>
+        {
+            Peptide("LLLLLK", 0.001, score: 7, index: 0),
+            Peptide("EEEEER", 0.002, score: 5, index: 1),
+            Peptide("GGGGGR", 0.002, score: 5, index: 2),
+            Peptide("IIIIIK", 0.004, score: 3, index: 3),
+            Peptide("KLLLLL", 0.003, score: 4, isDecoy: true, index: 4),
+            Peptide("RTTTTT", 0.002, score: 5, isDecoy: true, index: 5),
+        };
+        static List<(string, double, double)> Groups(DiaProteinInferenceResult r) =>
+            r.ProteinGroups.Select(g => (g.ProteinGroupName, g.QValue, g.BestPeptideQValue)).ToList();
+
+        var forward = Groups(InferFromLibrary(peptides, new CommonParameters(digestionParams: new DigestionParams(minPeptideLength: 5), filterThreshold: 0.05)));
+        peptides.Reverse();
+        var reversed = Groups(InferFromLibrary(peptides, new CommonParameters(digestionParams: new DigestionParams(minPeptideLength: 5), filterThreshold: 0.05)));
+
+        Assert.That(reversed, Is.EqualTo(forward));
+        // A, B, D|E and DECOY_C have a peptide of their own; the shared LLLLLK and KLLLLL count for no one
+        Assert.That(forward.Select(g => g.Item1), Is.EqualTo(new[] { "A", "B", "DECOY_C", "D|E" }));
+    }
+
+    /// <summary>
+    /// A peptide the search's digestion cannot make (here a modification it is not given) is still the evidence its library
+    /// entry says it is, placed on its library proteins.
+    /// </summary>
+    [Test]
+    public void APeptideTheDigestionCannotMakeCountsForItsLibraryProteins()
+    {
+        var peptides = new List<DiaPeptideMatch> { Peptide(OxidizedM, 0.001, index: 0) };
+
+        Assert.That(DiaProteinInference.Infer(peptides, LibraryTargets, Parameters, "run.raw", [], []).UnmappedTargets, Is.EqualTo(1));
+        var result = InferFromLibrary(peptides);
+
+        Assert.That(result.UnmappedPeptides, Is.Zero);
+        var h = result.ProteinGroups.Single();
+        Assert.That(h.ProteinGroupName, Is.EqualTo("H"));
+        var placed = h.AllPeptides.Single();
+        Assert.That(placed.Parent.BaseSequence.Substring(placed.OneBasedStartResidue - 1, placed.Length), Is.EqualTo("MMMMMK"),
+            "placed in the database protein where its sequence is");
+    }
+
+    [Test]
+    public void LibraryGroupsTakeNoOtherDecoyMap()
+    {
+        Assert.Throws<ArgumentException>(() => DiaProteinInference.Infer([], LibraryTargets, Parameters, "run.raw", [], [],
+            decoyAccessionsOf: _ => null, libraryProteins: LibraryEntries));
+        Assert.Throws<ArgumentException>(() => DiaProteinInference.Infer([], LibraryTargets, Parameters, "run.raw", [], [],
+            targetSequenceOfDecoy: _ => null, libraryProteins: LibraryEntries));
+    }
+
     /// <summary>
     /// The DIA search has no PEP, so whichever identification filter the search names, it reads the DIA peptide's
     /// q-value at the filter threshold. Under the PEP q-value filter (the bottom-up default) an untrained PEP falls back
