@@ -526,6 +526,40 @@ public class DiaProteinInferenceTests
             "placed in the database protein where its sequence is");
     }
 
+    /// <summary>Only peptides passing the identification filter are a fixed group's evidence, as with parsimony.</summary>
+    [Test]
+    public void InFixedGroupsPeptidesAboveTheQValueThresholdAreNotEvidence()
+    {
+        var result = InferFromLibrary([Peptide("EEEEER", 0.001, index: 0), Peptide("TTTTTR", 0.5, index: 1)]);
+
+        Assert.That(result.ProteinGroups.Select(g => g.ProteinGroupName), Is.EqualTo(new[] { "A" }));
+    }
+
+    /// <summary>
+    /// A decoy entry may name its target's own accession (A, not DECOY_A). It is prefixed, so the decoy protein stays a decoy
+    /// group of its own instead of joining the target's.
+    /// </summary>
+    [Test]
+    public void ADecoyEntryNamingItsTargetsAccessionMakesADecoyGroupOfItsOwn()
+    {
+        var entries = new List<LibraryPeptideProteins>
+        {
+            new("EEEEER", false, ["A"]),
+            new("TTTTTR", false, ["C"]),
+            new("REEEEE", true, ["A"]),
+            new("RTTTTT", true, ["C"]),
+        };
+        var peptides = new List<DiaPeptideMatch>
+        {
+            Peptide("EEEEER", 0.001, score: 10, index: 0),
+            Peptide("REEEEE", 0.001, score: 9, isDecoy: true, index: 1),
+        };
+
+        var result = DiaProteinInference.Infer(peptides, LibraryTargets, Parameters, "run.raw", [], [], libraryProteins: entries);
+
+        Assert.That(result.ProteinGroups.Select(g => (g.ProteinGroupName, g.IsDecoy)), Is.EquivalentTo(new[] { ("A", false), ("DECOY_A", true) }));
+    }
+
     [Test]
     public void LibraryGroupsTakeNoOtherDecoyMap()
     {
