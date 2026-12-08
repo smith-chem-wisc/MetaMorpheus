@@ -306,10 +306,11 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
 
     /// <summary>
     /// AllDiaProteinGroups.tsv (PLAN D4, "protein group, global"): protein groups inferred from the peptides of every run by
-    /// MetaMorpheus's parsimony and picked protein FDR (<see cref="DiaProteinInference"/>), in MetaMorpheus's protein-group
-    /// format, so mzLib's protein-group reader reads it. The target groups at the threshold are written. Decoy peptides are
-    /// placed on the decoy proteins their library entries name. Returns the groups written, or null, writing nothing, when
-    /// no decoy peptide names a decoy protein: the groups' q-values would rest on no decoy evidence.
+    /// MetaMorpheus's parsimony and picked protein FDR (<see cref="DiaProteinInference"/>), or with
+    /// <see cref="DiaLibrarySearchTaskParameters.ProteinGroupsFromLibrary"/> from groups fixed from the library, in
+    /// MetaMorpheus's protein-group format, so mzLib's protein-group reader reads it. The target groups at the threshold are
+    /// written. Decoy peptides are placed on the decoy proteins their library entries name. Returns the groups written, or
+    /// null, writing nothing, when no decoy peptide names a decoy protein: the groups' q-values would rest on no decoy evidence.
     /// </summary>
     /// <param name="runPath">
     /// The path given to the stand-in spectral matches. The groups pool every run and nothing is read per run, so any run
@@ -319,12 +320,30 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         List<Protein> proteins, MslLibrary library, string runPath, List<Modification> fixedModifications, List<Modification> variableModifications)
     {
         Status("Inferring protein groups...", taskId);
-        var decoyAccessions = peptides.Where(p => p.Peptide.IsDecoy).ToDictionary(p => p.Peptide.FullSequence,
-            p => (IReadOnlyList<string>)(library.GetEntry(p.Precursor.PrecursorIndex, includeFragments: false)?.ProteinAccession ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries));
-        var inference = DiaProteinInference.Infer(peptides.Select(p => p.Peptide).ToList(), proteins, CommonParameters, runPath,
-            fixedModifications, variableModifications, decoyAccessionsOf: sequence => decoyAccessions.GetValueOrDefault(sequence) is { Count: > 0 } a ? a : null);
+        DiaProteinInferenceResult inference;
+        if (Parameters.ProteinGroupsFromLibrary)
+        {
+            // every entry, seen or not: the groups are fixed by what the library records, before the data
+            var libraryProteins = Enumerable.Range(0, library.PrecursorCount)
+                .Select(i => library.GetEntry(i, includeFragments: false)!)
+                .Select(e => new LibraryPeptideProteins(e.FullSequence, e.IsDecoy, e.ProteinAccession.Split('|', StringSplitOptions.RemoveEmptyEntries)))
+                .ToList();
+            inference = DiaProteinInference.Infer(peptides.Select(p => p.Peptide).ToList(), proteins, CommonParameters, runPath,
+                fixedModifications, variableModifications, libraryProteins: libraryProteins);
+        }
+        else
+        {
+            var decoyAccessions = peptides.Where(p => p.Peptide.IsDecoy).ToDictionary(p => p.Peptide.FullSequence,
+                p => (IReadOnlyList<string>)(library.GetEntry(p.Precursor.PrecursorIndex, includeFragments: false)?.ProteinAccession ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries));
+            inference = DiaProteinInference.Infer(peptides.Select(p => p.Peptide).ToList(), proteins, CommonParameters, runPath,
+                fixedModifications, variableModifications, decoyAccessionsOf: sequence => decoyAccessions.GetValueOrDefault(sequence) is { Count: > 0 } a ? a : null);
+        }
         int targetPeptides = peptides.Count(p => !p.Peptide.IsDecoy);
-        if (inference.UnmappedTargets > 0)
+        if (inference.UnmappedTargets > 0 && Parameters.ProteinGroupsFromLibrary)
+        {
+            Warn($"{inference.UnmappedTargets} of {targetPeptides} target peptides' library entries name no protein. They are not protein evidence.");
+        }
+        else if (inference.UnmappedTargets > 0)
         {
             // Their decoys still map by the library's accessions, so a library/database mismatch shrinks the target side alone
             Warn($"{inference.UnmappedTargets} of {targetPeptides} target peptides map to no protein in the protein database (a modification " +

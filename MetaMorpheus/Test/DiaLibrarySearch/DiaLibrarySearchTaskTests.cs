@@ -93,7 +93,7 @@ public class DiaLibrarySearchTaskTests
     [Test]
     public void TheTaskRoundTripsThroughToml()
     {
-        var task = new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { FragmentTolerancePpm = 15, Ms1TolerancePpm = 4, ClassifierSeed = 3 })
+        var task = new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { FragmentTolerancePpm = 15, Ms1TolerancePpm = 4, ClassifierSeed = 3, ProteinGroupsFromLibrary = true })
         {
             CommonParameters = new CommonParameters(filterThreshold: 0.05),
         };
@@ -106,6 +106,8 @@ public class DiaLibrarySearchTaskTests
         Assert.That(read.Parameters.FragmentTolerancePpm, Is.EqualTo(15));
         Assert.That(read.Parameters.Ms1TolerancePpm, Is.EqualTo(4));
         Assert.That(read.Parameters.ClassifierSeed, Is.EqualTo(3));
+        Assert.That(read.Parameters.ProteinGroupsFromLibrary, Is.True);
+        Assert.That(new DiaLibrarySearchTaskParameters().ProteinGroupsFromLibrary, Is.False, "parsimony stays the default");
         Assert.That(read.CommonParameters.FilterThreshold, Is.EqualTo(0.05), "the search's one threshold");
         Assert.That(new DiaLibrarySearchTask().CommonParameters.FilterThreshold, Is.EqualTo(0.01));
         Assert.That(typeof(DiaLibrarySearchTaskParameters).GetProperty("QValueThreshold"), Is.Null,
@@ -680,6 +682,49 @@ public class DiaLibrarySearchTaskTests
     /// A FASTA with one protein per library target, its accession the entry's (or one made from its position), so digesting
     /// it yields exactly the library's target peptides.
     /// </summary>
+    /// <summary>
+    /// With <see cref="DiaLibrarySearchTaskParameters.ProteinGroupsFromLibrary"/>, the task's groups are fixed from every
+    /// library entry: its table equals <see cref="EngineLayer.DiaLibrarySearch.DiaProteinInference"/> given the whole
+    /// library, on the hand-run engine's peptides. The first target also names P00001, whose peptides then include all of
+    /// P00000's, so P00000 is no group.
+    /// </summary>
+    [Test]
+    public void WithProteinGroupsFromLibraryTheTaskWritesTheGroupsTheLibraryFixes()
+    {
+        var (mzml, library, run) = WriteInputs("librarygroups", noisePeaksPerScan: 1500, accessions: true, edit: entries =>
+        {
+            entries[0].ProteinAccession = "P00000|P00001";
+            entries[1].ProteinAccession = "DECOY_P00000|DECOY_P00001";
+        });
+        string folder = Path.GetDirectoryName(mzml)!;
+        string fasta = WriteFasta(Path.Combine(folder, "proteins.fasta"), run.Library.Where(e => !e.IsDecoy));
+        string output = Path.Combine(folder, "output", "Task1");
+        Directory.CreateDirectory(output);
+        var commonParameters = new CommonParameters(listOfModsFixed: new List<(string, string)>());
+
+        new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { ProteinGroupsFromLibrary = true }) { CommonParameters = commonParameters }
+            .RunTask(output, [new DbForTask(library, false), new DbForTask(fasta, false)], [mzml], "Task1");
+
+        var scans = DiaLibrarySearchTask.LoadScans(mzml);
+        using var msl = Readers.SpectralLibrary.MslLibrary.Load(library);
+        var parameters = new DiaLibrarySearchTaskParameters().ToEngineParameters();
+        var calibration = EngineLayer.DiaLibrarySearch.DiaIrtSelfCalibration.Calibrate(scans, msl, parameters, commonParameters);
+        var matches = ((EngineLayer.DiaLibrarySearch.DiaLibrarySearchResults)new EngineLayer.DiaLibrarySearch.DiaLibrarySearchEngine(scans, msl,
+            calibration.Model, calibration.ApplyTo(parameters), commonParameters, [], []).Run()).Matches;
+        var peptides = EngineLayer.DiaLibrarySearch.DiaPeptideFdr.Assign(matches);
+        var proteins = UsefulProteomicsDatabases.ProteinDbLoader.LoadProteinFasta(fasta, true, UsefulProteomicsDatabases.DecoyType.None, false, out _);
+        var variable = GlobalVariables.AllModsKnown.Where(m => commonParameters.ListOfModsVariable.Contains((m.ModificationType, m.IdWithMotif))).ToList();
+        var libraryProteins = run.Library.Select(e => new EngineLayer.DiaLibrarySearch.LibraryPeptideProteins(e.FullSequence, e.IsDecoy,
+            e.ProteinAccession.Split('|', StringSplitOptions.RemoveEmptyEntries))).ToList();
+        var expected = EngineLayer.DiaLibrarySearch.DiaProteinInference.Infer(peptides, proteins, commonParameters, mzml, [], variable,
+            libraryProteins: libraryProteins).ProteinGroups.Where(g => !g.IsDecoy && g.QValue <= 0.01).ToList();
+        Assert.That(expected.Count, Is.GreaterThan(10));
+
+        var groups = FileReader.ReadFile<ProteinGroupFromTsvFile>(Path.Combine(output, "AllDiaProteinGroups.tsv")).Results;
+        Assert.That(groups.Select(g => (g.ProteinGroupName, g.QValue)), Is.EquivalentTo(expected.Select(g => (g.ProteinGroupName, g.QValue))));
+        Assert.That(groups.Select(g => g.ProteinGroupName), Has.None.Contains("P00000"), "P00000's peptides are all P00001's");
+    }
+
     private static string WriteFasta(string path, IEnumerable<Omics.SpectralMatch.MslSpectralLibrary.MslLibraryEntry> targets)
     {
         File.WriteAllLines(path, targets.SelectMany((e, i) =>
