@@ -469,10 +469,10 @@ namespace Test
             Assert.That(warm.MissCount, Is.Zero);
         }
 
-        private static string PepOutputFolder() => Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\");
+        internal static string PepOutputFolder() => Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\");
 
         /// <summary>The same search <see cref="FdrTest.TestComputePEPValue"/> runs, with the file's separation type set.</summary>
-        private static (List<SpectralMatch> Psms, List<(string fileName, CommonParameters fileSpecificParameters)> Fsp) SearchForPep(string separationType)
+        internal static (List<SpectralMatch> Psms, List<(string fileName, CommonParameters fileSpecificParameters)> Fsp) SearchForPep(string separationType)
         {
             string origDataFile = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\TaGe_SA_HeLa_04_subset_longestSeq.mzML");
             var commonParameters = new CommonParameters(digestionParams: new DigestionParams(), separationType: separationType);

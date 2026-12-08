@@ -1,5 +1,6 @@
 ﻿using Chemistry;
 using Chromatography.RetentionTimePrediction;
+using Chromatography.RetentionTimePrediction.Chronologer;
 using Chromatography.RetentionTimePrediction.SSRCalc;
 using EngineLayer.CrosslinkSearch;
 using EngineLayer.FdrAnalysis;
@@ -231,7 +232,13 @@ namespace EngineLayer
             FileSpecificParametersDictionary = fileSpecificParameters.ToDictionary(p => Path.GetFileName(p.fileName), p => p.fileSpecificParameters);
         }
 
-        public PepAnalysisEngine(List<SpectralMatch> psms, string searchType, List<(string fileName, CommonParameters fileSpecificParameters)> fileSpecificParameters, string outputFolder, IRetentionTimePredictor? rtPredictor = null)
+        /// <param name="steepness">
+        /// A steepness model for <paramref name="rtPredictor"/> (ChronologerPtm's, <see cref="ChronologerSteepnessPredictor.CreatePtm"/>),
+        /// or null. When given, each file's retention-time z-scores come from a calibration of the predictor onto that
+        /// file's times with each peptidoform's steepness covariates (<see cref="PepRetentionTimeCalibration"/>).
+        /// </param>
+        public PepAnalysisEngine(List<SpectralMatch> psms, string searchType, List<(string fileName, CommonParameters fileSpecificParameters)> fileSpecificParameters, string outputFolder, IRetentionTimePredictor? rtPredictor = null,
+            ChronologerSteepnessPredictor steepness = null)
         {
             // This creates a new list of PSMs, but does not clone the Psms themselves.
             // This allows the PSMs to be modified and the order to be preserved

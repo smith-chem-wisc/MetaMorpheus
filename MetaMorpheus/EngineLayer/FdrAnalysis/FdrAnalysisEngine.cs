@@ -31,6 +31,9 @@ namespace EngineLayer.FdrAnalysis
         // Used exclusively by unit tests to inject a throwing factory without touching the readonly fields.
         internal static Func<ChronologerRetentionTimePredictor> _chronologerFactoryOverride = null;
 
+        // When non-null, GetChronologerSteepness() calls this factory instead of its Lazy<>. Unit tests only.
+        internal static Func<ChronologerSteepnessPredictor> _steepnessFactoryOverride = null;
+
         private List<SpectralMatch> AllPsms;
         private readonly int MassDiffAcceptorNumNotches;
         private readonly string AnalysisType;
@@ -618,6 +621,9 @@ namespace EngineLayer.FdrAnalysis
         /// with the same fallback as <see cref="GetChronologer"/>: it runs on TorchSharp too.
         /// </summary>
         internal static IRetentionTimePredictor GetChronologerPtm() => LoadChronologer(() => _chronologerPtmInstance.Value);
+
+        /// <summary>ChronologerPtm's steepness model, or null when it cannot be loaded. Not yet loaded.</summary>
+        internal static ChronologerSteepnessPredictor GetChronologerSteepness() => null;
 
         private static IRetentionTimePredictor LoadChronologer(Func<ChronologerRetentionTimePredictor> load)
         {
