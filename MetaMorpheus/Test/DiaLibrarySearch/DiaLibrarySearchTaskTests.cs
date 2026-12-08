@@ -345,6 +345,61 @@ public class DiaLibrarySearchTaskTests
     }
 
     /// <summary>
+    /// AllDiaCoElutingModifiedForms.tsv (the MS1 rule): deamidated copies of planted targets, with their fragments and
+    /// retention but a precursor mass the run's MS1 does not hold, match the targets' own peaks. Each one reported is flagged
+    /// against the target it copies, nothing else is flagged, and results.txt counts them. The rule only reports: the
+    /// copies stay in the precursor table.
+    /// </summary>
+    [Test]
+    public void TheTaskFlagsModifiedFormsThatAreTheirUnmodifiedFormsSignal()
+    {
+        const string deamidation = "[Common Artifact:Deamidation on N]";
+        var (mzml, library, _) = WriteInputs("coeluting", edit: entries =>
+        {
+            foreach (var target in entries.Where(e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0).Take(8).ToList())
+            {
+                var copy = new Omics.SpectralMatch.MslSpectralLibrary.MslLibraryEntry
+                {
+                    FullSequence = target.FullSequence[..1] + deamidation + target.FullSequence[1..],
+                    BaseSequence = target.BaseSequence,
+                    PrecursorMz = target.PrecursorMz + 0.984016 / target.ChargeState,
+                    ChargeState = target.ChargeState,
+                    RetentionTime = target.RetentionTime,
+                };
+                foreach (var f in target.MatchedFragmentIons)
+                    copy.MatchedFragmentIons.Add(new Omics.SpectralMatch.MslSpectralLibrary.MslFragmentIon
+                    {
+                        Mz = f.Mz, Intensity = f.Intensity, ProductType = f.ProductType, FragmentNumber = f.FragmentNumber,
+                        ResiduePosition = f.ResiduePosition, Charge = f.Charge,
+                    });
+                entries.Add(copy);
+            }
+        });
+        string output = Path.Combine(_directory, "coeluting", "output", "Task1");
+        Directory.CreateDirectory(output);
+        new DiaLibrarySearchTask().RunTask(output, [new DbForTask(library, false)], [mzml], "Task1");
+
+        var precursors = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
+        precursors.LoadResults();
+        var reportedCopies = precursors.Results.Where(r => r.FullSequence.Contains(deamidation)).ToList();
+        Assert.That(reportedCopies, Is.Not.Empty, "the copies match their targets' peaks and are reported");
+
+        var lines = File.ReadAllLines(Path.Combine(output, "AllDiaCoElutingModifiedForms.tsv"));
+        Assert.That(lines[0], Is.EqualTo(EngineLayer.DiaLibrarySearch.DiaCoElutingModifiedForms.Header));
+        var flagged = lines.Skip(1).Select(l => l.Split('\t')).ToList();
+        Assert.That(flagged.Select(c => (c[1], int.Parse(c[2]))),
+            Is.EquivalentTo(reportedCopies.Select(r => (r.FullSequence, r.PrecursorCharge))), "every reported copy, and nothing else");
+        foreach (var cells in flagged)
+        {
+            Assert.That(cells[0], Is.EqualTo("coeluting.mzML"));
+            Assert.That(cells[3], Is.EqualTo(cells[1].Replace(deamidation, "")), "its partner is the target it copies");
+            Assert.That(double.Parse(cells[5], System.Globalization.CultureInfo.InvariantCulture), Is.LessThanOrEqualTo(0.1));
+        }
+        string results = File.ReadAllText(Path.Combine(output, "results.txt"));
+        Assert.That(results, Does.Contain($"(AllDiaCoElutingModifiedForms.tsv): {flagged.Count} of {precursors.Results.Count} precursor rows"));
+    }
+
+    /// <summary>
     /// AllDiaPeptides.tsv (PLAN D4, "peptide, global"; mzLib's DiaPeptideFile): the target peptides at the threshold from a
     /// fresh competition among peptides, each with its best precursor's run and charge, and their count in results.txt.
     /// With no protein database there is no protein-group table and no protein line.
