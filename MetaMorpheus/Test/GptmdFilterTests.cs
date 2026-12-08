@@ -335,6 +335,30 @@ public class GptmdFilterTests
         Assert.That(IGptmdFilter.GetFilterTypeName(filter), Is.EqualTo("FlankingIonCoverageFilter"));
     }
 
+    [TestCase(7, FragmentationTerminus.C, 1, "Anywhere.", true, TestName = "LastResidueIonFilter_LastResidue_Y1Seen")]
+    [TestCase(7, FragmentationTerminus.ThreePrime, 1, "Anywhere.", true, TestName = "LastResidueIonFilter_LastResidue_RnaEquivalentSeen")]
+    [TestCase(7, FragmentationTerminus.C, 2, "Anywhere.", false, TestName = "LastResidueIonFilter_LastResidue_OnlyY2Seen")]
+    [TestCase(7, FragmentationTerminus.N, 1, "Anywhere.", false, TestName = "LastResidueIonFilter_LastResidue_OnlyB1Seen")]
+    [TestCase(6, FragmentationTerminus.C, 2, "Anywhere.", true, TestName = "LastResidueIonFilter_AnyOtherResidue")]
+    [TestCase(7, FragmentationTerminus.C, 2, "Peptide C-terminal.", true, TestName = "LastResidueIonFilter_TerminalModification")]
+    public void LastResidueIonFilter_NeedsY1ForAModificationOnTheLastResidue(int site, FragmentationTerminus terminus, int fragmentNumber,
+        string locationRestriction, bool passes)
+    {
+        var ions = new List<MatchedFragmentIon> { CreateIon(terminus, fragmentNumber, 1) };
+        var mod = new Modification("a", "a", "a", "a", DummyMotif(), locationRestriction, null, 20);
+
+        Assert.That(new LastResidueIonFilter().Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, ions, site, 7, mod), Is.EqualTo(passes));
+    }
+
+    [Test]
+    public void LastResidueIonFilter_WithoutIons_FailsOnlyTheLastResidue()
+    {
+        var filter = new LastResidueIonFilter();
+
+        Assert.That(filter.Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, null, 7, 7, DummyMod()), Is.False);
+        Assert.That(filter.Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, null, 6, 7, DummyMod()), Is.True);
+    }
+
     [Test]
     public void UniDirectionalIonCoverageFilter_Passes_ReturnsFalseIfNoMatchedIons()
     {

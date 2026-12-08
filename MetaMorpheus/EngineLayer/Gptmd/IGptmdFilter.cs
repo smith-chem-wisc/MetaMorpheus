@@ -162,3 +162,27 @@ public sealed class FlankingIonCoverageFilter : IGptmdFilter
     }
 }
 
+/// <summary>
+/// Requires a modification on the peptide's last residue to be seen in that residue's own fragment (y1).
+/// Without it, the modification may be on a residue before the last.
+/// </summary>
+public sealed class LastResidueIonFilter : IGptmdFilter
+{
+    public bool Passes(
+        IBioPolymerWithSetMods candidatePeptide,
+        SpectralMatch psm,
+        double newScore,
+        double originalScore,
+        List<MatchedFragmentIon> matchedIons,
+        int peptideOneBasedModSite,
+        int peptideLength,
+        Modification modAttemptingToAdd)
+    {
+        if (peptideOneBasedModSite < peptideLength
+            || modAttemptingToAdd.LocationRestriction.Contains("terminal", StringComparison.InvariantCultureIgnoreCase))
+            return true;
+
+        return matchedIons != null && matchedIons.Any(m => m.NeutralTheoreticalProduct is
+            { Terminus: FragmentationTerminus.C or FragmentationTerminus.ThreePrime, FragmentNumber: 1 });
+    }
+}
