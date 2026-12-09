@@ -224,6 +224,7 @@ namespace Test
                 }
                 string text = File.ReadAllText(path);
                 TestContext.Out.WriteLine(text);
+                Assert.That(File.ReadAllBytes(path).Take(3), Is.Not.EqualTo(new byte[] { 0xEF, 0xBB, 0xBF }), "no byte-order mark");
                 if (run == "quantified")
                 {
                     Assert.That(File.Exists(Path.Combine(outputFolder, "AllQuantifiedPeptides.tsv")), Is.True);

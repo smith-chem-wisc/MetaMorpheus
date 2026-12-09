@@ -33,6 +33,7 @@ namespace Test
             var files = new List<SpectraFileInfo> { A1, A2, B1 };
             var results = new FlashLfqResults(files, new List<Identification> { Id(A1, "PEPTIDEK"), Id(A1, "ELVISK") });
             results.PeptideModifiedSequences["PEPTIDEK"].SetDetectionType(A1, DetectionType.MSMS);
+            results.PeptideModifiedSequences["ELVISK"].SetDetectionType(A1, DetectionType.MSMS);
             results.PeptideModifiedSequences["PEPTIDEK"].SetDetectionType(A2, DetectionType.MBR);
             results.PeptideModifiedSequences["PEPTIDEK"].SetDetectionType(B1, DetectionType.NotDetected);
             results.Peaks[A2].Add(new MbrChromatographicPeak(Id(A1, "PEPTIDEK"), A2, 10, false));
