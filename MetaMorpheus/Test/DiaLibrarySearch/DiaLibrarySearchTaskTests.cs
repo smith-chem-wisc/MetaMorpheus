@@ -803,9 +803,11 @@ public class DiaLibrarySearchTaskTests
     /// </summary>
     internal sealed class CannedProsit
     {
-        public bool Unreachable { get; set; }
+        /// <summary>Thrown by every request instead of an answer, as Koina's client would throw it.</summary>
+        public Exception? Failure { get; set; }
         public int Calls;
-        public ConcurrentBag<string> Requested { get; } = [];
+        /// <summary>Every value every request sent, by input name: peptide_sequences, precursor_charges, collision_energies, ...</summary>
+        public ConcurrentDictionary<string, ConcurrentBag<JToken>> Sent { get; } = new();
         public FakeIntensity Intensity { get; }
         public FakeIrt Irt { get; }
 
@@ -825,11 +827,13 @@ public class DiaLibrarySearchTaskTests
         private Task<string> Answer(Dictionary<string, object> request, Func<string[], string> outputs)
         {
             Interlocked.Increment(ref Calls);
-            if (Unreachable)
-                throw new HttpRequestException("Koina is unreachable");
-            var peptides = JObject.Parse(JsonConvert.SerializeObject(request))["inputs"]![0]!["data"]!.Select(t => t.ToString()).ToArray();
-            foreach (string peptide in peptides)
-                Requested.Add(peptide);
+            if (Failure is not null)
+                throw Failure;
+            var inputs = JObject.Parse(JsonConvert.SerializeObject(request))["inputs"]!;
+            foreach (var input in inputs)
+                foreach (var value in input["data"]!)
+                    Sent.GetOrAdd(input["name"]!.ToString(), _ => []).Add(value);
+            var peptides = inputs[0]!["data"]!.Select(t => t.ToString()).ToArray();
             return Task.FromResult("{\"outputs\":[" + outputs(peptides) + "]}");
         }
 
@@ -889,10 +893,11 @@ public class DiaLibrarySearchTaskTests
         DiaLibrarySearchTask.PredictLibraryEntries(proteins, commonParameters ?? new CommonParameters(), parameters ?? new DiaLibrarySearchTaskParameters(), [], [],
             models.Intensity, models.Irt, out result);
 
-    private static List<string> WarningsOf(Action action)
+    /// <param name="onWarning">Called with each warning as it is given, while the action is still running.</param>
+    private static List<string> WarningsOf(Action action, Action<string>? onWarning = null)
     {
         var warnings = new List<string>();
-        EventHandler<StringEventArgs> warned = (_, e) => warnings.Add(e.S);
+        EventHandler<StringEventArgs> warned = (_, e) => { warnings.Add(e.S); onWarning?.Invoke(e.S); };
         MetaMorpheusTask.WarnHandler += warned;
         try
         {
@@ -924,12 +929,15 @@ public class DiaLibrarySearchTaskTests
         string output = Path.Combine(folder, "output", "Task1");
         Directory.CreateDirectory(output);
         var models = new CannedProsit();
+        int callsAtNotice = -1;
 
         var warnings = WarningsOf(() => new DiaLibrarySearchTask { PredictionModels = () => (models.Intensity, models.Irt) }
-            .RunTask(output, [new DbForTask(fasta, false)], [mzml], "Task1"));
+            .RunTask(output, [new DbForTask(fasta, false)], [mzml], "Task1"),
+            onWarning: w => { if (w == DiaLibrarySearchTask.PredictedLibraryNotice) callsAtNotice = models.Calls; });
 
         Assert.That(warnings, Has.Some.Contains("No .msl library was given, so one is predicted from the protein databases, complete with targets and decoys"),
-            "the user is told, before the long network step, that a library is being made and what it holds");
+            "the user is told that a library is being made and what it holds");
+        Assert.That(callsAtNotice, Is.Zero, "and is told before the long network step: Koina has not yet been asked");
         string libraryPath = Path.Combine(output, DiaLibrarySearchTask.PredictedLibraryFileName);
         Assert.That(File.Exists(libraryPath));
         using var library = MslLibrary.Load(libraryPath);
@@ -966,9 +974,30 @@ public class DiaLibrarySearchTaskTests
 
         var entries = PredictFrom(Proteins(5, pieceLength: 20), models, out var result);
 
-        Assert.That(models.Requested.Select(CannedProsit.Residues).Max(p => p.Length), Is.EqualTo(20), "the 40-residue joins of two pieces are not digested");
+        Assert.That(models.Sent["peptide_sequences"].Select(p => CannedProsit.Residues(p.ToString())).Max(p => p.Length), Is.EqualTo(20), "the 40-residue joins of two pieces are not digested");
         Assert.That(result.NotPredicted, Is.Zero);
         Assert.That(entries.Where(e => !e.IsDecoy).Select(e => e.BaseSequence.Length).Distinct(), Is.EqualTo(new[] { 20 }));
+    }
+
+    /// <summary>
+    /// The library's collision energy, precursor charges and fragmentation reach Koina as the search sets them, none of
+    /// them the defaults (NCE 27, charges 2 and 3, HCD): a value dropped on the way would go unseen, and mzLib sends HCD
+    /// for a fragmentation it is not given.
+    /// </summary>
+    [Test]
+    public void TheEnergyChargesAndFragmentationReachKoina()
+    {
+        var models = new CannedProsit();
+
+        PredictFrom(Proteins(5), models, out _, commonParameters: new CommonParameters(dissociationType: DissociationType.CID),
+            parameters: new DiaLibrarySearchTaskParameters { LibraryNce = 30, LibraryPrecursorCharges = [2, 3, 4] });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(models.Sent["collision_energies"].Select(v => (double)v).Distinct(), Is.EqualTo(new[] { 30.0 }));
+            Assert.That(models.Sent["precursor_charges"].Select(v => (int)v).Distinct().Order(), Is.EqualTo(new[] { 2, 3, 4 }));
+            Assert.That(models.Sent["fragmentation_types"].Select(v => (string)v!).Distinct(), Is.EqualTo(new[] { "CID" }));
+        });
     }
 
     /// <summary>Reversed decoys, for a digestion the permuter refuses: mzLib's DECOY_ and the target's accession.</summary>
@@ -1013,6 +1042,35 @@ public class DiaLibrarySearchTaskTests
     }
 
     /// <summary>
+    /// Only the permuter's own refusal says to use reversed decoys. An mzLib failure after the decoys are made (here in the
+    /// prediction; in use, a modification mzLib's own dictionary lacks) is not blamed on them: it reaches the user as it is.
+    /// </summary>
+    [Test]
+    public void AnMzLibFailureAfterTheDecoysAreMadeIsNotBlamedOnThem()
+    {
+        var models = new CannedProsit { Failure = new MzLibUtil.MzLibException("a modification mzLib does not know") };
+
+        var e = Assert.Catch(() => PredictFrom(Proteins(3), models, out _));
+
+        Assert.That(e, Is.SameAs(models.Failure));
+    }
+
+    /// <summary>
+    /// Koina refusing the inputs wholesale (more than mzLib lets it refuse one by one: here every one) is not reported as a
+    /// network failure, though mzLib's refusal is an <see cref="HttpRequestException"/>: it reaches the user as it is, with
+    /// the server's reason, and no advice about network access.
+    /// </summary>
+    [Test]
+    public void KoinaRefusingTheInputsIsNotReportedAsTheNetwork()
+    {
+        var models = new CannedProsit { Failure = new KoinaInputRejectedException("Koina refused the request", "unsupported modification") };
+
+        var e = Assert.Catch(() => PredictFrom(Proteins(30), models, out _));
+
+        Assert.That(e, Is.SameAs(models.Failure));
+    }
+
+    /// <summary>
     /// Koina unreachable: nothing is left to search, so the task fails, saying the library needs network access to Koina and
     /// that an .msl library can be given instead, and writes no library.
     /// </summary>
@@ -1025,7 +1083,7 @@ public class DiaLibrarySearchTaskTests
         string mzml = WriteRunMzml(folder, SyntheticDiaRun.Build(20, _ => true));
         string output = Path.Combine(folder, "output", "Task1");
         Directory.CreateDirectory(output);
-        var models = new CannedProsit { Unreachable = true };
+        var models = new CannedProsit { Failure = new HttpRequestException("Koina is unreachable") };
 
         var e = Assert.Throws<MetaMorpheusException>(() =>
             new DiaLibrarySearchTask { PredictionModels = () => (models.Intensity, models.Irt) }.RunTask(output, [new DbForTask(fasta, false)], [mzml], "Task1"))!;
@@ -1120,7 +1178,7 @@ public class DiaLibrarySearchTaskTests
         string fasta = WriteProteins(folder, Proteins(5));
         string output = Path.Combine(folder, "output", "Task1");
         Directory.CreateDirectory(output);
-        var models = new CannedProsit { Unreachable = true };
+        var models = new CannedProsit { Failure = new HttpRequestException("Koina is unreachable") };
 
         new DiaLibrarySearchTask { PredictionModels = () => (models.Intensity, models.Irt) }
             .RunTask(output, [new DbForTask(library, false), new DbForTask(fasta, false)], [mzml], "Task1");
@@ -1179,8 +1237,9 @@ public class DiaPredictedLibraryLiveTests
             entries = DiaLibrarySearchTask.PredictLibraryEntries([new Protein("MSLPDKAGTCVLVEGDRPYVLNSR", "P1")], new CommonParameters(), new DiaLibrarySearchTaskParameters(),
                 fixedModifications, variableModifications, intensity, irt, out result);
         }
-        catch (MetaMorpheusException e) when (e.InnerException is HttpRequestException or OperationCanceledException)
+        catch (MetaMorpheusException e) when (e.InnerException is (HttpRequestException and not KoinaInputRejectedException) or OperationCanceledException)
         {
+            // Koina refusing what MetaMorpheus sends is the failure this test is here to catch, not an outage
             Assert.Ignore($"Koina unavailable: {e.Message}");
             return;
         }
