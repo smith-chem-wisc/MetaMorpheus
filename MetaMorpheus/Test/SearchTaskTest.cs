@@ -132,8 +132,12 @@ namespace Test
             Assert.That(output.Length == 3);
 
             var mzId = File.ReadAllLines(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestSemiSpecificSmall\tinySemi.mzID"));
-            Assert.That(mzId[115].Equals("          <cvParam name=\"mzML format\" cvRef=\"PSI-MS\" accession=\"MS:1000584\" />"));
-            Assert.That(mzId[118].Equals("          <cvParam name=\"mzML unique identifier\" cvRef=\"PSI-MS\" accession=\"MS:1001530\" />"));
+            // the spectra are an MGF, which has no native IDs, so each is named by its scan number
+            Assert.That(mzId[115].Equals("          <cvParam name=\"Mascot MGF format\" cvRef=\"PSI-MS\" accession=\"MS:1001062\" />"));
+            Assert.That(mzId[118].Equals("          <cvParam name=\"scan number only nativeID format\" cvRef=\"PSI-MS\" accession=\"MS:1000776\" />"));
+            var results = mzId.Where(line => line.Contains("<SpectrumIdentificationResult ")).ToList();
+            Assert.That(results, Is.Not.Empty);
+            Assert.That(results, Has.All.Contains("spectrumID=\"scan="));
             Assert.That(mzId[97].Equals("        <cvParam name=\"pep:FDR threshold\" value=\"0.01\" cvRef=\"PSI-MS\" accession=\"MS:1001448\" />"));
 
         }
@@ -555,6 +559,159 @@ namespace Test
         }
 
         /// <summary>
+        /// The per-file protein tables list each group's unique and shared peptides, as the combined table does. They
+        /// left both cells empty: the per-file subsets were never given their peptide text, while "Number of Unique
+        /// Peptides" (counted from the same peptides) was filled. So a row could say 5 unique peptides and list none.
+        /// </summary>
+        [Test]
+        public static void PostSearchIndividualFileProteinGroupsListTheirPeptides()
+        {
+            SearchTask searchTask = new SearchTask()
+            {
+                SearchParameters = new SearchParameters
+                {
+                    Normalize = false,
+                    DoParsimony = true,
+                    WriteIndividualFiles = true
+                },
+                CommonParameters = new(precursorDeconParams: new IsoDecDeconvolutionParameters())
+            };
+
+            string outputFolder = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestIndividualPgPeptideCells");
+            string inputFolder = Path.Combine(outputFolder, "inputs");
+            Directory.CreateDirectory(inputFolder);
+            string fastaPath = Path.Combine(inputFolder, "DbForPrunedDb.fasta");
+            File.Copy(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\DbForPrunedDb.fasta"), fastaPath, true);
+            string mzml1 = Path.Combine(inputFolder, "PrunedDbSpectra1.mzml");
+            string mzml2 = Path.Combine(inputFolder, "PrunedDbSpectra2.mzml");
+            File.Copy(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\PrunedDbSpectra.mzml"), mzml1, true);
+            File.Copy(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\PrunedDbSpectra.mzml"), mzml2, true);
+
+            try
+            {
+                searchTask.RunTask(outputFolder, new List<DbForTask> { new DbForTask(fastaPath, false) },
+                    new List<string> { mzml1, mzml2 }, "normal");
+
+                var individualPgFiles = Directory.GetFiles(Path.Combine(outputFolder, "Individual File Results"), "*_ProteinGroups.tsv");
+                Assert.That(individualPgFiles.Length, Is.EqualTo(2));
+
+                foreach (var pgFile in individualPgFiles)
+                {
+                    var lines = File.ReadAllLines(pgFile);
+                    var header = lines[0].Split('\t').ToList();
+                    int unique = header.IndexOf("Unique Peptides");
+                    int shared = header.IndexOf("Shared Peptides");
+                    int numberUnique = header.IndexOf("Number of Unique Peptides");
+                    var rows = lines.Skip(1).Select(l => l.Split('\t')).ToList();
+
+                    Assert.That(rows.Count(r => r[unique].Length > 0), Is.GreaterThan(0), $"{pgFile} lists no unique peptide at all");
+                    foreach (var row in rows)
+                    {
+                        int listedUnique = row[unique].Split('|', StringSplitOptions.RemoveEmptyEntries).Length;
+                        Assert.That(listedUnique, Is.EqualTo(int.Parse(row[numberUnique])),
+                            $"{pgFile} {row[0]}: the Unique Peptides cell and Number of Unique Peptides disagree");
+                        Assert.That(row[unique].Length + row[shared].Length, Is.GreaterThan(0),
+                            $"{pgFile} {row[0]}: a group with peptides lists none");
+                    }
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(outputFolder)) Directory.Delete(outputFolder, true);
+            }
+        }
+
+        /// <summary>
+        /// Each per-file protein table lists the peptides identified in that file, not the peptides of the whole search.
+        /// The test above searches two copies of one file, so its per-file lists equal the combined list and it cannot
+        /// tell them apart. Here the two files identify different peptides of the same protein: protB's YSLTPEGK is in
+        /// file 1 only and its GFHWSEAR in file 2 only, while LVNELTEFAK (also in protC) is in both.
+        /// </summary>
+        [Test]
+        public static void PostSearchIndividualFileProteinGroupsListOnlyTheirOwnFilesPeptides()
+        {
+            SearchTask searchTask = new SearchTask()
+            {
+                CommonParameters = new CommonParameters(
+                    scoreCutoff: 1,
+                    digestionParams: new DigestionParams(
+                        maxMissedCleavages: 0,
+                        minPeptideLength: 5,
+                        initiatorMethionineBehavior: InitiatorMethionineBehavior.Retain)),
+                SearchParameters = new SearchParameters
+                {
+                    DoParsimony = true,
+                    DoLabelFreeQuantification = false,
+                    WriteIndividualFiles = true
+                }
+            };
+
+            Protein protA = new Protein("AEDLNTKVQGLSASK", "protA");
+            Protein protB = new Protein("YSLTPEGKLVNELTEFAKGFHWSEAR", "protB");
+            Protein protC = new Protein("LVNELTEFAKDNWQSQR", "protC");
+            var peptides = new[] { protA, protB, protC }
+                .SelectMany(p => p.Digest(searchTask.CommonParameters.DigestionParams, new List<Modification>(), new List<Modification>()))
+                .GroupBy(p => p.BaseSequence)
+                .ToDictionary(g => g.Key, g => (IBioPolymerWithSetMods)g.First());
+
+            string outputFolder = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestIndividualPgOwnPeptides");
+            string inputFolder = Path.Combine(outputFolder, "inputs");
+            string dbPath = Path.Combine(inputFolder, "ownPeptides.xml");
+            string mzml1 = Path.Combine(inputFolder, "ownPeptides1.mzML");
+            string mzml2 = Path.Combine(inputFolder, "ownPeptides2.mzML");
+
+            // accession -> (unique peptides, shared peptides), as one protein table lists them
+            static Dictionary<string, (HashSet<string> Unique, HashSet<string> Shared)> ReadPeptideCells(string path)
+            {
+                var lines = File.ReadAllLines(path);
+                var header = lines[0].Split('\t').ToList();
+                int unique = header.IndexOf("Unique Peptides");
+                int shared = header.IndexOf("Shared Peptides");
+                return lines.Skip(1).Select(l => l.Split('\t')).ToDictionary(r => r[0], r => (
+                    r[unique].Split('|', StringSplitOptions.RemoveEmptyEntries).ToHashSet(),
+                    r[shared].Split('|', StringSplitOptions.RemoveEmptyEntries).ToHashSet()));
+            }
+
+            try
+            {
+                Directory.CreateDirectory(inputFolder);
+                ProteinDbWriter.WriteXmlDatabase(new Dictionary<string, HashSet<Tuple<int, Modification>>>(), new List<Protein> { protA, protB, protC }, dbPath);
+                Readers.MzmlMethods.CreateAndWriteMyMzmlWithCalibratedSpectra(new TestDataFile(
+                    new[] { "AEDLNTK", "VQGLSASK", "YSLTPEGK", "LVNELTEFAK" }.Select(s => peptides[s]).ToList()), mzml1, false);
+                Readers.MzmlMethods.CreateAndWriteMyMzmlWithCalibratedSpectra(new TestDataFile(
+                    new[] { "GFHWSEAR", "LVNELTEFAK", "DNWQSQR" }.Select(s => peptides[s]).ToList()), mzml2, false);
+
+                searchTask.RunTask(outputFolder, new List<DbForTask> { new DbForTask(dbPath, false) },
+                    new List<string> { mzml1, mzml2 }, "normal");
+
+                var combined = ReadPeptideCells(Path.Combine(outputFolder, "AllProteinGroups.tsv"));
+                string individualFolder = Path.Combine(outputFolder, "Individual File Results");
+                var file1 = ReadPeptideCells(Path.Combine(individualFolder, "ownPeptides1_ProteinGroups.tsv"));
+                var file2 = ReadPeptideCells(Path.Combine(individualFolder, "ownPeptides2_ProteinGroups.tsv"));
+
+                // the combined table lists protB's peptides from both files
+                Assert.That(combined["protB"].Unique, Is.EquivalentTo(new[] { "YSLTPEGK", "GFHWSEAR" }));
+                Assert.That(combined["protB"].Shared, Is.EquivalentTo(new[] { "LVNELTEFAK" }));
+
+                // each per-file table lists only what its own file identified
+                Assert.That(file1["protA"].Unique, Is.EquivalentTo(new[] { "AEDLNTK", "VQGLSASK" }));
+                Assert.That(file1["protB"].Unique, Is.EquivalentTo(new[] { "YSLTPEGK" }));
+                Assert.That(file1["protB"].Shared, Is.EquivalentTo(new[] { "LVNELTEFAK" }));
+                Assert.That(file2["protB"].Unique, Is.EquivalentTo(new[] { "GFHWSEAR" }));
+                Assert.That(file2["protB"].Shared, Is.EquivalentTo(new[] { "LVNELTEFAK" }));
+                Assert.That(file2["protC"].Unique, Is.EquivalentTo(new[] { "DNWQSQR" }));
+
+                // and no per-file row lists a peptide the other file alone identified
+                Assert.That(file1.Values.SelectMany(v => v.Unique.Concat(v.Shared)).Intersect(new[] { "GFHWSEAR", "DNWQSQR" }), Is.Empty);
+                Assert.That(file2.Values.SelectMany(v => v.Unique.Concat(v.Shared)).Intersect(new[] { "AEDLNTK", "VQGLSASK", "YSLTPEGK" }), Is.Empty);
+            }
+            finally
+            {
+                if (Directory.Exists(outputFolder)) Directory.Delete(outputFolder, true);
+            }
+        }
+
+        /// <summary>
         /// Test that we don't get a crash if protein groups are not constructed
         /// </summary>
         [Test]
@@ -698,11 +855,12 @@ namespace Test
             Protein protein = new Protein("PEPTIDE", "", databaseFilePath: "temp");
 
             // The mod has to have a RESID reference and NO Unimod one, because GetUnimodCvParam prefers
-            // Unimod and returns before it reaches the RESID branch this test exists to cover.
+            // Unimod and returns before it reaches the branch this test exists to cover.
             // "FMN phosphoryl threonine on T" used to qualify. It stopped when the modification data moved
             // to the mzLib package, whose ptmlist.txt is a newer UniProt release that added
             // "DR Unimod; 442." to that entry -- so it now writes UNIMOD:442 and the RESID branch went
             // untested. This one still has RESID and PSI-MOD only, and targets the same residue.
+            // mzIdentML has no RESID vocabulary, so the file carries the entry's PSI-MOD term instead.
             Modification uniProtMod = GlobalVariables.AllModsKnown.First(p =>
                 p.IdWithMotif == "(E)-2,3-didehydrobutyrine on T"
                 && p.ModificationType == "UniProt"
@@ -711,6 +869,8 @@ namespace Test
                 && p.LocationRestriction == "Anywhere.");
 
             string resIdAccession = uniProtMod.DatabaseReference["RESID"].First();
+            string psiModAccession = uniProtMod.DatabaseReference["PSI-MOD"].First();
+            Assert.That(psiModAccession, Does.StartWith("MOD:"), "UniProt writes the PSI-MOD accession whole");
             var peptide = protein.Digest(new DigestionParams(), new List<Modification> { uniProtMod }, new List<Modification>()).First();
 
             MsDataScan dfb = new MsDataScan(new MzSpectrum(new double[] { 1 }, new double[] { 1 }, false), 0, 1, true, Polarity.Positive, double.NaN, null,
@@ -731,12 +891,14 @@ namespace Test
             bool found = false;
             foreach (var line in file)
             {
-                if (line.Contains("(E)-2,3-didehydrobutyrine on T") && line.Contains("RESID:" + resIdAccession))
+                if (line.Contains("(E)-2,3-didehydrobutyrine on T") && line.Contains("cvRef=\"PSI-MOD\"")
+                    && line.Contains("accession=\"" + psiModAccession + "\""))
                 {
                     found = true;
                 }
             }
             Assert.That(found);
+            Assert.That(file, Has.None.Contains("RESID:" + resIdAccession));
 
             File.Delete(path);
         }
@@ -773,7 +935,8 @@ namespace Test
             bool found = false;
             foreach (var line in file)
             {
-                if (line.Contains("FAKE on T") && line.Contains("PSI-MOD:" + resIdAccession))
+                // the PSI-MOD accession is MOD:nnnnn, tagged PSI-MOD
+                if (line.Contains("FAKE on T") && line.Contains("cvRef=\"PSI-MOD\"") && line.Contains("accession=\"MOD:" + resIdAccession + "\""))
                 {
                     found = true;
                 }
@@ -789,7 +952,7 @@ namespace Test
             found = false;
             foreach (var line in file)
             {
-                if (line.Contains("FAKE") && !line.Contains(" on ") && line.Contains("PSI-MOD:" + resIdAccession))
+                if (line.Contains("FAKE") && !line.Contains(" on ") && line.Contains("cvRef=\"PSI-MOD\"") && line.Contains("accession=\"MOD:" + resIdAccession + "\""))
                 {
                     found = true;
                 }
@@ -814,7 +977,8 @@ namespace Test
 
                 // use DissociationType.Autodetect as the dissociation type. this signals to the search that the dissociation type
                 // should be taken from the scan header on a scan-specific basis
-                CommonParameters = new CommonParameters(dissociationType: DissociationType.Autodetect, pepQValueThreshold: 0.01, qValueThreshold: 1.0)
+                CommonParameters = new CommonParameters(dissociationType: DissociationType.Autodetect,
+                    identificationFilter: EngineLayer.SpectrumMatch.FilterType.QValueNotch, filterThreshold: 1.0)
             };
 
             string myFile = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\SmallCalibratible_Yeast.mzML");
@@ -838,7 +1002,9 @@ namespace Test
                     DoLabelFreeQuantification = false
                 },
 
-                CommonParameters = new CommonParameters(dissociationType: DissociationType.HCD)
+                // the same thresholds: Spectrum Match Count is counted at the identification filter's threshold
+                CommonParameters = new CommonParameters(dissociationType: DissociationType.HCD,
+                    identificationFilter: EngineLayer.SpectrumMatch.FilterType.QValueNotch, filterThreshold: 1.0)
             };
 
             searchTask.RunTask(hcdTaskFolder, new List<DbForTask> { db }, new List<string> { myFile }, "");
@@ -868,9 +1034,9 @@ namespace Test
                     DoLabelFreeQuantification = false // quant disabled just to save some time
                 },
 
-                // Use pepQvalue filtering with fewer than 100 psms
+                // The PEP q-value filter, with fewer than 100 psms: PEP is not trained
                 CommonParameters = new CommonParameters(dissociationType: DissociationType.HCD,
-                    pepQValueThreshold: 0.02, qValueThreshold: 1.0)
+                    identificationFilter: EngineLayer.SpectrumMatch.FilterType.PepQValue, filterThreshold: 0.02)
             };
 
             string myFile = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\SmallCalibratible_Yeast.mzML");
@@ -887,8 +1053,12 @@ namespace Test
 
             string resultsFile = Path.Combine(pepTaskFolder, "results.txt");
             string[] results = File.ReadAllLines(resultsFile);
-            Assert.That(results[6], Is.EqualTo("PEP could not be calculated due to an insufficient number of PSMs. Results were filtered by q-value."));
-            Assert.That(results[7], Is.EqualTo("All target PSMs with q-value <= 1: 84"));
+            // Fewer than 100 matches are filtered, not kept whole: PEP is not trained, so each is judged by its q-value notch
+            // at the PEP threshold. Each sentence sits just above the count it qualifies. Of 59 peptides, 50 pass.
+            Assert.That(results[5], Is.EqualTo("PEP filtering was requested, but PEP was not trained for 84 target PSMs (trypsin: 84), so those were filtered by q-value notch <= 0.02."));
+            Assert.That(results[6], Is.EqualTo("All target PSMs with pep q-value <= 0.02: 84"));
+            Assert.That(results[7], Is.EqualTo("PEP filtering was requested, but peptide-level PEP q-values were not computed for 59 target peptides (trypsin: 59), so those were filtered by q-value notch <= 0.02."));
+            Assert.That(results[8], Is.EqualTo("All target peptides with pep q-value <= 0.02: 50"));
 
             // clean up
             Directory.Delete(folderPath, true);
@@ -898,23 +1068,17 @@ namespace Test
         /// PSM, peptide, and protein group counts are correctly reported with the appropriate
         /// filter type and threshold values.
         /// 
-        /// This test specifically validates the behavior when PEP Q-value filtering is requested
-        /// (pepQValueThreshold: 0.02) but cannot be performed due to insufficient PSMs (fewer than 100).
-        /// In this scenario, the system should fall back to standard Q-value filtering with a 
-        /// threshold of 1.0 (as specified by qValueThreshold).
-        /// 
+        /// This test specifically validates the behavior when the PEP q-value filter is chosen
+        /// (pepQValueThreshold: 0.02) but PEP is not trained (fewer than 100 PSMs).
+        /// In this scenario, each match is judged by its q-value notch at the PEP threshold, 0.02,
+        /// and results.txt says so above every count line it qualifies.
+        ///
         /// The test verifies:
-        /// 1. Combined results across all files show correct counts with "q-value <= 1" format
-        /// 2. Individual file results (mouseOne, mouseTwo) show correct per-file counts
+        /// 1. Combined results across all files show correct counts with "pep q-value <= 0.02" format
+        /// 2. Individual file results (mouseOne, mouseTwo) show correct per-file counts, with the same sentence
         /// 3. Protein groups are reported using the same filter type and threshold as PSMs and peptides
         ///    (both combined and per-file results should use consistent formatting)
         /// 4. Precursor and MS2 scan counts are accurately reported for each file and combined
-        /// 
-        /// Expected output format in results.txt:
-        /// - "All target PSMs with q-value <= 1: [count]"
-        /// - "All target peptides with q-value <= 1: [count]"  
-        /// - "All target protein groups with q-value <= 1: [count]"
-        /// - "[fileName] - Target protein groups with q-value <= 1: [count]"
         /// </summary>
         [Test]
         public static void TestSearchTaskResultsTextContents()
@@ -923,12 +1087,13 @@ namespace Test
             {
                 SearchParameters = new SearchParameters
                 {
-                    DoLabelFreeQuantification = false // quant disabled just to save some time
+                    DoLabelFreeQuantification = false, // quant disabled just to save some time
+                    WriteIndividualFiles = true // the per-file counts are checked below
                 },
 
-                // Use pepQvalue filtering with fewer than 100 psms
+                // The PEP q-value filter, with fewer than 100 psms: PEP is not trained
                 CommonParameters = new CommonParameters(dissociationType: DissociationType.HCD,
-        pepQValueThreshold: 0.02, qValueThreshold: 1.0)
+                    identificationFilter: EngineLayer.SpectrumMatch.FilterType.PepQValue, filterThreshold: 0.02)
             };
 
             string myFileOne = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\mouseOne.mzML");
@@ -947,23 +1112,30 @@ namespace Test
             string resultsFile = Path.Combine(pepTaskFolder, "results.txt");
             string[] results = File.ReadAllLines(resultsFile);
 
-            Assert.That(results[7], Is.EqualTo("All target PSMs with q-value <= 1: 46"));
-            Assert.That(results[8], Is.EqualTo("All target peptides with q-value <= 1: 14"));
-            Assert.That(results[9], Is.EqualTo("All target protein groups with q-value <= 1: 14"));
+            // Each fallback sentence sits just above the count it qualifies, on the all-files and the per-file lines.
+            Assert.That(results[5], Is.EqualTo("PEP filtering was requested, but PEP was not trained for 46 target PSMs (trypsin: 46), so those were filtered by q-value notch <= 0.02."));
+            Assert.That(results[6], Is.EqualTo("All target PSMs with pep q-value <= 0.02: 46"));
+            Assert.That(results[7], Is.EqualTo("PEP filtering was requested, but peptide-level PEP q-values were not computed for 14 target peptides (trypsin: 14), so those were filtered by q-value notch <= 0.02."));
+            Assert.That(results[8], Is.EqualTo("All target peptides with pep q-value <= 0.02: 14"));
+            Assert.That(results[9], Is.EqualTo("All target protein groups with pep q-value <= 0.02: 14"));
             Assert.That(results[10], Is.EqualTo("All Precursors: 123"));
             Assert.That(results[11], Is.EqualTo("All MS2 Scans: 42"));
 
-            Assert.That(results[13], Is.EqualTo("mouseOne - Target PSMs with q-value <= 1: 22"));
-            Assert.That(results[14], Is.EqualTo("mouseOne - Target peptides with q-value <= 1: 14"));
-            Assert.That(results[15], Is.EqualTo("mouseOne - Target protein groups with q-value <= 1: 14"));
-            Assert.That(results[16], Is.EqualTo("mouseOne - Precursors: 57"));
-            Assert.That(results[17], Is.EqualTo("mouseOne - MS2 Scans: 20"));
+            Assert.That(results[13], Is.EqualTo("PEP filtering was requested, but PEP was not trained for 22 target PSMs (trypsin: 22), so those were filtered by q-value notch <= 0.02."));
+            Assert.That(results[14], Is.EqualTo("mouseOne - Target PSMs with pep q-value <= 0.02: 22"));
+            Assert.That(results[15], Is.EqualTo(results[7]));
+            Assert.That(results[16], Is.EqualTo("mouseOne - Target peptides with pep q-value <= 0.02: 14"));
+            Assert.That(results[17], Is.EqualTo("mouseOne - Target protein groups with pep q-value <= 0.02: 14"));
+            Assert.That(results[18], Is.EqualTo("mouseOne - Precursors: 57"));
+            Assert.That(results[19], Is.EqualTo("mouseOne - MS2 Scans: 20"));
 
-            Assert.That(results[19], Is.EqualTo("mouseTwo - Target PSMs with q-value <= 1: 24"));
-            Assert.That(results[20], Is.EqualTo("mouseTwo - Target peptides with q-value <= 1: 14"));
-            Assert.That(results[21], Is.EqualTo("mouseTwo - Target protein groups with q-value <= 1: 14"));
-            Assert.That(results[22], Is.EqualTo("mouseTwo - Precursors: 66"));
-            Assert.That(results[23], Is.EqualTo("mouseTwo - MS2 Scans: 22"));
+            Assert.That(results[21], Is.EqualTo("PEP filtering was requested, but PEP was not trained for 24 target PSMs (trypsin: 24), so those were filtered by q-value notch <= 0.02."));
+            Assert.That(results[22], Is.EqualTo("mouseTwo - Target PSMs with pep q-value <= 0.02: 24"));
+            Assert.That(results[23], Is.EqualTo(results[7]));
+            Assert.That(results[24], Is.EqualTo("mouseTwo - Target peptides with pep q-value <= 0.02: 14"));
+            Assert.That(results[25], Is.EqualTo("mouseTwo - Target protein groups with pep q-value <= 0.02: 14"));
+            Assert.That(results[26], Is.EqualTo("mouseTwo - Precursors: 66"));
+            Assert.That(results[27], Is.EqualTo("mouseTwo - MS2 Scans: 22"));
 
             // clean up
             Directory.Delete(folderPath, true);

@@ -7,11 +7,13 @@ using System.Text;
 using MassSpectrometry;
 using Omics.Modifications;
 using Omics;
+using Omics.BioPolymer;
 using Omics.BioPolymerGroup;
 using Omics.SpectralMatch;
 using Transcriptomics.Digestion;
 using MzLibUtil;
-using Easy.Common.Extensions;
+using System;
+using System.Buffers;
 
 namespace EngineLayer
 {
@@ -131,10 +133,17 @@ namespace EngineLayer
         #region MetaMorpheus-Specific Properties
 
         /// <summary>
-        /// The minimum Posterior Error Probability (PEP) among all PSMs in <see cref="AllPsmsBelowOnePercentFDR"/>.
-        /// Lower values indicate higher confidence. Populated during protein FDR and used for PEP-based ranking.
+        /// The minimum Posterior Error Probability (PEP) over the peptides of the PSMs in <see cref="AllPsmsBelowOnePercentFDR"/>,
+        /// each peptide's PEP being its best-scoring match's, the match PEP trains on.
+        /// Lower values indicate higher confidence. Populated during protein FDR.
         /// </summary>
         public double BestPeptidePEP { get; set; }
+
+        /// <summary>
+        /// The lowest peptide-level PEP q-value over the same peptides, each read off the same match. Populated during
+        /// protein FDR; under the PEP q-value filter the groups are ranked by it.
+        /// </summary>
+        public double BestPeptidePepQValue { get; set; }
 
         /// <summary>
         /// True when FlashLFQ returned results for this run. Gates the IntensityOccupancy columns in both
@@ -181,6 +190,16 @@ namespace EngineLayer
         #endregion
 
         #region Peptide Output
+
+        /// <summary>
+        /// The number of distinct unique peptides: distinct full sequences when modified peptides are displayed as
+        /// different, distinct base sequences otherwise. This is the "Number of Unique Peptides" column and mzIdentML's
+        /// MS:1001097. <see cref="UniquePeptides"/> holds one peptide per protein, so a group of N indistinguishable
+        /// proteins holds each of its peptides N times; count it through here, not by its size.
+        /// </summary>
+        public int NumberOfUniquePeptides => DisplayModsOnPeptides
+            ? UniquePeptides.Select(p => p.FullSequence).Distinct().Count()
+            : UniquePeptides.Select(p => p.BaseSequence).Distinct().Count();
 
         /// <summary>
         /// Populates unique and shared peptide output strings, converting to light SILAC sequences if needed.
@@ -312,14 +331,20 @@ namespace EngineLayer
             sb.Append("\t");
 
             // list of masses
-            var sequences = ListOfProteinsOrderedByAccession.Select(p => p.BaseSequence).Distinct();
+            var sequences = ListOfProteinsOrderedByAccession.GroupBy(p => p.BaseSequence).Select(g => g.First());
             List<double> masses = new List<double>();
-            foreach (var sequence in sequences)
+            foreach (var biopolymer in sequences)
             {
+                string sequence = biopolymer.BaseSequence;
                 try
                 {
                     if (GlobalVariables.AnalyteType == AnalyteType.Oligo)
-                        masses.Add(new OligoWithSetMods(sequence, GlobalVariables.AllRnaModsKnownDictionary).MonoisotopicMass);
+                    {
+                        // use the RNA's own termini so any user-chosen cap is included
+                        var rna = biopolymer as Transcriptomics.NucleicAcid;
+                        masses.Add(new OligoWithSetMods(sequence, GlobalVariables.AllRnaModsKnownDictionary,
+                            fivePrimeTerminus: rna?.FivePrimeTerminus, threePrimeTerminus: rna?.ThreePrimeTerminus).MonoisotopicMass);
+                    }
                     else
                         masses.Add(new Proteomics.AminoAcidPolymer.Peptide(sequence).MonoisotopicMass);
                 }
@@ -358,10 +383,7 @@ namespace EngineLayer
             sb.Append("\t");
 
             // number of unique peptides
-            if (!DisplayModsOnPeptides)
-                sb.Append("" + UniquePeptides.Select(p => p.BaseSequence).Distinct().Count());
-            else
-                sb.Append("" + UniquePeptides.Select(p => p.FullSequence).Distinct().Count());
+            sb.Append("" + NumberOfUniquePeptides);
             sb.Append("\t");
 
             // sequence coverage percent
@@ -427,13 +449,9 @@ namespace EngineLayer
             sb.Append("" + AllPsmsBelowOnePercentFDR.Count);
             sb.Append("\t");
 
-            // isDecoy
-            if (IsDecoy)
-                sb.Append("D");
-            else if (IsContaminant)
-                sb.Append("C");
-            else
-                sb.Append("T");
+            // decoy / contaminant / target, with entrapment written ET or ED. Each flag is true when any
+            // member is, and MergeWith recomputes all three from the merged members (mzLib 1.0.597, #1526).
+            sb.Append(DecoyContaminantTargetLabel.For(IsDecoy, IsContaminant, IsEntrapment));
             sb.Append("\t");
 
             // cumulative target
@@ -513,7 +531,9 @@ namespace EngineLayer
             foreach (IBioPolymer protein in ListOfProteinsOrderedByAccession)
             {
                 //create a hash set for storing covered one-based residue numbers of protein
-                HashSet<int> coveredResiduesInProteinOneBased = new();
+                int proteinLength = protein.BaseSequence.Length;
+                char[] fragmentCoverageArray = ArrayPool<char>.Shared.Rent(proteinLength);
+                protein.BaseSequence.AsSpan().ToLowerInvariant(fragmentCoverageArray);
 
                 //loop through PSMs
                 foreach (SpectralMatch psm in AllPsmsBelowOnePercentFDR.Cast<SpectralMatch>()
@@ -530,65 +550,56 @@ namespace EngineLayer
 
                     foreach (var pwsm in pwsms)
                     {
-                        //create a hashset to store the covered residues for the peptide, converted to the corresponding indices of the protein
-                        HashSet<int> coveredResiduesInPeptide = new();
                         //add the peptide start position within the protein to each covered index of the psm
                         foreach (var position in psm.FragmentCoveragePositionInPeptide)
                         {
-                            coveredResiduesInPeptide.Add(position + pwsm.OneBasedStartResidue - 1); //subtract one because these are both one based
+                            int proteinPosition = position + pwsm.OneBasedStartResidue - 1;
+                            fragmentCoverageArray[proteinPosition - 1] = char.ToUpperInvariant(fragmentCoverageArray[proteinPosition - 1]);
                         }
-
-                        //Add the peptide specific positions, to the overall hashset for the protein
-                        coveredResiduesInProteinOneBased.UnionWith(coveredResiduesInPeptide);
                     }
                 }
-
-                // create upper/lowercase string
-                char[] fragmentCoverageArray = protein.BaseSequence.ToLower().ToCharArray();
-                foreach (var residue in coveredResiduesInProteinOneBased)
-                {
-                    fragmentCoverageArray[residue - 1] = char.ToUpper(fragmentCoverageArray[residue - 1]);
-                }
-
-                FragmentSequenceCoverageDisplayList.Add(new string(fragmentCoverageArray));
+                FragmentSequenceCoverageDisplayList.Add(new string(fragmentCoverageArray, 0, proteinLength));
+                ArrayPool<char>.Shared.Return(fragmentCoverageArray);
             }
+
+            HashSet<int> coveredOneBasedResidues = new HashSet<int>();
+            HashSet<(int Key, Modification Value)> modsOnThisProtein = new HashSet<(int Key, Modification Value)>();
 
             //Calculates the coverage at the peptide level... if a peptide is present all of the AAs in the peptide are covered
             foreach (var protein in ListOfProteinsOrderedByAccession)
             {
-                HashSet<int> coveredOneBasedResidues = new HashSet<int>();
+                modsOnThisProtein.Clear();
+                coveredOneBasedResidues.Clear();
+
+                int coveredResidues = 0; 
+
+                int proteinLength = protein.BaseSequence.Length;
+                char[] coverageArray = ArrayPool<char>.Shared.Rent(proteinLength);
+                protein.BaseSequence.AsSpan().ToLowerInvariant(coverageArray);
 
                 // get residue numbers of each peptide in the protein and identify them as observed if the sequence is unambiguous
                 foreach (var peptide in proteinsWithUnambigSeqPsms[protein])
                 {
                     for (int i = peptide.OneBasedStartResidue; i <= peptide.OneBasedEndResidue; i++)
                     {
-                        coveredOneBasedResidues.Add(i);
+                        if (coveredOneBasedResidues.Add(i))
+                        {
+                            coverageArray[i - 1] = char.ToUpperInvariant(coverageArray[i - 1]);
+                            coveredResidues++;
+                        }
                     }
                 }
 
-                // calculate sequence coverage percent
-                double seqCoverageFract = (double)coveredOneBasedResidues.Count / protein.Length;
-
                 // add the percent coverage
-                SequenceCoverageFraction.Add(seqCoverageFract);
-
-                // convert the observed amino acids to upper case if they are unambiguously observed
-                string sequenceCoverageDisplay = protein.BaseSequence.ToLower();
-                var coverageArray = sequenceCoverageDisplay.ToCharArray();
-                foreach (var obsResidueLocation in coveredOneBasedResidues)
-                {
-                    coverageArray[obsResidueLocation - 1] = char.ToUpper(coverageArray[obsResidueLocation - 1]);
-                }
-
-                sequenceCoverageDisplay = new string(coverageArray);
+                SequenceCoverageFraction.Add((double)coveredResidues / proteinLength);
 
                 // add the coverage display
+                string sequenceCoverageDisplay = new string(coverageArray, 0, proteinLength);
                 SequenceCoverageDisplayList.Add(sequenceCoverageDisplay);
+                ArrayPool<char>.Shared.Return(coverageArray);
 
                 // put mods in the sequence coverage display
                 // get mods to display in sequence (only unambiguously identified mods)
-                var modsOnThisProtein = new HashSet<KeyValuePair<int, Modification>>();
                 foreach (var pep in proteinsWithPsmsWithLocalizedMods[protein])
                 {
                     foreach (var mod in pep.AllModsOneIsNterminus)
@@ -597,9 +608,7 @@ namespace EngineLayer
                             && !mod.Value.ModificationType.Contains("Common Variable")
                             && !mod.Value.ModificationType.Contains("Common Fixed"))
                         {
-                            modsOnThisProtein.Add(
-                                new KeyValuePair<int, Modification>(pep.OneBasedStartResidue + mod.Key - 2,
-                                    mod.Value));
+                            modsOnThisProtein.Add((pep.OneBasedStartResidue + mod.Key - 2, mod.Value));
                         }
                     }
                 }
@@ -607,7 +616,7 @@ namespace EngineLayer
                 var tempMods = modsOnThisProtein.OrderBy(p => p.Key).ToList();
                 foreach (var mod in tempMods)
                 {
-                    if (mod.Value.LocationRestriction.Equals("N-terminal."))
+                    if (mod.Value.LocationRestriction.Equals("N-terminal.") || mod.Value.LocationRestriction.Equals("5'-Terminal."))
                     {
                         sequenceCoverageDisplay = sequenceCoverageDisplay.Insert(0, $"[{mod.Value.IdWithMotif}]-");
                     }
@@ -616,7 +625,7 @@ namespace EngineLayer
                         int modStringIndex = sequenceCoverageDisplay.Length - (protein.Length - mod.Key);
                         sequenceCoverageDisplay = sequenceCoverageDisplay.Insert(modStringIndex, $"[{mod.Value.IdWithMotif}]");
                     }
-                    else if (mod.Value.LocationRestriction.Equals("C-terminal."))
+                    else if (mod.Value.LocationRestriction.Equals("C-terminal.") || mod.Value.LocationRestriction.Equals("3'-Terminal."))
                     {
                         sequenceCoverageDisplay = sequenceCoverageDisplay.Insert(sequenceCoverageDisplay.Length, $"-[{mod.Value.IdWithMotif}]");
                     }
@@ -656,7 +665,10 @@ namespace EngineLayer
             ProteinGroup subsetPg = new ProteinGroup(Proteins, allPeptidesForThisFile, allUniquePeptidesForThisFile)
             {
                 AllPsmsBelowOnePercentFDR = allPsmsForThisFile,
-                DisplayModsOnPeptides = DisplayModsOnPeptides
+                DisplayModsOnPeptides = DisplayModsOnPeptides,
+                // the sites seen modified anywhere in the search, not just in this file, so a site this file
+                // covers but never saw modified is reported as 0/N rather than left out
+                OccupancySitesToReport = OccupancySitesToReport
             };
 
             // Both adapters rebuild their collection on every read, so snapshot each one.

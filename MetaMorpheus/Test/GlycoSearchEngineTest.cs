@@ -52,14 +52,14 @@ namespace Test
         }
 
         /// <summary>
-        /// SelectTopCandidates must keep exactly the ids, in exactly the order, that the engine's former selection did: a stable
+        /// DescendingScoreSorter.SelectTop must keep exactly the ids, in exactly the order, that the engine's former selection did: a stable
         /// descending sort by byte score, skipping ids below the cutoff, stopping at the first id scoring below the topN-th.
         /// </summary>
         [Test]
-        public static void SelectTopCandidatesMatchesStableSortSelection()
+        public static void SelectTopMatchesStableSortSelection()
         {
             var random = new System.Random(20260914);
-            int[] counts = new int[256];
+            var sorter = new EngineLayer.Util.DescendingScoreSorter();
             var actual = new List<int> { -1 }; // must be cleared by the method
             int[] topNs = { -1, 0, 1, 2, 5, 50, 1000 };
 
@@ -98,10 +98,9 @@ namespace Test
                     expected.Add(id);
                 }
 
-                GlycoSearchEngine.SelectTopCandidates(candidateIds, scores, cutoff, topN, counts, actual);
+                sorter.SelectTop(candidateIds, new EngineLayer.Util.ScanScoringTable(scores), cutoff, topN, actual);
 
                 Assert.That(actual, Is.EqualTo(expected), $"trial {trial}, topN {topN}, cutoff {cutoff}");
-                Assert.That(counts, Is.All.EqualTo(0));
             }
         }
 
@@ -173,7 +172,8 @@ namespace Test
             double rangeWidth = scan.TheScan.MassSpectrum.Range.Width;
             double tolWidth = commonParameters.ProductMassTolerance.GetRange(1000).Width;
             double pEstimate = rangeWidth > 0 ? spectrumSize * tolWidth / rangeWidth : double.PositiveInfinity;
-            var result = (GlycoSpectralMatch)createGsmMethod.Invoke(engine, new object[] { ms2ScanWithSpecificMass.First(), 0, 0, peptide, route, oxoniumIonIntensities, localizationGraphs });
+            // the last two are the precursor mass searched and its notch: the observed mass, no offset
+            var result = (GlycoSpectralMatch)createGsmMethod.Invoke(engine, new object[] { ms2ScanWithSpecificMass.First(), 0, 0, peptide, route, oxoniumIonIntensities, localizationGraphs, scan.PrecursorMass, 0 });
 
             // Compute expected p and verify it exceeds 1 so capping behavior is exercised.
             Assert.That(pEstimate, Is.GreaterThan(1d), "Test must drive p > 1 to validate the cap.");

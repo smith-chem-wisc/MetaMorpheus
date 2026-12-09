@@ -6,7 +6,9 @@ using Proteomics.ProteolyticDigestion;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using EngineLayer.Util;
 using MassSpectrometry;
 using EngineLayer.SpectrumMatch;
 
@@ -18,6 +20,138 @@ namespace EngineLayer.GlycoSearch
         private readonly int OxoniumIon204Index = OxoniumIonReservedIndices.HexNAc204; // Check Glycan.AllOxoniumIons
         protected readonly List<GlycoSpectralMatch>[] GlobalGsms;  // Why don't we call it GlobalGsms?
 
+        /// <summary>
+        /// The threads this search draws on. A task searching several spectra files at once gives every file's engine the same
+        /// budget, so threads move from files that finish to files still searching. When unset, the search uses a budget of its own
+        /// with <see cref="CommonParameters.MaxThreadsToUsePerFile"/> threads.
+        /// </summary>
+        public Util.SearchThreadBudget ThreadBudget { get; init; }
+
+        /// <summary>
+        /// Fraction of the HexNAc 138.055 ion a custom-monosaccharide diagnostic ion must exceed to count as observed by the
+        /// oxonium filter. Applies only to custom ions; the built-in NeuAc and HexNAc(1)Hex(1) rules keep their fixed 0.02.
+        /// </summary>
+        public double CustomOxoniumThreshold { get; init; } = GlycoPeptides.DefaultCustomOxoniumThreshold;
+
+        /// <summary>
+        /// The precursor mass offsets a candidate may explain, as the Classic and Modern searches allow them: the notches of a
+        /// <see cref="DotMassDiffAcceptor"/> built by SearchTask.GetMassDiffAcceptor (OneMM, TwoMM, ThreeMM, PlusOrMinusThreeMM),
+        /// or a single-notch exact acceptor. A large glycopeptide's monoisotopic peak is small, so the precursor is often picked one
+        /// or more 13C peaks heavy. Each notch is its own hypothesis: a candidate's mass is accepted by the notch's own window, taken
+        /// from the acceptor exactly as the Classic search takes it (<see cref="NotchWindow"/>); its glycan Y ions are built from the
+        /// observed precursor mass minus the notch's offset; and the match records the notch.
+        /// Only the exact and dot acceptors are supported; an interval or open acceptor has a range rather than offsets and is rejected.
+        /// Unset, the exact acceptor for the precursor tolerance is used: only the observed precursor mass, notch 0.
+        /// </summary>
+        public MassDiffAcceptor PrecursorMassDiffAcceptor
+        {
+            get => _precursorMassDiffAcceptor;
+            init
+            {
+                _precursorMassDiffAcceptor = value;
+                NotchAcceptor = value == null ? NotchAcceptor : CheckedNotchAcceptor(value);
+                PrecursorMassOffsets = OrderedNotches(NotchAcceptor);
+                // The first pass only scores peptides no heavier than the precursor plus this margin; a negative offset means the
+                // corrected precursor, and so the peptide, can be heavier than the observed precursor by that much.
+                FirstPassMassMargin = 1 + Math.Max(0, -PrecursorMassOffsets.Min(o => o.Offset));
+            }
+        }
+        private readonly MassDiffAcceptor _precursorMassDiffAcceptor;
+
+        /// <summary> The acceptor whose notches and windows the search uses (the exact acceptor for the precursor tolerance when unset). </summary>
+        private readonly MassDiffAcceptor NotchAcceptor;
+
+        /// <summary> Every notch to search as (index among the acceptor's notches, notch ID, offset in Da), exact first. </summary>
+        private readonly (int Index, int Notch, double Offset)[] PrecursorMassOffsets;
+
+        /// <summary> How far above the observed precursor mass the first-pass scoring still accepts a peptide. </summary>
+        private readonly double FirstPassMassMargin = 1;
+
+        /// <summary>
+        /// The acceptor, if glyco search can use it: the exact acceptors (one notch at 0) and the dot acceptor (one notch per offset). An
+        /// interval or open acceptor has a range rather than offsets, so there is no corrected precursor mass to build Y ions from.
+        /// </summary>
+        internal static MassDiffAcceptor CheckedNotchAcceptor(MassDiffAcceptor acceptor)
+        {
+            if (acceptor is DotMassDiffAcceptor or SinglePpmAroundZeroSearchMode or SingleAbsoluteAroundZeroSearchMode)
+            {
+                return acceptor;
+            }
+            throw new MetaMorpheusException("Glyco search supports only an exact or isotope-offset (dot) precursor mass difference acceptor, not " + acceptor);
+        }
+
+        /// <summary> The exact acceptor for a precursor tolerance: one notch, at 0, with that tolerance. </summary>
+        internal static MassDiffAcceptor ExactAcceptorFor(Tolerance precursorTolerance)
+        {
+            return precursorTolerance is PpmTolerance
+                ? new SinglePpmAroundZeroSearchMode(precursorTolerance.Value)
+                : new SingleAbsoluteAroundZeroSearchMode(precursorTolerance.Value);
+        }
+
+        /// <summary>
+        /// The window of observed precursor masses the <paramref name="j"/>th notch accepts for a theoretical mass, and the notch ID,
+        /// taken from the acceptor exactly as ClassicSearchEngine.FindAcceptableScans takes them: the dot acceptor's own interval, or
+        /// the acceptor's intervals around the theoretical mass. Not <see cref="MassDiffAcceptor.Accepts"/>: the dot acceptor's
+        /// binary search there runs over offsets sorted by size, not by value, and can miss a negative-offset match.
+        /// </summary>
+        internal static void NotchWindow(MassDiffAcceptor acceptor, int j, double theoreticalMass, out double minimum, out double maximum, out int notch)
+        {
+            if (acceptor is DotMassDiffAcceptor dot)
+            {
+                dot.GetAllowedPrecursorMassInterval(theoreticalMass, j, out minimum, out maximum, out notch);
+                return;
+            }
+            AllowedIntervalWithNotch interval = acceptor.GetAllowedPrecursorMassIntervalsFromTheoreticalMass(theoreticalMass).ElementAt(j);
+            minimum = interval.Minimum;
+            maximum = interval.Maximum;
+            notch = interval.Notch;
+        }
+
+        /// <summary> Whether the <paramref name="j"/>th notch accepts a theoretical mass for an observed precursor mass. </summary>
+        internal static bool NotchAccepts(MassDiffAcceptor acceptor, int j, double observedMass, double theoreticalMass)
+        {
+            NotchWindow(acceptor, j, theoreticalMass, out double minimum, out double maximum, out _);
+            return observedMass >= minimum && observedMass <= maximum;
+        }
+
+        /// <summary> The (notch, offset) pairs an acceptor searches, exact first, then by size of the offset. Unset means exact (notch 0 only). </summary>
+        internal static (int Notch, double Offset)[] PrecursorMassOffsetsOf(MassDiffAcceptor acceptor)
+        {
+            return acceptor == null
+                ? new[] { (0, 0.0) }
+                : OrderedNotches(CheckedNotchAcceptor(acceptor)).Select(o => (o.Notch, o.Offset)).ToArray();
+        }
+
+        /// <summary>
+        /// Each notch's index, ID and offset. The offset is read from the notch's window around a theoretical mass: the window is the
+        /// tolerance around that mass plus the offset, symmetric, so its centre minus the mass is the offset.
+        /// </summary>
+        private static (int Index, int Notch, double Offset)[] OrderedNotches(MassDiffAcceptor acceptor)
+        {
+            const double referenceMass = 10000;
+            return Enumerable.Range(0, acceptor.NumNotches)
+                .Select(j =>
+                {
+                    NotchWindow(acceptor, j, referenceMass, out double minimum, out double maximum, out int notch);
+                    return (Index: j, Notch: notch, Offset: (minimum + maximum) / 2 - referenceMass);
+                })
+                // Exact first, then by size of the offset, so a match at the observed mass is always tried before a corrected one.
+                .OrderBy(o => Math.Abs(o.Offset)).ThenBy(o => o.Offset < 0).ToArray();
+        }
+
+        /// <summary>
+        /// A range of theoretical masses that holds every mass the notch can accept for the observed precursor mass: centred on the
+        /// observed mass minus the offset, as wide as the notch's whole window there on each side. Only for finding where to start
+        /// looking among sorted glycan masses; whether a mass is accepted is always decided by the notch's window.
+        /// </summary>
+        private (double Low, double High) TheoreticalMassRange(int notchIndex, double observedMass, double offset)
+        {
+            double corrected = observedMass - offset;
+            NotchWindow(NotchAcceptor, notchIndex, corrected, out double minimum, out double maximum, out _);
+            double width = maximum - minimum;
+            return (corrected - width, corrected + width);
+        }
+
         private GlycoSearchType GlycoSearchType;
         private readonly int TopN;              // DDA top Peak number.
         private readonly int _maxOGlycanNum;
@@ -27,7 +161,6 @@ namespace EngineLayer.GlycoSearch
         private readonly GlycanBox[] GlycanBoxes; // GlycanBoxes for glycan search.
         private readonly double[] GlycanBoxMasses; // GlycanBoxes[i].Mass, built once so each candidate peptide does not copy it.
 
-        private readonly Tolerance PrecusorSearchMode;
         private readonly MassDiffAcceptor ProductSearchMode;
 
         private readonly Indexing.FragmentIndex SecondFragmentIndex;
@@ -64,74 +197,46 @@ namespace EngineLayer.GlycoSearch
         public GlycoSearchEngine(List<GlycoSpectralMatch>[] globalCsms, Ms2ScanWithSpecificMass[] listOfSortedms2Scans, IEnumerable<IBioPolymerWithSetMods> peptideIndex,
             Indexing.FragmentIndex fragmentIndex, Indexing.FragmentIndex secondFragmentIndex, int currentPartition, CommonParameters commonParameters, List<(string fileName, CommonParameters fileSpecificParameters)> fileSpecificParameters,
              string oglycanDatabase, string nglycanDatabase, GlycoSearchType glycoSearchType, int glycoSearchTopNum, int maxOGlycanNum, bool oxoniumIonFilter, List<string> nestedIds,
-             double maxGlycanBoxMass = GlycanBox.DefaultMaximumGlycanBoxMass, List<(int Partition, int PeptideId, byte Score)>[] candidates = null)
+             double maxGlycanBoxMass = GlycanBox.DefaultMaximumGlycanBoxMass, List<(int Partition, int PeptideId, byte Score)>[] candidates = null,
+             List<(string, string)> selectedGlycans = null)
+            : this(globalCsms, listOfSortedms2Scans, peptideIndex, fragmentIndex, secondFragmentIndex, currentPartition, commonParameters, fileSpecificParameters,
+                  GlycanSearchSpace.Build(oglycanDatabase, nglycanDatabase, glycoSearchType, maxOGlycanNum, maxGlycanBoxMass, selectedGlycans),
+                  oglycanDatabase, nglycanDatabase, glycoSearchTopNum, maxOGlycanNum, oxoniumIonFilter, nestedIds, candidates)
+        {
+        }
+
+        /// <summary>
+        /// Searches with glycans and glycan boxes already built by <see cref="GlycanSearchSpace.Build"/>, so a task searching several
+        /// spectra files builds them once rather than once per file.
+        /// </summary>
+        public GlycoSearchEngine(List<GlycoSpectralMatch>[] globalCsms, Ms2ScanWithSpecificMass[] listOfSortedms2Scans, IEnumerable<IBioPolymerWithSetMods> peptideIndex,
+            Indexing.FragmentIndex fragmentIndex, Indexing.FragmentIndex secondFragmentIndex, int currentPartition, CommonParameters commonParameters, List<(string fileName, CommonParameters fileSpecificParameters)> fileSpecificParameters,
+            GlycanSearchSpace glycanSearchSpace, string oglycanDatabase, string nglycanDatabase, int glycoSearchTopNum, int maxOGlycanNum, bool oxoniumIonFilter, List<string> nestedIds,
+            List<(int Partition, int PeptideId, byte Score)>[] candidates = null)
             : base(null, listOfSortedms2Scans, peptideIndex, fragmentIndex, currentPartition, commonParameters, fileSpecificParameters, new OpenSearchMode(), 0, nestedIds)
         {
             this.PeptideIndex = peptideIndex.Cast<PeptideWithSetModifications>().ToList();
             this.Candidates = candidates;
             this.GlobalGsms = globalCsms;
-            this.GlycoSearchType = glycoSearchType;
+            this.GlycoSearchType = glycanSearchSpace.GlycoSearchType;
             this.TopN = glycoSearchTopNum;
             this._maxOGlycanNum = maxOGlycanNum;
             this.OxoniumIonFilter = oxoniumIonFilter;
             this._oglycanDatabase = oglycanDatabase;
             this._nglycanDatabase = nglycanDatabase;
             SecondFragmentIndex = secondFragmentIndex;
-            PrecusorSearchMode = commonParameters.PrecursorMassTolerance;
+            NotchAcceptor = ExactAcceptorFor(commonParameters.PrecursorMassTolerance); // replaced when PrecursorMassDiffAcceptor is set
+            PrecursorMassOffsets = OrderedNotches(NotchAcceptor);
             ProductSearchMode = new SinglePpmAroundZeroSearchMode(20); //For Oxonium ion only
 
-
-            if (glycoSearchType == GlycoSearchType.OGlycanSearch) //if we do the O-glycan search, we need to load the O-glycan database and generate the glycoBox.
-            {
-                GlycanBox.GlobalOGlycans = LoadGlycanDatabase(GlobalVariables.OGlycanDatabasePaths, _oglycanDatabase, "O-glycan", true);
-                GlycanBox.OGlycanBoxes = CheckedGlycanBoxes( //generate glycan box for O-glycan search
-                    GlycanBox.BuildOGlycanBoxes(_maxOGlycanNum, false, maxGlycanBoxMass).OrderBy(p => p.Mass).ToArray(),
-                    $"the O-glycan database '{_oglycanDatabase}'", maxGlycanBoxMass);
-                GlycanBoxes = GlycanBox.OGlycanBoxes;
-                GlycoSpectralMatch.GlycanBoxes = GlycanBoxes;
-            }
-            else if (glycoSearchType == GlycoSearchType.NGlycanSearch) //because the there is only one glycan in N-glycanpeptide, so we don't need to build the n-glycanBox here.
-            {
-                // The single N-glycan is the whole box here, so the box mass cap applies to each glycan on its own.
-                NGlycans = LoadGlycanDatabase(GlobalVariables.NGlycanDatabasePaths, _nglycanDatabase, "N-glycan", false)
-                    .Where(p => (double)p.Mass / 1E5 <= maxGlycanBoxMass).OrderBy(p => p.Mass).ToArray();
-                // LoadGlycanDatabase refused an empty file, but the cap can still empty it here, and the search
-                // would then skip every scan and report nothing. The O and N+O paths refuse this in
-                // CheckedGlycanBoxes; this is the same refusal for the path that builds no boxes.
-                if (NGlycans.Length == 0)
-                {
-                    throw new MetaMorpheusException(
-                        $"No glycan in the N-glycan database '{_nglycanDatabase}' is within the maximum glycan box mass of {maxGlycanBoxMass} Da, " +
-                        "so there is nothing to search for. Raise that maximum, or choose a database of lighter glycans.");
-                }
-                //TO THINK: Glycan Decoy database.
-                //DecoyGlycans = Glycan.BuildTargetDecoyGlycans(NGlycans);
-            }
-            else if (glycoSearchType == GlycoSearchType.N_O_GlycanSearch) //search both N-glycan and O-glycan is still not tested and build completely yet.
-            {
-                GlycanBox.GlobalOGlycans = LoadGlycanDatabase(GlobalVariables.OGlycanDatabasePaths, _oglycanDatabase, "O-glycan", true);
-                GlycanBox.GlobalNGlycans = new Dictionary<int, Glycan>();
-                // For N-glycan, we use negative index to distinguish with O-glycan.
-                var nGlycans = LoadGlycanDatabase(GlobalVariables.NGlycanDatabasePaths, _nglycanDatabase, "N-glycan", false).OrderBy(p => p.Mass);
-                int indexForNGlycan = -1;
-                foreach (var nGlycan in nGlycans)
-                {
-                    GlycanBox.GlobalNGlycans.Add(indexForNGlycan, nGlycan);
-                    indexForNGlycan--;
-                }
-
-                GlycanBox.NOGlycanBoxes = CheckedGlycanBoxes(
-                    GlycanBox.BuildNOGlycanBoxes(_maxOGlycanNum, false, maxGlycanBoxMass).OrderBy(p => p.Mass).ToArray(),
-                    $"the O-glycan database '{_oglycanDatabase}' and the N-glycan database '{_nglycanDatabase}'", maxGlycanBoxMass);
-                GlycanBoxes = GlycanBox.NOGlycanBoxes;
-                GlycoSpectralMatch.GlycanBoxes = GlycanBoxes;
-                //TO THINK: Glycan Decoy database.
-                //DecoyGlycans = Glycan.BuildTargetDecoyGlycans(NGlycans);
-            }
-
-            GlycanBoxMasses = GlycanBoxes?.Select(p => p.Mass).ToArray();
-            NGlycanMasses = NGlycans?.Select(p => (double)p.Mass / 1E5).ToArray();
+            GlycanBoxes = glycanSearchSpace.GlycanBoxes;
+            NGlycans = glycanSearchSpace.NGlycans;
+            GlycanBoxMasses = glycanSearchSpace.GlycanBoxMasses;
+            NGlycanMasses = glycanSearchSpace.NGlycanMasses;
         }
+
+        /// <summary> The engine's warning channel, for <see cref="GlycanSearchSpace.Build"/>, which loads the glycan databases outside any engine. </summary>
+        internal static void WarnGlycanDatabase(string message) => WarnStatic(message);
 
         /// <summary>
         /// Resolves a glycan database by file name and loads it, failing with something the user can act on.
@@ -142,7 +247,7 @@ namespace EngineLayer.GlycoSearch
         /// <list type="bullet">
         ///   <item><description>
         ///     a selected file that is no longer in the folder threw from the <c>.First()</c> on the path
-        ///     lookup, here in the constructor;
+        ///     lookup, while the search was being set up;
         ///   </description></item>
         ///   <item><description>
         ///     a database holding no glycans built an EMPTY box array without complaint, and then threw much
@@ -153,7 +258,12 @@ namespace EngineLayer.GlycoSearch
         /// An empty database is now rejected up front, which matters more since a user can be handed one: a
         /// freshly seeded custom database is all banner and no glycans until they add some.
         /// </remarks>
-        private static Glycan[] LoadGlycanDatabase(List<string> databasePaths, string databaseFileName, string kind, bool isOGlycan)
+        /// <param name="warn">
+        /// Where the loader's per-line warnings go. <see cref="GlycanSearchSpace.Build"/> passes
+        /// <see cref="WarnGlycanDatabase"/>, the engine's warning channel; a caller reading the database a second
+        /// time, as GlycoSearchTask does to report on a selection, passes null so the same warnings are not raised twice.
+        /// </param>
+        public static Glycan[] LoadGlycanDatabase(List<string> databasePaths, string databaseFileName, string kind, bool isOGlycan, System.Action<string> warn = null)
         {
             string path = databasePaths.FirstOrDefault(p => System.IO.Path.GetFileName(p) == databaseFileName);
             if (path == null)
@@ -162,7 +272,7 @@ namespace EngineLayer.GlycoSearch
                     $"The {kind} database '{databaseFileName}' was not found. Available: {string.Join(", ", databasePaths.Select(System.IO.Path.GetFileName))}.");
             }
 
-            Glycan[] glycans = GlycanDatabase.LoadGlycan(path, true, isOGlycan, WarnStatic).ToArray();
+            Glycan[] glycans = GlycanDatabase.LoadGlycan(path, true, isOGlycan, warn).ToArray();
             if (glycans.Length == 0)
             {
                 throw new MetaMorpheusException(
@@ -185,7 +295,7 @@ namespace EngineLayer.GlycoSearch
         /// from <c>GlycanBoxes.First().Mass</c> inside the parallel search loop. The N-glycan branch builds
         /// no boxes, so it cannot come through here; it makes the same refusal itself, right after its mass filter.
         /// </remarks>
-        private static GlycanBox[] CheckedGlycanBoxes(GlycanBox[] boxes, string databaseDescription, double maxGlycanBoxMass)
+        internal static GlycanBox[] CheckedGlycanBoxes(GlycanBox[] boxes, string databaseDescription, double maxGlycanBoxMass)
         {
             if (boxes.Length == 0)
             {
@@ -197,7 +307,7 @@ namespace EngineLayer.GlycoSearch
             return boxes;
         }
 
-        private Glycan[] NGlycans { get; }
+        internal Glycan[] NGlycans { get; } // internal so a test can see what an N-glycan search will score against
         private double[] NGlycanMasses { get; } // NGlycans[i].Mass in Da, built once so each candidate peptide does not copy it.
         //private Glycan[] DecoyGlycans { get; }
 
@@ -217,32 +327,34 @@ namespace EngineLayer.GlycoSearch
                 return SecondRoundSearch();
             }
 
-            double progress = 0;
-            int oldPercentProgress = 0;
-            ReportProgress(new ProgressEventArgs(oldPercentProgress, "Performing crosslink search... " + CurrentPartition + "/" + CommonParameters.TotalPartitions, NestedIds));
+            // Counted exactly across threads, and each percent announced once, by whichever thread moves the mark (as IndexingEngine does).
+            long scansSearched = 0;
+            int lastPercentReported = 0;
+            ReportProgress(new ProgressEventArgs(lastPercentReported, "Performing crosslink search... " + CurrentPartition + "/" + CommonParameters.TotalPartitions, NestedIds));
 
             byte byteScoreCutoff = (byte)CommonParameters.ScoreCutoff;
 
-            int maxThreadsPerFile = CommonParameters.MaxThreadsToUsePerFile;  // MaxThreads = deafult is 7.
-            int[] threads = Enumerable.Range(0, maxThreadsPerFile).ToArray(); // We can do the parallel search on different threads
-            Parallel.ForEach(threads, (scanIndex) =>
+            // Each worker takes the next unsearched scan until none are left or its thread is wanted by another file searching at the
+            // same time. Results go to each scan's own slot, so which thread searched a scan does not change them.
+            var threadBudget = ThreadBudget ?? new Util.SearchThreadBudget(CommonParameters.MaxThreadsToUsePerFile);
+            threadBudget.Run(ListOfSortedMs2Scans.Length, nextScan =>
             {
-                byte[] scoringTable = new byte[PeptideIndex.Count];
+                var scoringTable = new ScanScoringTable(PeptideIndex.Count, UseStampedScoringTable);
                 List<int> idsOfPeptidesPossiblyObserved = new List<int>();
 
-                byte[] secondScoringTable = new byte[PeptideIndex.Count]; // We didn't use that right now.
+                var secondScoringTable = new ScanScoringTable(PeptideIndex.Count, UseStampedScoringTable); // We didn't use that right now.
                 List<int> childIdsOfPeptidesPossiblyObserved = new List<int>();
+                var scoreSorter = new DescendingScoreSorter();
 
                 List<int> idsOfPeptidesTopN = new List<int>();
-                int[] candidateCountsByScore = new int[byte.MaxValue + 1];
 
-                for (; scanIndex < ListOfSortedMs2Scans.Length; scanIndex += maxThreadsPerFile)
+                for (int scanIndex = nextScan(); scanIndex >= 0; scanIndex = nextScan())
                 {
                     // Stop loop if canceled
                     if (GlobalVariables.StopLoops) { return; }
 
                     // empty the scoring table to score the new scan (conserves memory compared to allocating a new array)
-                    Array.Clear(scoringTable, 0, scoringTable.Length);
+                    scoringTable.BeginScan();
                     idsOfPeptidesPossiblyObserved.Clear();
                     idsOfPeptidesTopN.Clear();
 
@@ -251,8 +363,8 @@ namespace EngineLayer.GlycoSearch
                     // get fragment bins for this scan 
                     List<int> allBinsToSearch = GetBinsToSearch(scan, FragmentIndex, CommonParameters.DissociationType);
                   
-                    //Limit the high bound limitation, here assume it is possible to has max 3 Da shift. This allows for correcting precursor in the future.
-                    var high_bound_limitation = scan.PrecursorMass + 1;
+                    // Only peptides no heavier than the precursor plus FirstPassMassMargin: 1 Da, plus the largest negative precursor mass offset.
+                    var high_bound_limitation = scan.PrecursorMass + FirstPassMassMargin;
 
                     // first-pass scoring
                     IndexedScoring(FragmentIndex, allBinsToSearch, scoringTable, byteScoreCutoff, idsOfPeptidesPossiblyObserved, scan.PrecursorMass, Double.NegativeInfinity, high_bound_limitation, base.PeptideIndex, MassDiffAcceptor, 0, CommonParameters.DissociationType);
@@ -287,13 +399,13 @@ namespace EngineLayer.GlycoSearch
                     // filtering the peptides candidate with the cufoff and limit the topN peptides.
                     if (idsOfPeptidesPossiblyObserved.Any())
                     {
-                        SelectTopCandidates(idsOfPeptidesPossiblyObserved, scoringTable, byteScoreCutoff, TopN, candidateCountsByScore, idsOfPeptidesTopN);
+                        scoreSorter.SelectTop(idsOfPeptidesPossiblyObserved, scoringTable, byteScoreCutoff, TopN, idsOfPeptidesTopN);
 
                         List<GlycoSpectralMatch> gsms = MatchCandidates(scan, idsOfPeptidesTopN, scanIndex, (int)byteScoreCutoff, null);
 
                         if (gsms.Count == 0)
                         {
-                            progress++;
+                            Interlocked.Increment(ref scansSearched);
                             continue;
                         }
 
@@ -302,12 +414,12 @@ namespace EngineLayer.GlycoSearch
                     }
 
                     // report search progress
-                    progress++;
-                    var percentProgress = (int)((progress / ListOfSortedMs2Scans.Length) * 100);
+                    long searched = Interlocked.Increment(ref scansSearched);
+                    int percentProgress = (int)(searched * 100 / ListOfSortedMs2Scans.Length);
+                    int lastPercent = Volatile.Read(ref lastPercentReported);
 
-                    if (percentProgress > oldPercentProgress)
+                    if (percentProgress > lastPercent && Interlocked.CompareExchange(ref lastPercentReported, percentProgress, lastPercent) == lastPercent)
                     {
-                        oldPercentProgress = percentProgress;
                         ReportProgress(new ProgressEventArgs(percentProgress, "Performing glyco search... " + CurrentPartition + "/" + CommonParameters.TotalPartitions, NestedIds));
                     }   //percentProgress = 100, "Performing glyco search...1/1", NestedIds = 3.
                 }
@@ -333,16 +445,16 @@ namespace EngineLayer.GlycoSearch
             int[] threads = Enumerable.Range(0, maxThreadsPerFile).ToArray();
             Parallel.ForEach(threads, (scanIndex) =>
             {
-                byte[] scoringTable = new byte[PeptideIndex.Count];
+                var scoringTable = new ScanScoringTable(PeptideIndex.Count, UseStampedScoringTable);
                 List<int> idsOfPeptidesPossiblyObserved = new List<int>();
                 List<int> idsOfPeptidesTopN = new List<int>();
-                int[] candidateCountsByScore = new int[byte.MaxValue + 1];
+                var scoreSorter = new DescendingScoreSorter();
 
                 for (; scanIndex < ListOfSortedMs2Scans.Length; scanIndex += maxThreadsPerFile)
                 {
                     if (GlobalVariables.StopLoops) { return; }
 
-                    Array.Clear(scoringTable, 0, scoringTable.Length);
+                    scoringTable.BeginScan();
                     idsOfPeptidesPossiblyObserved.Clear();
                     idsOfPeptidesTopN.Clear();
 
@@ -350,14 +462,14 @@ namespace EngineLayer.GlycoSearch
                     List<int> allBinsToSearch = GetBinsToSearch(scan, FragmentIndex, CommonParameters.DissociationType);
 
                     // same bound as the single-pass search in RunSpecific
-                    var high_bound_limitation = scan.PrecursorMass + 1;
+                    var high_bound_limitation = scan.PrecursorMass + FirstPassMassMargin;
                     IndexedScoring(FragmentIndex, allBinsToSearch, scoringTable, byteScoreCutoff, idsOfPeptidesPossiblyObserved, scan.PrecursorMass, Double.NegativeInfinity, high_bound_limitation, base.PeptideIndex, MassDiffAcceptor, 0, CommonParameters.DissociationType);
 
                     if (idsOfPeptidesPossiblyObserved.Any())
                     {
                         // Cutting this partition to TopN first cannot lose a global survivor: a partition's TopN-th
                         // score is never above the database's, so anything at or above the database's is kept here.
-                        SelectTopCandidates(idsOfPeptidesPossiblyObserved, scoringTable, byteScoreCutoff, TopN, candidateCountsByScore, idsOfPeptidesTopN);
+                        scoreSorter.SelectTop(idsOfPeptidesPossiblyObserved, scoringTable, byteScoreCutoff, TopN, idsOfPeptidesTopN);
 
                         if (idsOfPeptidesTopN.Count > 0)
                         {
@@ -441,9 +553,9 @@ namespace EngineLayer.GlycoSearch
         }
 
         /// <summary>
-        /// The same cut as <see cref="SelectTopCandidates"/>, applied to candidates pooled from several partitions. The sort
+        /// The same cut as <see cref="DescendingScoreSorter.SelectTop"/>, applied to candidates pooled from several partitions. The sort
         /// is stable, so equal scores stay in the order they were added: partition order, then the order
-        /// SelectTopCandidates produced within a partition.
+        /// SelectTop produced within a partition.
         /// </summary>
         internal static List<(int Partition, int PeptideId, byte Score)> KeepGlobalTopN(List<(int Partition, int PeptideId, byte Score)> candidates, int topN)
         {
@@ -485,62 +597,6 @@ namespace EngineLayer.GlycoSearch
             }
 
             Add2GlobalGsms(ref gsms, scanIndex);
-        }
-
-        /// <summary>
-        /// Keeps the candidate peptides worth matching: every id scoring at least <paramref name="scoreCutoff"/>, cut after the
-        /// <paramref name="topN"/>th best but keeping all ids tied with it, written to <paramref name="topCandidates"/> from highest score
-        /// to lowest and, within a score, in the order the ids were observed. That is exactly what a stable descending sort by score,
-        /// stopped below the topN-th score, produces. Scores are bytes, so counting them replaces sorting the whole candidate list, which
-        /// can run to hundreds of thousands of ids per scan when only 50 are kept.
-        /// </summary>
-        /// <param name="countsByScore"> Scratch space of length 256, reused across scans. Left zeroed. </param>
-        /// <param name="topCandidates"> Cleared and filled. </param>
-        internal static void SelectTopCandidates(List<int> candidateIds, byte[] scores, int scoreCutoff, int topN, int[] countsByScore, List<int> topCandidates)
-        {
-            topCandidates.Clear();
-            foreach (int id in candidateIds)
-            {
-                countsByScore[scores[id]]++;
-            }
-
-            // The lowest score kept: the score of the topN-th best candidate, or the cutoff when there are fewer than topN.
-            int lowestKeptScore = Math.Max(scoreCutoff, 0);
-            if (topN > 0)
-            {
-                int atOrAbove = 0;
-                for (int score = byte.MaxValue; score >= lowestKeptScore; score--)
-                {
-                    atOrAbove += countsByScore[score];
-                    if (atOrAbove >= topN)
-                    {
-                        lowestKeptScore = score;
-                        break;
-                    }
-                }
-            }
-
-            // Where each kept score's ids start in the output, highest score first.
-            int kept = 0;
-            for (int score = byte.MaxValue; score >= lowestKeptScore; score--)
-            {
-                int count = countsByScore[score];
-                countsByScore[score] = kept;
-                kept += count;
-            }
-
-            System.Runtime.InteropServices.CollectionsMarshal.SetCount(topCandidates, kept);
-            var output = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(topCandidates);
-            foreach (int id in candidateIds)
-            {
-                int score = scores[id];
-                if (score >= lowestKeptScore)
-                {
-                    output[countsByScore[score]++] = id;
-                }
-            }
-
-            Array.Clear(countsByScore);
         }
 
         private void Add2GlobalGsms(ref List<GlycoSpectralMatch> gsms, int scanIndex)
@@ -595,7 +651,10 @@ namespace EngineLayer.GlycoSearch
         }
 
         //For FindOGlycan, generate the gsms for O-glycan search
-        private GlycoSpectralMatch CreateGsm(Ms2ScanWithSpecificMass theScan, int scanIndex, int rank, PeptideWithSetModifications peptide, Route localization, double[] oxoniumIonIntensities, List<LocalizationGraph> localizationGraphs)
+        /// <param name="precursorMass"> The precursor mass this match explains: the observed one minus the offset of <paramref name="notch"/>. </param>
+        /// <param name="notch"> The precursor mass offset's notch (0 when the observed precursor mass is used as is). </param>
+        private GlycoSpectralMatch CreateGsm(Ms2ScanWithSpecificMass theScan, int scanIndex, int rank, PeptideWithSetModifications peptide, Route localization, double[] oxoniumIonIntensities, List<LocalizationGraph> localizationGraphs,
+            double precursorMass, int notch)
         {
             var peptideWithMod = GlycoPeptides.OGlyGetTheoreticalPeptide(localization, peptide);
 
@@ -609,7 +668,7 @@ namespace EngineLayer.GlycoSearch
                 .FirstOrDefault(g => g.Type == GlycanType.N_glycan && g.HasIons);
             if (nGlycan != null)
             {
-                fragmentsForEachGlycoPeptide.AddRange(GlycoPeptides.GetGlycanYIons(theScan.PrecursorMass, nGlycan));
+                fragmentsForEachGlycoPeptide.AddRange(GlycoPeptides.GetGlycanYIons(precursorMass, nGlycan));
             }
 
             var matchedIons = MatchFragmentIons(theScan, fragmentsForEachGlycoPeptide, CommonParameters);
@@ -659,7 +718,7 @@ namespace EngineLayer.GlycoSearch
 
             }
 
-            var psmGlyco = new GlycoSpectralMatch(peptideWithMod, 0, PeptideScore, scanIndex, theScan, CommonParameters, matchedIons);
+            var psmGlyco = new GlycoSpectralMatch(peptideWithMod, notch, PeptideScore, scanIndex, theScan, CommonParameters, matchedIons);
 
             //TO DO: This p is from childScan p, it works for HCD-pd-EThcD, which may not work for other type.
             psmGlyco.ScanInfo_p = p > 1? 1 : p;
@@ -701,7 +760,8 @@ namespace EngineLayer.GlycoSearch
         /// <param name="theScanBestPeptide"> The peptide candidate </param>
         /// <param name="ind"></param>
         /// <param name="possibleMatches"> The space to store the gsms </param>
-        private void FindSingle(Ms2ScanWithSpecificMass theScan, int scanIndex, int scoreCutOff, PeptideWithSetModifications theScanBestPeptide, int ind, ref List<GlycoSpectralMatch> possibleMatches)
+        /// <param name="notch"> The precursor mass offset's notch the peptide mass matched at. </param>
+        private void FindSingle(Ms2ScanWithSpecificMass theScan, int scanIndex, int scoreCutOff, PeptideWithSetModifications theScanBestPeptide, int ind, ref List<GlycoSpectralMatch> possibleMatches, int notch)
         {
             List<Product> products = new List<Product>();
             theScanBestPeptide.Fragment(CommonParameters.DissociationType, FragmentationTerminus.Both, products);
@@ -710,7 +770,7 @@ namespace EngineLayer.GlycoSearch
 
             if (score > scoreCutOff)
             {
-                var psmCrossSingle = new GlycoSpectralMatch(theScanBestPeptide, 0, score, scanIndex, theScan, CommonParameters, matchedFragmentIons);
+                var psmCrossSingle = new GlycoSpectralMatch(theScanBestPeptide, notch, score, scanIndex, theScan, CommonParameters, matchedFragmentIons);
                 psmCrossSingle.Rank = ind;
 
                 possibleMatches.Add(psmCrossSingle);
@@ -728,15 +788,28 @@ namespace EngineLayer.GlycoSearch
         /// <param name="possibleGlycanMassLow"> The precursor mass </param>
         /// <param name="oxoniumIonIntensities"></param>
         /// <param name="possibleMatches"> The space to store the gsms </param>
-        private void FindOGlycan(Ms2ScanWithSpecificMass theScan, int scanIndex, int scoreCutOff, PeptideWithSetModifications theScanBestPeptide, int ind, double possibleGlycanMassLow, double[] oxoniumIonIntensities, ref List<GlycoSpectralMatch> possibleMatches)
+        /// <param name="precursorMass"> The observed precursor mass minus the offset of <paramref name="notch"/>; glycan masses that fit are
+        /// decided by the notch's own window, this mass is what the fragments of the match are built from. </param>
+        /// <param name="notch"> The precursor mass offset's notch (0 when the observed precursor mass is used as is). </param>
+        /// <param name="notchIndex"> The notch's index among the acceptor's notches. </param>
+        private void FindOGlycan(Ms2ScanWithSpecificMass theScan, int scanIndex, int scoreCutOff, PeptideWithSetModifications theScanBestPeptide, int ind, double possibleGlycanMassLow, double[] oxoniumIonIntensities, ref List<GlycoSpectralMatch> possibleMatches,
+            double precursorMass, int notch, int notchIndex)
         {
             // The glycanBoxes will be filtered by the oxonium ions. If the oxonium ions don't make sense, we will remove the glycanBox.
 
+            // Whether this notch accepts the peptide carrying the glycan box at index i, for the observed precursor mass.
+            bool BoxFits(int i) => NotchAccepts(NotchAcceptor, notchIndex, theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass + GlycanBoxes[i].Mass);
 
             int iDLow = GlycoPeptides.BinarySearchGetIndex(GlycanBoxMasses, possibleGlycanMassLow); // try to find the index that closet match to the "possibleGlycanMassLow" within the glycanBox
 
+            // possibleGlycanMassLow is a little below the lightest mass that can fit, so step over boxes still too light.
+            while (iDLow < GlycanBoxes.Length && !BoxFits(iDLow) && theScanBestPeptide.MonoisotopicMass + GlycanBoxes[iDLow].Mass < precursorMass)
+            {
+                iDLow++;
+            }
+
             // No glycan box fits the precursor: nothing below would run, so skip the site search and fragmentation altogether.
-            if (iDLow >= GlycanBoxes.Length || !PrecusorSearchMode.Within(theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass + GlycanBoxes[iDLow].Mass))
+            if (iDLow >= GlycanBoxes.Length || !BoxFits(iDLow))
             {
                 return;
             }
@@ -798,9 +871,9 @@ namespace EngineLayer.GlycoSearch
             string[] modPosMotifs = modPos.Values.ToArray();
             GlycoPeptides.SiteFragmentMasses[] siteFragments = null;
 
-            while (iDLow < GlycanBoxes.Length && (PrecusorSearchMode.Within(theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass + GlycanBoxes[iDLow].Mass))) // verify the glycan mass is invaild (within the range and match with mass shift)
+            while (iDLow < GlycanBoxes.Length && BoxFits(iDLow)) // the boxes that fit are consecutive in the mass-sorted list
             {
-                if (OxoniumIonFilter && !GlycoPeptides.DiagonsticFilter(oxoniumIonIntensities, GlycanBoxes[iDLow])) // if the filter is turned on, we need to check does the oxoiums make sense.
+                if (OxoniumIonFilter && !GlycoPeptides.DiagonsticFilter(oxoniumIonIntensities, GlycanBoxes[iDLow], CustomOxoniumThreshold)) // if the filter is turned on, we need to check does the oxoiums make sense.
                 {
                     iDLow++; // if the oxonium ions don't make sense (there is no 204, or without their diagnostic ion), we can skip this glycan.
                     continue;
@@ -833,7 +906,7 @@ namespace EngineLayer.GlycoSearch
                 var firstPath = LocalizationGraph.GetFirstPath(localizationGraphs[0].array, localizationGraphs[0].ChildModBoxes); //Get the first path from the localization graph.
                 var localizationCandidate = LocalizationGraph.GetLocalizedPath(localizationGraphs[0], firstPath); //Get the route of the localization from the first path inforation
 
-                var psmGlyco = CreateGsm(theScan, scanIndex, ind, theScanBestPeptide, localizationCandidate, oxoniumIonIntensities, localizationGraphs); //Create the glycoSpectralMatch
+                var psmGlyco = CreateGsm(theScan, scanIndex, ind, theScanBestPeptide, localizationCandidate, oxoniumIonIntensities, localizationGraphs, precursorMass, notch); //Create the glycoSpectralMatch
 
                 if (psmGlyco.Score > scoreCutOff)
                 {
@@ -879,7 +952,12 @@ namespace EngineLayer.GlycoSearch
             return theScan.ChildScans.First();
         }
 
-        private void FindNGlycan(Ms2ScanWithSpecificMass theScan, int scanIndex, int scoreCutOff, PeptideWithSetModifications theScanBestPeptide, int ind, double possibleGlycanMassLow, double[] oxoniumIonIntensities, ref List<GlycoSpectralMatch> possibleMatches)
+        /// <param name="precursorMass"> The observed precursor mass minus the offset of <paramref name="notch"/>. The glycan Y ions are
+        /// built from it, so a corrected precursor also corrects them; which glycans fit is decided by the notch's own window. </param>
+        /// <param name="notch"> The precursor mass offset's notch (0 when the observed precursor mass is used as is). </param>
+        /// <param name="notchIndex"> The notch's index among the acceptor's notches. </param>
+        private void FindNGlycan(Ms2ScanWithSpecificMass theScan, int scanIndex, int scoreCutOff, PeptideWithSetModifications theScanBestPeptide, int ind, double possibleGlycanMassLow, double[] oxoniumIonIntensities, ref List<GlycoSpectralMatch> possibleMatches,
+            double precursorMass, int notch, int notchIndex)
         {
             List<int> modPos_Nxs = GlycoSpectralMatch.GetPossibleModSites(theScanBestPeptide, new string[] { "Nxs" }).Select(p => p.Key).ToList();
             List<int> modPos_Nxt = GlycoSpectralMatch.GetPossibleModSites(theScanBestPeptide, new string[] { "Nxt" }).Select(p => p.Key).ToList();
@@ -888,8 +966,16 @@ namespace EngineLayer.GlycoSearch
                 return;
             }
 
+            // Whether this notch accepts the peptide carrying the N-glycan at index i, for the observed precursor mass.
+            bool GlycanFits(int i) => NotchAccepts(NotchAcceptor, notchIndex, theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass + (double)NGlycans[i].Mass / 1E5);
+
             int iDLow = GlycoPeptides.BinarySearchGetIndex(NGlycanMasses, possibleGlycanMassLow);
-            while (iDLow < NGlycans.Length && PrecusorSearchMode.Within(theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass + (double)NGlycans[iDLow].Mass / 1E5))
+            // possibleGlycanMassLow is a little below the lightest mass that can fit, so step over glycans still too light.
+            while (iDLow < NGlycans.Length && !GlycanFits(iDLow) && theScanBestPeptide.MonoisotopicMass + (double)NGlycans[iDLow].Mass / 1E5 < precursorMass)
+            {
+                iDLow++;
+            }
+            while (iDLow < NGlycans.Length && GlycanFits(iDLow)) // the glycans that fit are consecutive in the mass-sorted list
             {
                 double bestLocalizedScore = scoreCutOff;
                 int bestSite = 0;
@@ -903,6 +989,14 @@ namespace EngineLayer.GlycoSearch
                     iDLow++;
                     continue; // if there is no possible glycosylation site, we can skip this glycan.
                 }
+                // The same strict custom-oxonium gate O and N+O searches apply per glycan box, applied here per N-glycan.
+                // Only the custom-ion rule: the built-in NeuAc/HexHexNAc rules of DiagonsticFilter were never part of
+                // N-search, and OxoniumIonFilt is on by default, so adding them would change every existing N-search.
+                if (OxoniumIonFilter && !GlycoPeptides.CustomOxoniumFilter(oxoniumIonIntensities, NGlycans[iDLow].Kind, CustomOxoniumThreshold))
+                {
+                    iDLow++;
+                    continue;
+                }
 
                 foreach (int possibleSite in modPos)
                 {
@@ -911,12 +1005,16 @@ namespace EngineLayer.GlycoSearch
                     List<Product> theoreticalProducts = new List<Product>();
                     testPeptide.Fragment(CommonParameters.DissociationType, FragmentationTerminus.Both, theoreticalProducts);
                     theoreticalProducts = theoreticalProducts.Where(p => p.ProductType != ProductType.M).ToList();
-                    theoreticalProducts.AddRange(GlycoPeptides.GetGlycanYIons(theScan.PrecursorMass, NGlycans[iDLow]));
+                    theoreticalProducts.AddRange(GlycoPeptides.GetGlycanYIons(precursorMass, NGlycans[iDLow]));
 
                     //TO DO: the current MatchFragmentIons only match one charge states.
                     var matchedIons = MatchFragmentIons(theScan, theoreticalProducts, CommonParameters);
 
-                    if (!GlycoPeptides.ScanTrimannosylCoreFilter(matchedIons, NGlycans[iDLow]))
+                    // The core Y ions are heavy and often multiply charged, so the deconvolution can miss them; when the matched ions fail
+                    // the core rule, the two base cores (Y* and Y1) may still be found as raw peaks at any charge up to the precursor's.
+                    if (!GlycoPeptides.ScanTrimannosylCoreFilter(matchedIons, NGlycans[iDLow])
+                        && !GlycoPeptides.BaseCoresInRawPeaks(theScan, theScanBestPeptide.MonoisotopicMass, matchedIons, NGlycans[iDLow], CommonParameters.ProductMassTolerance,
+                            CommonParameters.ProductDeconvolutionParameters.MaxAssumedChargeState))
                     {
                         continue;
                     }
@@ -935,7 +1033,7 @@ namespace EngineLayer.GlycoSearch
 
                 if (peptideWithSetModifications[0] != null)
                 {
-                    var psmGlyco = new GlycoSpectralMatch(peptideWithSetModifications[0], 0, bestLocalizedScore, scanIndex, theScan, CommonParameters, bestMatchedIons);
+                    var psmGlyco = new GlycoSpectralMatch(peptideWithSetModifications[0], notch, bestLocalizedScore, scanIndex, theScan, CommonParameters, bestMatchedIons);
                     psmGlyco.NGlycan = new List<Glycan> { NGlycans[iDLow] };
                     psmGlyco.GlycanScore = CalculatePeptideScore(theScan.TheScan, bestMatchedIons.Where(p => p.NeutralTheoreticalProduct.ProductType == ProductType.M).ToList());
                     psmGlyco.DiagnosticIonScore = CalculatePeptideScore(theScan.TheScan, bestMatchedIons.Where(p => p.NeutralTheoreticalProduct.ProductType == ProductType.D).ToList());
@@ -970,36 +1068,43 @@ namespace EngineLayer.GlycoSearch
                 var theScanBestPeptide = PeptideIndex[idsOfPeptidesPossiblyObserved[ind]];
                 int rank = ranks?[ind] ?? ind;
 
-                //Considering coisolation, it doesn't mean it must from a glycopeptide even the scan contains oxonium ions.
-                if (PrecusorSearchMode.Within(theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass))
+                // Each notch is its own hypothesis: a mass is accepted by the notch's window, and the precursor mass the match explains
+                // (what its glycan Y ions are built from) is the observed one minus the notch's offset.
+                foreach (var (notchIndex, notch, offset) in PrecursorMassOffsets)
                 {
-                    FindSingle(theScan, scanIndex, scoreCutOff, theScanBestPeptide, rank, ref possibleMatches);
+                    double precursorMass = theScan.PrecursorMass - offset;
+
+                    //Considering coisolation, it doesn't mean it must from a glycopeptide even the scan contains oxonium ions.
+                    if (NotchAccepts(NotchAcceptor, notchIndex, theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass))
+                    {
+                        FindSingle(theScan, scanIndex, scoreCutOff, theScanBestPeptide, rank, ref possibleMatches, notch);
+                    }
+                    else
+                    {
+                        //Filter by glycanBoxes mass difference: a range holding every glycan mass this notch can accept.
+                        var (theoreticalLow, theoreticalHigh) = TheoreticalMassRange(notchIndex, theScan.PrecursorMass, offset);
+                        var possibleGlycanMassLow = theoreticalLow - theScanBestPeptide.MonoisotopicMass;
+
+                        var possibleGlycanMassHigh = theoreticalHigh - theScanBestPeptide.MonoisotopicMass;
+
+                        if (NGlycans.Length == 0 || possibleGlycanMassHigh < (double)NGlycans.First().Mass/1E5 || possibleGlycanMassLow > (double)NGlycans.Last().Mass/1E5)
+                        {
+                            continue;
+                        }
+
+                        //Filter by OxoniumIon. The intensities depend on the scan alone, so they are read once per scan.
+                        oxoniumIonIntensities ??= GlycoPeptides.ScanOxoniumIonFilter(theScan, ProductSearchMode);
+
+                        //The oxoniumIonIntensities is related with Glycan.AllOxoniumIons (the [9] is 204). A spectrum needs to have 204.0867 to be considered as a glycopeptide for now.
+                        if (OxoniumIonFilter && oxoniumIonIntensities[OxoniumIon204Index] == 0)
+                        {
+                            continue;
+                        }
+
+                        //Find N-Glycan
+                        FindNGlycan(theScan, scanIndex, scoreCutOff, theScanBestPeptide, rank, possibleGlycanMassLow, oxoniumIonIntensities, ref possibleMatches, precursorMass, notch, notchIndex);
+                    }
                 }
-                else
-                {
-                    //Filter by glycanBoxes mass difference.
-                    var possibleGlycanMassLow = PrecusorSearchMode.GetMinimumValue(theScan.PrecursorMass) - theScanBestPeptide.MonoisotopicMass;
-
-                    var possibleGlycanMassHigh = PrecusorSearchMode.GetMaximumValue(theScan.PrecursorMass) - theScanBestPeptide.MonoisotopicMass;
-
-                    if (NGlycans.Length == 0 || possibleGlycanMassHigh < (double)NGlycans.First().Mass/1E5 || possibleGlycanMassLow > (double)NGlycans.Last().Mass/1E5)
-                    {
-                        continue;
-                    }
-
-                    //Filter by OxoniumIon. The intensities depend on the scan alone, so they are read once per scan.
-                    oxoniumIonIntensities ??= GlycoPeptides.ScanOxoniumIonFilter(theScan, ProductSearchMode);
-
-                    //The oxoniumIonIntensities is related with Glycan.AllOxoniumIons (the [9] is 204). A spectrum needs to have 204.0867 to be considered as a glycopeptide for now.
-                    if (OxoniumIonFilter && oxoniumIonIntensities[OxoniumIon204Index] == 0)
-                    {
-                        continue;
-                    }
-
-                    //Find N-Glycan 
-                    FindNGlycan(theScan, scanIndex, scoreCutOff, theScanBestPeptide, rank, possibleGlycanMassLow, oxoniumIonIntensities, ref possibleMatches);
-
-                }             
             }
 
             if (possibleMatches.Count != 0)
@@ -1033,33 +1138,41 @@ namespace EngineLayer.GlycoSearch
                 var theScanBestPeptide = PeptideIndex[idsOfPeptidesPossiblyObserved[ind]]; // Get the peptide from the candidate list.
                 int rank = ranks?[ind] ?? ind; // position in the TopN cut, which for a partitioned search spans every partition
 
-                if (PrecusorSearchMode.Within(theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass)) // If the peptide mass is indentical to the precursor mass (or within the tolerance), we can directly search the glycopeptide.
+                // Each notch is its own hypothesis: a mass is accepted by the notch's window, and the precursor mass the match explains
+                // (what its fragments are built from) is the observed one minus the notch's offset.
+                foreach (var (notchIndex, notch, offset) in PrecursorMassOffsets)
                 {
-                    FindSingle(theScan, scanIndex, scoreCutOff, theScanBestPeptide, rank, ref possibleMatches);
-                }
-                else if (theScan.PrecursorMass - theScanBestPeptide.MonoisotopicMass >= 100) //If not, we need to consider the glycan mass difference.
-                {
-                    //Filter by glycanBoxes mass difference.
-                    var possibleGlycanMassLow = PrecusorSearchMode.GetMinimumValue(theScan.PrecursorMass) - theScanBestPeptide.MonoisotopicMass;
+                    double precursorMass = theScan.PrecursorMass - offset;
 
-                    var possibleGlycanMassHigh = PrecusorSearchMode.GetMaximumValue(theScan.PrecursorMass) - theScanBestPeptide.MonoisotopicMass;
-
-                    if (possibleGlycanMassHigh < GlycanBoxes.First().Mass || possibleGlycanMassLow > GlycanBoxes.Last().Mass)
+                    if (NotchAccepts(NotchAcceptor, notchIndex, theScan.PrecursorMass, theScanBestPeptide.MonoisotopicMass)) // If the peptide mass is indentical to the precursor mass (or within the tolerance), we can directly search the glycopeptide.
                     {
-                        continue; // if the glycan mass difference is out of the range of the glycan box, we can skip this peptide.
+                        FindSingle(theScan, scanIndex, scoreCutOff, theScanBestPeptide, rank, ref possibleMatches, notch);
                     }
-
-                    //Filter by OxoniumIon. The intensities depend on the scan alone, so they are read once per scan.
-                    oxoniumIonIntensities ??= GlycoPeptides.ScanOxoniumIonFilter(theScan, ProductSearchMode);
-
-                    //The oxoniumIonIntensities is related with Glycan.AllOxoniumIons (the [9] is 204). A spectrum needs to have 204.0867 to be considered as a glycopeptide for now.
-                    if (OxoniumIonFilter && oxoniumIonIntensities[OxoniumIon204Index] == 0)
+                    else if (precursorMass - theScanBestPeptide.MonoisotopicMass >= 100) //If not, we need to consider the glycan mass difference.
                     {
-                        continue;
-                    }
+                        //Filter by glycanBoxes mass difference: a range holding every glycan box mass this notch can accept.
+                        var (theoreticalLow, theoreticalHigh) = TheoreticalMassRange(notchIndex, theScan.PrecursorMass, offset);
+                        var possibleGlycanMassLow = theoreticalLow - theScanBestPeptide.MonoisotopicMass;
 
-                    //Find O-Glycan
-                    FindOGlycan(theScan, scanIndex, scoreCutOff, theScanBestPeptide, rank, possibleGlycanMassLow, oxoniumIonIntensities, ref possibleMatches);
+                        var possibleGlycanMassHigh = theoreticalHigh - theScanBestPeptide.MonoisotopicMass;
+
+                        if (possibleGlycanMassHigh < GlycanBoxes.First().Mass || possibleGlycanMassLow > GlycanBoxes.Last().Mass)
+                        {
+                            continue; // if the glycan mass difference is out of the range of the glycan box, we can skip this offset.
+                        }
+
+                        //Filter by OxoniumIon. The intensities depend on the scan alone, so they are read once per scan.
+                        oxoniumIonIntensities ??= GlycoPeptides.ScanOxoniumIonFilter(theScan, ProductSearchMode);
+
+                        //The oxoniumIonIntensities is related with Glycan.AllOxoniumIons (the [9] is 204). A spectrum needs to have 204.0867 to be considered as a glycopeptide for now.
+                        if (OxoniumIonFilter && oxoniumIonIntensities[OxoniumIon204Index] == 0)
+                        {
+                            continue;
+                        }
+
+                        //Find O-Glycan
+                        FindOGlycan(theScan, scanIndex, scoreCutOff, theScanBestPeptide, rank, possibleGlycanMassLow, oxoniumIonIntensities, ref possibleMatches, precursorMass, notch, notchIndex);
+                    }
                 }
             }
 

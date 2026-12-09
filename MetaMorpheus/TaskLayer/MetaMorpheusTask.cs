@@ -11,6 +11,7 @@ using Omics.Modifications;
 using Omics.SpectrumMatch;
 using Proteomics;
 using Proteomics.ProteolyticDigestion;
+using Readers;
 using Readers.SpectralLibrary;
 using SpectralAveraging;
 using System;
@@ -21,6 +22,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
 using EngineLayer.DatabaseLoading;
@@ -30,8 +32,9 @@ using Transcriptomics;
 using Transcriptomics.Digestion;
 using EngineLayer.Util;
 using EngineLayer.DIA;
-using EngineLayer.SpectrumMatch;
 using Omics.Fragmentation;
+using EngineLayer.Deconvolution;
+using TaskLayer.Util;
 
 namespace TaskLayer
 {
@@ -42,7 +45,9 @@ namespace TaskLayer
         Calibrate,
         XLSearch,
         GlycoSearch,
-        Average
+        Average,
+        ParallelSearch,
+        DiaLibrarySearch
     }
 
     public abstract class MetaMorpheusTask
@@ -64,6 +69,27 @@ namespace TaskLayer
             || (digestionParams.SearchModeType == CleavageSpecificity.Semi && digestionParams.FragmentationTerminus is FragmentationTerminus.N or FragmentationTerminus.C);
 
         /// <summary>
+        /// Whether these settings make digestion return seed oligos rather than oligos: the rnase singleN or singleC,
+        /// SearchModeType None with any terminus, or Semi (from SearchModeType or the rnase's own specificity) with a single
+        /// terminus.
+        /// </summary>
+        /// <remarks>
+        /// Since mzLib 1.0.592 (#1318) nucleic acid digestion follows <c>SearchModeType</c> as protein digestion does.
+        /// With None, <c>RnaDigestionParams</c> swaps the rnase for singleN (terminus N or FivePrime) or singleC and keeps the
+        /// named one as <c>SpecificRnase</c>, so the rnase's specificity covers None and a named singleN or singleC alike.
+        /// Semi with FivePrime or ThreePrime gives the longest oligo from each cleavage site, fixed at that end. mzLib's
+        /// <c>Rnase.GetUnmodifiedOligos</c> takes Semi from SearchModeType or, failing that, from the rnase, so an rnase
+        /// defined as semi (rnase_custom.tsv allows it) does the same under SearchModeType Full. Each leaves the other end
+        /// to a search engine that decides it from the precursor mass. Semi with Both asks for semi-specific oligos, not
+        /// seeds; mzLib 1.0.595 does not digest it for nucleic acids yet, and this rule does not refuse it.
+        /// </remarks>
+        public static bool AsksForSeeds(RnaDigestionParams digestionParams) =>
+            digestionParams.Rnase.CleavageSpecificity is CleavageSpecificity.SingleN or CleavageSpecificity.SingleC
+            || ((digestionParams.SearchModeType == CleavageSpecificity.Semi || digestionParams.Rnase.CleavageSpecificity == CleavageSpecificity.Semi)
+                && digestionParams.FragmentationTerminus is FragmentationTerminus.N or FragmentationTerminus.C
+                    or FragmentationTerminus.FivePrime or FragmentationTerminus.ThreePrime);
+
+        /// <summary>
         /// Why this task cannot run with its digestion settings, or null when it can. The GUI's Run button and the command
         /// line check it for every task before a run starts; the task itself assumes its settings are valid.
         /// </summary>
@@ -77,15 +103,41 @@ namespace TaskLayer
         /// <param name="taskName">The name the user knows the task by, included in the message when given.</param>
         public string GetSeedDigestionRefusal(string taskName = null)
         {
-            if (CommonParameters?.DigestionParams is not DigestionParams digestionParams // RNA digestion has no protein seed request
-                || TaskType == MyTask.Average // averaging does not digest, so its digestion settings are never used
-                || this is SearchTask { SearchParameters.SearchType: SearchType.NonSpecific } // the non-specific search engine trims seeds
-                || !AsksForSeeds(digestionParams))
+            if (TaskType == MyTask.Average // averaging does not digest, so its digestion settings are never used
+                || this is SearchTask { SearchParameters.SearchType: SearchType.NonSpecific }) // the non-specific search engine trims seeds
             {
                 return null;
             }
 
             string which = taskName == null ? "This task" : $"Task \"{taskName}\"";
+            IDigestionParams digestion = CommonParameters?.DigestionParams; // null CommonParameters: nothing to check
+            if (digestion is RnaDigestionParams rnaDigestionParams)
+            {
+                if (!AsksForSeeds(rnaDigestionParams))
+                {
+                    return null;
+                }
+
+                // Name what AsksForSeeds decided on. Rnase, not SpecificRnase: a task file saved before mzLib 1.0.592 has no
+                // SpecificRnase, so it reads back as top-down there while Rnase is singleN or singleC.
+                Rnase rnase = rnaDigestionParams.Rnase;
+                string terminus = $"FragmentationTerminus {rnaDigestionParams.FragmentationTerminus}";
+                string setting = rnase.CleavageSpecificity is CleavageSpecificity.SingleN or CleavageSpecificity.SingleC
+                    ? rnaDigestionParams.SearchModeType == CleavageSpecificity.None
+                        ? "has SearchModeType None (non-specific)"
+                        : $"uses the rnase {rnase.Name}"
+                    : rnaDigestionParams.SearchModeType == CleavageSpecificity.Semi
+                        ? $"has SearchModeType Semi with {terminus}"
+                        : $"uses the semi-specific rnase {rnase.Name} with {terminus}";
+                return $"Cannot proceed. {which} {setting}, which gives seed oligos that only a non-specific search could use, " +
+                       "and non-specific search is not yet implemented for nucleic acids. Choose a fully specific rnase with SearchModeType Full.";
+            }
+
+            if (digestion is not DigestionParams digestionParams || !AsksForSeeds(digestionParams))
+            {
+                return null;
+            }
+
             return digestionParams.SearchModeType == CleavageSpecificity.None
                 ? $"Cannot proceed. {which} has SearchModeType None (non-specific), which gives seed peptides that only the non-specific search can use. " +
                   "Use a Search task with the non-specific search type, or choose fully or semi-specific digestion."
@@ -195,6 +247,15 @@ namespace TaskLayer
                 .FirstOrDefault();
         }
 
+        // Blank means "use the mzLib default", but unreadable text must not silently become the default chemistry.
+        private static ChemicalFormula ParseTerminalCap(string value)
+        {
+            ChemicalFormula cap = CommonParameters.TryParseFormula(value);
+            if (cap == null && !string.IsNullOrWhiteSpace(value))
+                throw new MetaMorpheusException($"Invalid RNA terminal cap '{value}'. Expected a chemical formula.");
+            return cap;
+        }
+
         private static DoubleRange ParseRetentionTimeRange(string value)
         {
             string[] bounds = value.Trim().Trim('[', ']').Split(';');
@@ -222,6 +283,9 @@ namespace TaskLayer
 
         #endregion
 
+        // The settings every task-TOML read uses. A file written before FilterThreshold existed names its filter and
+        // threshold through the old QValueThreshold/PepQValueThreshold keys; OnTargetPropertyNotFound maps them onto the
+        // resolved properties as the task is bound, so functional code and CommonParameters carry no legacy awareness.
         public static readonly TomlSettings tomlConfig = TomlSettings.Create(cfg => cfg
             .ConfigureType<Tolerance>(type => type
                 .WithConversionFor<TomlString>(convert => convert
@@ -238,10 +302,6 @@ namespace TaskLayer
                         ? $"{range.Minimum.ToString("R", CultureInfo.InvariantCulture)};MaxValue"
                         : $"{range.Minimum.ToString("R", CultureInfo.InvariantCulture)};{range.Maximum.ToString("R", CultureInfo.InvariantCulture)}")
                     .FromToml(tomlString => ParseRetentionTimeRange(tomlString.Value))))
-            .ConfigureType<Protease>(type => type
-                .WithConversionFor<TomlString>(convert => convert
-                    .ToToml(custom => custom.ToString())
-                    .FromToml(tmlString => ProteaseDictionary.Dictionary[tmlString.Value])))
             .ConfigureType<List<string>>(type => type
                 .WithConversionFor<TomlString>(convert => convert
                     .ToToml(custom => string.Join("\t", custom))
@@ -263,19 +323,14 @@ namespace TaskLayer
                         tmlTable.ContainsKey("Protease")
                             ? ReadProteinDigestionParams(tmlTable)
                             : tmlTable.Get<RnaDigestionParams>())))
-            .ConfigureType<DigestionParams>(type => type
-                .IgnoreProperty(p => p.DigestionAgent)
-                .IgnoreProperty(p => p.SpecificDigestionAgent)
-                .IgnoreProperty(p => p.MaxMods)
-                .IgnoreProperty(p => p.MaxLength)
-                .IgnoreProperty(p => p.MinLength))
-            .ConfigureType<RnaDigestionParams>(type => type
-                .IgnoreProperty(p => p.DigestionAgent)
-                .IgnoreProperty(p => p.SpecificDigestionAgent))
-            .ConfigureType<Rnase>(type => type
+            // Protease, Rnase, DigestionParams and RnaDigestionParams. Defined in EngineLayer, because the index
+            // cache key writes digestion parameters with the same configuration; see DigestionTomlSettings.
+            .ConfigureDigestionTypes()
+            // RNA terminal caps
+            .ConfigureType<ChemicalFormula>(type => type
                 .WithConversionFor<TomlString>(convert => convert
-                    .ToToml(custom => custom.Name)
-                    .FromToml(tmlString => RnaseDictionary.Dictionary[tmlString.Value])))
+                    .ToToml(formula => formula.Formula)
+                    .FromToml(tmlString => ParseTerminalCap(tmlString.Value))))
             // Switch on DeconvolutionParameters
             .ConfigureType<DeconvolutionParameters>(type => type
                 .WithConversionFor<TomlTable>(c => c
@@ -284,6 +339,9 @@ namespace TaskLayer
                         "ClassicDeconvolution" => tmlTable.Get<ClassicDeconvolutionParameters>(),
                         "IsoDecDeconvolution" => tmlTable.Get<IsoDecDeconvolutionParameters>(),
                         "Multiple" => tmlTable.Get<MultipleDeconParameters>(),
+                        "FromFile" => tmlTable.ContainsKey("FeatureFileMap")
+                            ? tmlTable.Get<FeatureMappedFromFileDeconvolutionParameters>()
+                            : tmlTable.Get<FromFileDeconvolutionParameters>(),
                         _ => throw new MetaMorpheusException($"Toml Parsing Failure - Unknown Deconvolution Type: {tmlTable.Get<string>("DeconvolutionType")}")
                     })))
             // Ignore all properties that are not user settable, instantiate with defaults. If the toml differs, defaults will be overridden. 
@@ -310,6 +368,14 @@ namespace TaskLayer
                     Polarity.Positive,
                     new Averagine(),
                     1.0033548381)))
+            .ConfigureType<FromFileDeconvolutionParameters>(type => type
+                .CreateInstance(() => new FromFileDeconvolutionParameters(string.Empty, 1, 20))
+                .IgnoreProperty(p => p.Features))
+            .ConfigureType<FeatureMappedFromFileDeconvolutionParameters>(type => type
+                .CreateInstance(() => new FeatureMappedFromFileDeconvolutionParameters()))
+            .ConfigureType<SearchFeatureFileMap>(type => type
+                .WithConversionFor<TomlTable>(convert => convert
+                    .FromToml(table => SearchFeatureFileMap.FromString(Toml.WriteString(table)))))
 
             // Convert average residue models to simple strings instead of tables, Nett makes all objects tables by default
             // The base class AverageResidue is used for Toml Reading. The derived classes are used for toml writing. 
@@ -368,13 +434,78 @@ namespace TaskLayer
                 .CreateInstance(() => RnaFragmentationParams.Default))
             .ConfigureType<FragmentationParams>(type => type
                 .CreateInstance(() => new()))
+            .ConfigureType<List<DbForTask>>(type => type
+                .WithConversionFor<TomlString>(convert => convert
+                    .ToToml(dbs => string.Join("\t", dbs.Select(db => db.FilePath)))
+                    .FromToml(tmlString => tmlString.Value
+                        .Split('\t', StringSplitOptions.RemoveEmptyEntries)
+                        .Select(filePath => new DbForTask(filePath, false))
+                        .ToList())))
+            .ConfigurePropertyMapping(mapping => mapping
+                .OnTargetPropertyNotFound(ResolveLegacyCommonParametersKey))
         );
+
+        /// <summary>
+        /// Resolves the released legacy filter keys while Nett binds CommonParameters. Threshold keys select the filter
+        /// when present. In the pre-#2285 files, PepQValueOutputFilter was 1.0 and marked the old notch-at-0.01 behavior;
+        /// in transitional files it copied the active PEP threshold, so that key is ignored when below 1.0.
+        /// </summary>
+        private static void ResolveLegacyCommonParametersKey(string[] path, object target, TomlObject node)
+        {
+            if (target is not CommonParameters commonParameters || path.Length == 0 || node is not TomlFloat value)
+            {
+                return;
+            }
+
+            string key = path[^1];
+            FilterType? filter = null;
+            double threshold = value.Value;
+            if (threshold < 1)
+            {
+                filter = key switch
+                {
+                    "QValueThreshold" => FilterType.QValueNotch,
+                    "PepQValueThreshold" => FilterType.PepQValue,
+                    _ => null
+                };
+            }
+            else if (key == "PepQValueOutputFilter")
+            {
+                filter = FilterType.QValueNotch;
+                threshold = CommonParameters.DefaultFilterThreshold;
+            }
+
+            if (filter is FilterType resolved)
+            {
+                typeof(CommonParameters).GetProperty(nameof(CommonParameters.IdentificationFilter))!.SetValue(commonParameters, resolved);
+                typeof(CommonParameters).GetProperty(nameof(CommonParameters.FilterThreshold))!.SetValue(commonParameters, threshold);
+            }
+        }
+
        
 
         protected readonly StringBuilder ProseCreatedWhileRunning = new StringBuilder();
 
         [TomlIgnore]
         public virtual string OutputFolder { get; private set; }
+
+        /// <summary>
+        /// The spectra files the whole run started from, before a Calibrate or Average task replaced them with
+        /// -calib / -averaged derivatives. Set by <see cref="EverythingRunnerEngine"/>; null when a task is run on
+        /// its own, in which case the files it is given are the acquired ones. An SDRF names these in
+        /// comment[data file] and the file the search read in comment[searched data file] (sdrf D46).
+        /// </summary>
+        [TomlIgnore]
+        public List<string> AcquiredSpectraFiles { get; set; }
+
+        /// <summary>
+        /// The SDRF beside the run's spectra files, for this run only. Set by <see cref="EverythingRunnerEngine"/>, as
+        /// <see cref="AcquiredSpectraFiles"/> is, and never written to the task file, so the task's own settings stay as the
+        /// user saved them. A search reads it as its input SDRF unless the task names its own, and writes its own SDRF
+        /// (<see cref="SdrfForRun"/>). Null when the run has none, or when a task is run on its own.
+        /// </summary>
+        [TomlIgnore]
+        public SdrfForRun RunSdrf { get; set; }
 
         protected MyTaskResults MyTaskResults;
 
@@ -408,13 +539,7 @@ namespace TaskLayer
         public CommonParameters CommonParameters { get; set; }
         public List<(string FileName, CommonParameters Parameters)> FileSpecificParameters { get; set; }
 
-        public const string IndexFolderName = "DatabaseIndex";
-        public const string IndexEngineParamsFileName = "indexEngine.params";
-        public const string PeptideIndexFileName = "peptideIndex.ind";
-        public const string FragmentIndexFileName = "fragmentIndex.bin";
-        public const string SecondIndexEngineParamsFileName = "secondIndexEngine.params";
-        public const string SecondFragmentIndexFileName = "secondFragmentIndex.bin";
-        public const string PrecursorIndexFileName = "precursorIndex.bin";
+        #region Deconvolution
 
         public static List<Ms2ScanWithSpecificMass>[] _GetMs2Scans(MsDataFile myMSDataFile, string fullFilePath, CommonParameters commonParameters)
         {
@@ -427,6 +552,11 @@ namespace TaskLayer
             {
                 return scansWithPrecursors;
             }
+
+            // Tallied across threads and reported once per file below; a damaged raw file can have thousands of these.
+            int emptyPrecursorScanCount = 0;
+            int unrefinablePrecursorScanCount = 0;
+            string firstUnrefinableReason = null;
 
             Parallel.ForEach(Partitioner.Create(0, ms2Scans.Length), new ParallelOptions { MaxDegreeOfParallelism = commonParameters.MaxThreadsToUsePerFile },
                 (partitionRange, loopState) =>
@@ -447,13 +577,27 @@ namespace TaskLayer
                             if (precursorSpectrum is null)
                                 goto PrecursorFromScanHeader;
 
+                            // A precursor MS1 that exists but holds no peaks (e.g. zero-filled by a damaged file
+                            // transfer) has nothing to refine or deconvolute, so treat it like a missing one and
+                            // fall back on the scan header rather than letting mzLib throw.
+                            if (precursorSpectrum.MassSpectrum.Size == 0)
+                            {
+                                System.Threading.Interlocked.Increment(ref emptyPrecursorScanCount);
+                                goto PrecursorFromScanHeader;
+                            }
+
                             try
                             {
                                 ms2scan.RefineSelectedMzAndIntensity(precursorSpectrum.MassSpectrum);
                             }
                             catch (MzLibException ex)
                             {
-                                Warn("Could not get precursor ion for MS2 scan #" + ms2scan.OneBasedScanNumber + "; " + ex.Message);
+                                // Drop this scan, but leave an empty entry: callers read every slot and a null one
+                                // used to crash the whole task.
+                                System.Threading.Interlocked.Increment(ref unrefinablePrecursorScanCount);
+                                System.Threading.Interlocked.CompareExchange(ref firstUnrefinableReason,
+                                    "MS2 scan #" + ms2scan.OneBasedScanNumber + ": " + ex.Message, null);
+                                scansWithPrecursors[i] = new List<Ms2ScanWithSpecificMass>();
                                 continue;
                             }
 
@@ -465,7 +609,7 @@ namespace TaskLayer
                             if (commonParameters.DoPrecursorDeconvolution)
                             {
                                 foreach (IsotopicEnvelope envelope in ms2scan.GetIsolatedMassesAndCharges(
-                                    precursorSpectrum.MassSpectrum, commonParameters.PrecursorDeconvolutionParameters))
+                                    precursorSpectrum, commonParameters.PrecursorDeconvolutionParameters))
                                 {
                                     double? intensity = null;
                                     if (commonParameters.UseMostAbundantPrecursorIntensity)
@@ -605,6 +749,20 @@ namespace TaskLayer
                     }
                 });
 
+            string fileName = Path.GetFileName(fullFilePath);
+            if (emptyPrecursorScanCount > 0)
+            {
+                Warn(fileName + ": " + emptyPrecursorScanCount + " MS2 scan(s) have a precursor MS1 scan with no peaks; " +
+                    (commonParameters.UseProvidedPrecursorInfo
+                        ? "their precursor was taken from the scan header where it had a charge state, otherwise they were skipped."
+                        : "they were skipped because the scan-header precursor is not in use.") +
+                    " The spectra file may be damaged.");
+            }
+            if (unrefinablePrecursorScanCount > 0)
+            {
+                Warn(fileName + ": " + unrefinablePrecursorScanCount + " MS2 scan(s) were skipped because their precursor ion could not be determined (first: " + firstUnrefinableReason + ").");
+            }
+
             return scansWithPrecursors;
         }
 
@@ -637,8 +795,9 @@ namespace TaskLayer
                 return new List<Ms2ScanWithSpecificMass>();
             }
 
-            var childScanNumbers = new HashSet<int>(scansWithPrecursors.SelectMany(p => p.SelectMany(v => v.ChildScans.Select(x => x.OneBasedScanNumber))));
-            var parentScans = scansWithPrecursors.Where(p => p.Any() && !childScanNumbers.Contains(p.First().OneBasedScanNumber))
+            // A slot is left null when the scan loop is stopped part-way (GlobalVariables.StopLoops); skip those.
+            var childScanNumbers = new HashSet<int>(scansWithPrecursors.Where(p => p != null).SelectMany(p => p.SelectMany(v => v.ChildScans.Select(x => x.OneBasedScanNumber))));
+            var parentScans = scansWithPrecursors.Where(p => p != null && p.Any() && !childScanNumbers.Contains(p.First().OneBasedScanNumber))
                 .SelectMany(v => v)
                 .OrderBy(p => p.OneBasedScanNumber)
                 .ToArray();
@@ -708,11 +867,12 @@ namespace TaskLayer
                 return parentScans;
             }
 
-            var childScanNumbers = new HashSet<int>(scansWithPrecursors.SelectMany(p => p.SelectMany(v => v.ChildScans.Select(x => x.OneBasedScanNumber))));
-            
+            // A slot is left null when the scan loop is stopped part-way (GlobalVariables.StopLoops); skip those.
+            var childScanNumbers = new HashSet<int>(scansWithPrecursors.Where(p => p != null).SelectMany(p => p.SelectMany(v => v.ChildScans.Select(x => x.OneBasedScanNumber))));
+
             for (int i = 0; i < scansWithPrecursors.Length; i++)
             {
-                if (scansWithPrecursors[i].Any() && !childScanNumbers.Contains(scansWithPrecursors[i].First().OneBasedScanNumber))
+                if (scansWithPrecursors[i] != null && scansWithPrecursors[i].Any() &&!childScanNumbers.Contains(scansWithPrecursors[i].First().OneBasedScanNumber))
                 {
                     parentScans.Add(scansWithPrecursors[i].First());
                     precursors.Add(scansWithPrecursors[i].Select(p => (p.PrecursorMass, p.PrecursorCharge, p.PrecursorMonoisotopicPeakMz)).ToList());
@@ -722,18 +882,29 @@ namespace TaskLayer
             return parentScans;
         }
 
-        public static CommonParameters SetAllFileSpecificCommonParams(CommonParameters commonParams, FileSpecificParameters fileSpecificParams)
+        #endregion
+
+        /// <summary>
+        /// Sets all file-specific common parameters for a given raw file path, using the provided common parameters and file-specific parameters. Any non-null file specific parameter will override the value in the common params. 
+        /// </summary>
+        /// <param name="commonParams">The template to override</param>
+        /// <param name="fileSpecificParams">Specific parameters to override common paramms. Null when no file specific toml is next to the raw file.</param>
+        /// <param name="rawFilePath"></param>
+        /// <returns></returns>
+        /// <exception cref="MetaMorpheusException"></exception>
+        public static CommonParameters SetAllFileSpecificCommonParams(CommonParameters commonParams, FileSpecificParameters fileSpecificParams, string rawFilePath)
         {
-            if (fileSpecificParams == null)
+            // If no toml next to raw files and we are not doing file specific decon 
+            if (fileSpecificParams == null && commonParams.PrecursorDeconvolutionParameters is not FeatureMappedFromFileDeconvolutionParameters)
             {
                 return commonParams;
             }
 
             // set file-specific digestion parameters
-            int minPeptideLength = fileSpecificParams.MinPeptideLength ?? commonParams.DigestionParams.MinLength;
-            int maxPeptideLength = fileSpecificParams.MaxPeptideLength ?? commonParams.DigestionParams.MaxLength;
-            int maxMissedCleavages = fileSpecificParams.MaxMissedCleavages ?? commonParams.DigestionParams.MaxMissedCleavages;
-            int maxModsForPeptide = fileSpecificParams.MaxModsForPeptide ?? commonParams.DigestionParams.MaxMods;
+            int minPeptideLength = fileSpecificParams?.MinPeptideLength ?? commonParams.DigestionParams.MinLength;
+            int maxPeptideLength = fileSpecificParams?.MaxPeptideLength ?? commonParams.DigestionParams.MaxLength;
+            int maxMissedCleavages = fileSpecificParams?.MaxMissedCleavages ?? commonParams.DigestionParams.MaxMissedCleavages;
+            int maxModsForPeptide = fileSpecificParams?.MaxModsForPeptide ?? commonParams.DigestionParams.MaxMods;
 
             // set file-specific digestion params based upon the type of digestion params
             IDigestionParams fileSpecificDigestionParams;
@@ -744,7 +915,7 @@ namespace TaskLayer
                     // this list silently falls back to its constructor default for every file with file-specific settings;
                     // the glycopeptide and SILAC flags used to be (see FileSpecificDigestionParamsTests).
                     fileSpecificDigestionParams = new DigestionParams(
-                        protease: (fileSpecificParams.DigestionAgent ?? digestionParams.SpecificProtease).Name,
+                        protease: (fileSpecificParams?.DigestionAgent ?? digestionParams.SpecificProtease).Name,
                         maxMissedCleavages: maxMissedCleavages, minPeptideLength: minPeptideLength,
                         maxPeptideLength: maxPeptideLength, maxModsForPeptides: maxModsForPeptide,
                         maxModificationIsoforms: digestionParams.MaxModificationIsoforms,
@@ -753,11 +924,13 @@ namespace TaskLayer
                         searchModeType: digestionParams.SearchModeType,
                         generateUnlabeledProteinsForSilac: digestionParams.GeneratehUnlabeledProteinsForSilac,
                         keepNGlycopeptide: digestionParams.KeepNGlycopeptide,
-                        keepOGlycopeptide: digestionParams.KeepOGlycopeptide);
+                        keepOGlycopeptide: digestionParams.KeepOGlycopeptide,
+                        respectCleavageBlockingModifications: digestionParams.RespectCleavageBlockingModifications,
+                        respectCleavagePromotingModifications: digestionParams.RespectCleavagePromotingModifications);
                     break;
                 case RnaDigestionParams:
                     fileSpecificDigestionParams = new RnaDigestionParams(
-                        rnase: (fileSpecificParams.DigestionAgent ?? commonParams.DigestionParams.DigestionAgent).Name,
+                        rnase: (fileSpecificParams?.DigestionAgent ?? commonParams.DigestionParams.DigestionAgent).Name,
                         maxMissedCleavages: maxMissedCleavages, minLength: minPeptideLength,
                         maxLength: maxPeptideLength, maxMods: maxModsForPeptide,
                         maxModificationIsoforms: commonParams.DigestionParams.MaxModificationIsoforms,
@@ -770,17 +943,53 @@ namespace TaskLayer
 
             // must be set in this manner as CommonParameters constructor will pull from this dictionary, then clear dictionary
             fileSpecificDigestionParams.ProductsFromDissociationType()[DissociationType.Custom] =
-                fileSpecificParams.CustomIons ?? commonParams.CustomIons;
+                fileSpecificParams?.CustomIons ?? commonParams.CustomIons;
 
             // set the rest of the file-specific parameters
-            Tolerance precursorMassTolerance = fileSpecificParams.PrecursorMassTolerance ?? commonParams.PrecursorMassTolerance;
-            Tolerance productMassTolerance = fileSpecificParams.ProductMassTolerance ?? commonParams.ProductMassTolerance;
-            Tolerance productMassTolerance_LowRes = fileSpecificParams.ProductMassTolerance_LowRes ?? commonParams.ProductMassTolerance_LowRes;
-            DissociationType dissociationType = fileSpecificParams.DissociationType ?? commonParams.DissociationType;
-            string separationType = fileSpecificParams.SeparationType ?? commonParams.SeparationType;
+            Tolerance precursorMassTolerance = fileSpecificParams?.PrecursorMassTolerance ?? commonParams.PrecursorMassTolerance;
+            Tolerance productMassTolerance = fileSpecificParams?.ProductMassTolerance ?? commonParams.ProductMassTolerance;
+            Tolerance productMassTolerance_LowRes = fileSpecificParams?.ProductMassTolerance_LowRes ?? commonParams.ProductMassTolerance_LowRes;
+            DissociationType dissociationType = fileSpecificParams?.DissociationType ?? commonParams.DissociationType;
+            string separationType = fileSpecificParams?.SeparationType ?? commonParams.SeparationType;
 
-            DeconvolutionParameters precursorDeconParams = fileSpecificParams.PrecursorDeconvolutionParameters ?? commonParams.PrecursorDeconvolutionParameters;
-            DeconvolutionParameters productDeconParams = fileSpecificParams.ProductDeconvolutionParameters ?? commonParams.ProductDeconvolutionParameters;
+            DeconvolutionParameters precursorDeconParams = fileSpecificParams?.PrecursorDeconvolutionParameters ?? commonParams.PrecursorDeconvolutionParameters;
+
+            // mzLib loads a native FromFile feature file lazily on first use. Force that load here, before
+            // scan processing, so a missing/unreadable/unrecognized/malformed/empty source is diagnosed once
+            // and isolated to its own raw file; the memoized verdict keeps the 4-5 later calls for this raw
+            // from retrying a transiently-loadable file and contradicting the fallback already warned about.
+            // Deliberately not applied to the task-wide embedded map resolved below: that route must keep
+            // surfacing its own resolution errors.
+            if (fileSpecificParams?.PrecursorDeconvolutionParameters is FromFileDeconvolutionParameters fileSpecificFromFile)
+            {
+                FileSpecificDeconvolutionPreflight.PreflightDecision preflight =
+                    FileSpecificDeconvolutionPreflight.Resolve(fileSpecificParams, fileSpecificFromFile, rawFilePath);
+
+                if (!preflight.Succeeded)
+                {
+                    string rawPathForWarning = rawFilePath ?? "<unknown raw file>";
+                    if (preflight.TryConsumeWarning())
+                    {
+                        string featurePath = string.IsNullOrWhiteSpace(fileSpecificFromFile.FilePath)
+                            ? "<not set>"
+                            : fileSpecificFromFile.FilePath;
+                        Warn($"File-specific precursor deconvolution for '{rawPathForWarning}' cannot use " +
+                             $"feature file '{featurePath}': {preflight.FailureReason}. Falling back to the task-wide precursor " +
+                             $"deconvolution parameters ({commonParams.PrecursorDeconvolutionParameters?.GetType().Name ?? "none"}).");
+                    }
+
+                    precursorDeconParams = commonParams.PrecursorDeconvolutionParameters;
+                }
+            }
+
+            if (precursorDeconParams is FeatureMappedFromFileDeconvolutionParameters mapped)
+            {
+                if (rawFilePath == null)
+                    throw new MetaMorpheusException("Raw file path must be provided for feature-mapped file specific deconvolution parameters.");
+                else
+                    precursorDeconParams = mapped.ToDeconvolutionParameters(rawFilePath);
+            }
+            DeconvolutionParameters productDeconParams = fileSpecificParams?.ProductDeconvolutionParameters ?? commonParams.ProductDeconvolutionParameters;
 
             // DoPrecursorDeconvolution and DoProductDeconvolution flow from CommonParameters only;
             // file-specific PrecursorDeconvolutionParameters / ProductDeconvolutionParameters are stored
@@ -803,12 +1012,14 @@ namespace TaskLayer
                 reportAllAmbiguity: commonParams.ReportAllAmbiguity,
                 addCompIons: commonParams.AddCompIons,
                 totalPartitions: commonParams.TotalPartitions,
-                qValueThreshold: commonParams.QValueThreshold,
-                pepQValueThreshold: commonParams.PepQValueThreshold,
+                identificationFilter: commonParams.IdentificationFilter,
+                filterThreshold: commonParams.FilterThreshold,
+                qValueCutoffForPepCalculation: commonParams.QValueCutoffForPepCalculation,
                 scoreCutoff: commonParams.ScoreCutoff,
                 numberOfPeaksToKeepPerWindow: commonParams.NumberOfPeaksToKeepPerWindow,
                 minimumAllowedIntensityRatioToBasePeak: commonParams.MinimumAllowedIntensityRatioToBasePeak,
                 windowWidthThomsons: commonParams.WindowWidthThomsons,
+                numberOfWindows: commonParams.NumberOfWindows,
                 trimMs1Peaks: commonParams.TrimMs1Peaks,
                 trimMsMsPeaks: commonParams.TrimMsMsPeaks,
                 normalizePeaksAccrossAllWindows: commonParams.NormalizePeaksAccrossAllWindows,
@@ -824,10 +1035,13 @@ namespace TaskLayer
                 precursorDeconParams: precursorDeconParams,
                 productDeconParams: productDeconParams,
                 useMostAbundantPrecursorIntensity: commonParams.UseMostAbundantPrecursorIntensity,
+                diaParameters: commonParams.DIAparameters,
                 fragmentationParams: commonParams.FragmentationParameters,
                 precursorMassMatchMode: commonParams.PrecursorMassMatchMode,
                 rtPredictorName: commonParams.RTPredictorName,
-                retentionTimeRange: commonParams.RetentionTimeRange);
+                retentionTimeRange: commonParams.RetentionTimeRange,
+                fivePrimeTerminus: commonParams.FivePrimeTerminus?.Formula,
+                threePrimeTerminus: commonParams.ThreePrimeTerminus?.Formula);
 
             return returnParams;
         }
@@ -867,7 +1081,7 @@ namespace TaskLayer
                         {
                             TomlTable fileSpecificSettings = Toml.ReadFile(fileSpecificTomlPath, tomlConfig);
                             fileSettingsList[i] = new FileSpecificParameters(fileSpecificSettings);
-                            FileSpecificParameters.Add((currentRawDataFilepathList[i], SetAllFileSpecificCommonParams(CommonParameters, fileSettingsList[i])));
+                            FileSpecificParameters.Add((currentRawDataFilepathList[i], SetAllFileSpecificCommonParams(CommonParameters, fileSettingsList[i], rawFilePath)));
                         }
                         catch (MetaMorpheusException e)
                         {
@@ -882,7 +1096,7 @@ namespace TaskLayer
                     }
                     else // just used common parameters for file specific.
                     {
-                        FileSpecificParameters.Add((currentRawDataFilepathList[i], CommonParameters));
+                        FileSpecificParameters.Add((currentRawDataFilepathList[i], SetAllFileSpecificCommonParams(CommonParameters, null, rawFilePath)));
                     }
                 }
 
@@ -901,6 +1115,16 @@ namespace TaskLayer
             catch (Exception e)
             {
                 MetaMorpheusEngine.FinishedSingleEngineHandler -= SingleEngineHandlerInTask;
+                // A task that failed mid-search keeps no index for its next run (the GUI runs the same object again; the index
+                // kept for the next file is gigabytes) and leaves no cache write running. A write that failed too is not the
+                // failure to report.
+                try
+                {
+                    FinishWritingIndexCache();
+                }
+                catch
+                {
+                }
                 var resultsFileName = Path.Combine(output_folder, "results.txt");
                 e.Data.Add("folder", output_folder);
                 using (StreamWriter file = new StreamWriter(resultsFileName))
@@ -933,16 +1157,16 @@ namespace TaskLayer
                 file.WriteLine(string.Join(Environment.NewLine, currentRawDataFilepathList.Select(b => '\t' + b)));
                 file.WriteLine("Databases:");
 
+                // One line per database (they used to run together on one line), each naming the file's content
+                // as well as its path: the same path can hold a different database from one run to the next.
                 foreach (var proteinDb in currentProteinDbFilenameList)
                 {
-                    if (proteinDb.IsContaminant)
-                    {
-                        file.Write(string.Join(Environment.NewLine, '\t' + "Contaminants " + proteinDb.FilePath + " Downloaded on: " + File.GetCreationTime(proteinDb.FilePath).ToString()));
-                    }
-                    else
-                    {
-                        file.Write(string.Join(Environment.NewLine, '\t' + proteinDb.FilePath + " Downloaded on: " + File.GetCreationTime(proteinDb.FilePath).ToString()));
-                    }
+                    string line = '\t' + (proteinDb.IsContaminant ? "Contaminants " : "") + proteinDb.FilePath
+                        + " Downloaded on: " + File.GetCreationTime(proteinDb.FilePath).ToString()
+                        + " (" + proteinDb.IdentityText() + ")";
+                    if (proteinDb.DerivedFromText() is { } derivedFrom)
+                        line += "; " + derivedFrom;
+                    file.WriteLine(line);
                 }
             }
             FinishedWritingFile(proseFilePath, new List<string> { displayName });
@@ -1307,21 +1531,25 @@ namespace TaskLayer
 
         #endregion
 
-        protected static void WritePsmsToTsv(IEnumerable<SpectralMatch> psms, string filePath, IReadOnlyDictionary<string, int> modstoWritePruned, bool writePeptideLevelResults = false)
+        #region IO 
+
+        /// <param name="maxThreads">Threads that build the rows (see <see cref="OrderedLines"/>); the file is the same for any number.</param>
+        protected static void WritePsmsToTsv(IEnumerable<SpectralMatch> psms, string filePath, IReadOnlyDictionary<string, int> modstoWritePruned, bool writePeptideLevelResults = false,
+            int maxThreads = 1)
         {
-            
+            // enumerated once: the column checks below and the rows read the same list
+            IReadOnlyList<SpectralMatch> rows = psms as IReadOnlyList<SpectralMatch> ?? psms.ToList();
             using (StreamWriter output = new StreamWriter(filePath))
             {
-                bool includeOneOverK0Column = psms.Any(p => p.ScanOneOverK0.HasValue);
-                bool includeCollisionalEnergyColumn = psms.Any(p => p.CollisionalEnergy.HasValue);
+                bool includeOneOverK0Column = rows.Any(p => p.ScanOneOverK0.HasValue);
+                bool includeCollisionalEnergyColumn = rows.Any(p => p.CollisionalEnergy.HasValue);
                 // Only emit the most-abundant mass-error column when a run actually used most-abundant
                 // selection (its property is null otherwise), mirroring the data-driven gating above.
-                bool includeMostAbundantColumn = psms.Any(p => p.MostAbundantMassErrorPpm != null);
+                bool includeMostAbundantColumn = rows.Any(p => p.MostAbundantMassErrorPpm != null);
                 output.WriteLine(SpectralMatch.GetTabSeparatedHeader(includeOneOverK0Column, includeCollisionalEnergyColumn, includeMostAbundantColumn));
-                foreach (var psm in psms)
-                {
-                    output.WriteLine(psm.ToString(modstoWritePruned, writePeptideLevelResults, includeOneOverK0Column, includeCollisionalEnergyColumn, includeMostAbundantColumn));
-                }
+                OrderedLines.Write(output, rows,
+                    psm => psm.ToString(modstoWritePruned, writePeptideLevelResults, includeOneOverK0Column, includeCollisionalEnergyColumn, includeMostAbundantColumn),
+                    maxThreads);
             }
         }
 
@@ -1355,12 +1583,15 @@ namespace TaskLayer
             return spectrumFilePath;
         }
 
+        #endregion
+
+        protected abstract MyTaskResults RunSpecific(string OutputFolder, List<DbForTask> dbFilenameList, List<string> currentRawFileList, string taskId, FileSpecificParameters[] fileSettingsList);
+
+        #region Event Handlers
         protected void ReportProgress(ProgressEventArgs v)
         {
             OutProgressHandler?.Invoke(this, v);
         }
-
-        protected abstract MyTaskResults RunSpecific(string OutputFolder, List<DbForTask> dbFilenameList, List<string> currentRawFileList, string taskId, FileSpecificParameters[] fileSettingsList);
 
         protected void FinishedWritingFile(string path, List<string> nestedIDs)
         {
@@ -1432,6 +1663,88 @@ namespace TaskLayer
                 : parameters.CloneWithNewTotalPartitions(decidedPartitions.Value);
         }
 
+        /// <summary>
+        /// Re-writes TmtDesign.txt, if there is one beside the spectra files, for the files this task wrote, each named
+        /// <c>{file name}{derivedSuffix}.mzML</c> in <paramref name="outputFolder"/>: calibration's -calib and averaging's
+        /// -averaged files. The search looks for it beside the files it searches, so without this a TMT search after
+        /// either task quantified no channel. <paramref name="derivedFilesAre"/> says what the files are in a warning
+        /// ("calibrated", "averaged").
+        /// </summary>
+        protected void UpdateTmtDesignFile(List<string> currentRawFileList, string outputFolder, string derivedSuffix, string derivedFilesAre)
+        {
+            string designPath = Path.Combine(Directory.GetParent(currentRawFileList.First()).FullName, GlobalVariables.TmtExperimentalDesignFileName);
+            if (!File.Exists(designPath))
+            {
+                DeleteEarlierTmtDesign(designPath, outputFolder);
+                return;
+            }
+
+            List<TmtFileInfo> originalDesign = TmtExperimentalDesign.Read(designPath, currentRawFileList, out var errors);
+            if (errors.Any())
+            {
+                Warn($"{GlobalVariables.TmtExperimentalDesignFileName} was not re-written for the {derivedFilesAre} files: " + string.Join(" ", errors));
+                DeleteEarlierTmtDesign(designPath, outputFolder);
+                return;
+            }
+
+            List<TmtFileInfo> derivedDesign = originalDesign
+                .Select(file => new TmtFileInfo(DerivedFilePath(file.FullFilePathWithExtension, outputFolder, derivedSuffix),
+                    file.Plex, file.Fraction, file.TechnicalReplicate, file.Annotations))
+                .ToList();
+
+            if (!SamePath(Path.Combine(outputFolder, GlobalVariables.TmtExperimentalDesignFileName), designPath))
+            {
+                // Into the output folder by name: a file this task wrote nothing for keeps its original path, so the first
+                // file's folder can be the input folder, and the input design must not be overwritten.
+                _ = TmtExperimentalDesign.Write(derivedDesign, outputFolder);
+                return;
+            }
+
+            // The output folder holds the input design. Its rows describe the input files, which are still there, so they
+            // are kept and the written files' rows are added below them.
+            List<TmtFileInfo> derivedFiles = derivedDesign
+                .Where((file, i) => !SamePath(file.FullFilePathWithExtension, originalDesign[i].FullFilePathWithExtension))
+                .ToList();
+            if (derivedFiles.Any())
+            {
+                _ = TmtExperimentalDesign.AddRows(designPath, derivedFiles);
+            }
+        }
+
+        private static bool SamePath(string a, string b) =>
+            string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Deletes a TmtDesign.txt an earlier run wrote into <paramref name="outputFolder"/>, for a run that writes none.
+        /// Nothing empties a task folder before a run, so the search after this task would read it as describing this
+        /// run's files. The input design <paramref name="inputDesignPath"/> is never deleted, even when the output folder
+        /// is the input folder.
+        /// </summary>
+        private static void DeleteEarlierTmtDesign(string inputDesignPath, string outputFolder)
+        {
+            string earlierDesign = Path.Combine(outputFolder, GlobalVariables.TmtExperimentalDesignFileName);
+            if (!SamePath(earlierDesign, inputDesignPath))
+            {
+                File.Delete(earlierDesign);
+            }
+        }
+
+        /// <summary>
+        /// The file the next task searches in place of <paramref name="originalFilePath"/>: the <paramref name="derivedSuffix"/>
+        /// mzML this run wrote for it, or the original itself for a file it wrote none for. EverythingRunnerEngine passes
+        /// the original on for any file missing from MyTaskResults.NewSpectra: one calibration could not calibrate (not
+        /// the copy calibration writes to its output folder), a type the task skips, and a file a cancelled run never
+        /// reached. The derived name goes through ToSafeOutputPath, as both tasks' run loops do, so a name trimmed to fit
+        /// the path cap is named trimmed.
+        /// </summary>
+        private string DerivedFilePath(string originalFilePath, string outputFolder, string derivedSuffix)
+        {
+            string derived = Path.Combine(outputFolder, Path.GetFileNameWithoutExtension(originalFilePath) + derivedSuffix + ".mzML")
+                .ToSafeOutputPath(derivedSuffix + ".mzML");
+            // ignoring case, as TmtExperimentalDesign.Read matches the design's File column to the spectra files
+            return MyTaskResults.NewSpectra.FirstOrDefault(written => SamePath(written, derived)) ?? originalFilePath;
+        }
+
         protected static void Warn(string v)
         {
             WarnHandler?.Invoke(null, new StringEventArgs(v, null));
@@ -1472,6 +1785,8 @@ namespace TaskLayer
             StartingSingleTaskHander?.Invoke(this, new SingleTaskEventArgs(displayName));
         }
 
+        #endregion
+
         private static IEnumerable<Type> GetSubclassesAndItself(Type type)
         {
             yield return type;
@@ -1508,11 +1823,28 @@ namespace TaskLayer
             Warn($"{engineName} engine Crashed! Error written to {outPath}");
         }
 
+        #region Peptide Indexing
+
+        public const string IndexFolderName = "DatabaseIndex";
+        public const string IndexEngineParamsFileName = "indexEngine.params";
+        public const string PeptideIndexFileName = "peptideIndex.bin";
+        public const string FragmentIndexFileName = "fragmentIndex.bin";
+        public const string SecondIndexEngineParamsFileName = "secondIndexEngine.params";
+        public const string SecondFragmentIndexFileName = "secondFragmentIndex.bin";
+        public const string PrecursorIndexFileName = "precursorIndex.bin";
         private static void WritePeptideIndex(List<IBioPolymerWithSetMods> peptideIndex, string peptideIndexFileName)
             => WritePeptideIndex(peptideIndex.Cast<PeptideWithSetModifications>().ToList(), peptideIndexFileName);
 
         private static void WritePeptideIndex(List<PeptideWithSetModifications> peptideIndex, string peptideIndexFileName)
         {
+            // The full sequence is the only part of a peptide's modifications that is written: ReadPeptideIndex rebuilds
+            // them from it. Digestion may leave it to be built when first read (mzLib builds it lazily for the many
+            // peptides a search never reports), so read it for every peptide before writing any.
+            foreach (PeptideWithSetModifications peptide in peptideIndex)
+            {
+                _ = peptide.FullSequence;
+            }
+
             var messageTypes = GetSubclassesAndItself(typeof(List<PeptideWithSetModifications>));
             var ser = new NetSerializer.Serializer(messageTypes);
 
@@ -1526,11 +1858,11 @@ namespace TaskLayer
         /// and carry on with whatever proteins remained, returning a plausible index silently built
         /// from a subset of the database; the write side already throws on the first oligo.
         /// </summary>
-        private static List<IBioPolymerWithSetMods> ReadPeptideIndex(string peptideIndexFileName, IEnumerable<IBioPolymer> allKnownBioPolymers)
-            => ReadPeptideIndex(peptideIndexFileName, allKnownBioPolymers.Cast<Protein>().ToList())
+        private static List<IBioPolymerWithSetMods> ReadPeptideIndex(string peptideIndexFileName, IEnumerable<IBioPolymer> allKnownBioPolymers, int maxThreads)
+            => ReadPeptideIndex(peptideIndexFileName, allKnownBioPolymers.Cast<Protein>().ToList(), maxThreads)
                 .Cast<IBioPolymerWithSetMods>().ToList();
 
-        private static List<PeptideWithSetModifications> ReadPeptideIndex(string peptideIndexFileName, List<Protein> allKnownProteins)
+        private static List<PeptideWithSetModifications> ReadPeptideIndex(string peptideIndexFileName, List<Protein> allKnownProteins, int maxThreads)
         {
             var messageTypes = GetSubclassesAndItself(typeof(List<PeptideWithSetModifications>));
             var ser = new NetSerializer.Serializer(messageTypes);
@@ -1558,9 +1890,44 @@ namespace TaskLayer
             var storedDigestParams = GetDigestionParamsFromFile(Path.Combine(Path.GetDirectoryName(peptideIndexFileName), "DigestionParameters.toml"));
 
             // get non-serialized information for the peptides (proteins, mod info)
-            foreach (var peptide in peptideIndex)
+            //
+            // Each peptide is restored from its own fields and three lookups that nothing writes to from here on, so the peptides are
+            // independent of each other and the result does not depend on how they are shared out between threads. Restoring them on
+            // one thread was about half of reading back an index: 7 of 13 s for the bottom-up nightly's 9.25 M peptides, all on one
+            // core. A peptide that cannot be restored stops the read with the exception the one-thread loop threw, the one at the
+            // lowest position, so a stale or damaged cache is reported exactly as before.
+            if (peptideIndex.Count > 0)
             {
-                peptide.SetNonSerializedPeptideInfo(GlobalVariables.AllModsKnownDictionary, proteinDictionary, storedDigestParams);
+                int firstFailedPosition = int.MaxValue;
+                Exception firstFailure = null;
+                object failureLock = new object();
+                Parallel.ForEach(Partitioner.Create(0, peptideIndex.Count), new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, maxThreads) }, range =>
+                {
+                    for (int i = range.Item1; i < range.Item2; i++)
+                    {
+                        try
+                        {
+                            peptideIndex[i].SetNonSerializedPeptideInfo(GlobalVariables.AllModsKnownDictionary, proteinDictionary, storedDigestParams);
+                        }
+                        catch (Exception e)
+                        {
+                            lock (failureLock)
+                            {
+                                if (i < firstFailedPosition)
+                                {
+                                    firstFailedPosition = i;
+                                    firstFailure = e;
+                                }
+                            }
+                            return; // nothing later in this range can be the first failure
+                        }
+                    }
+                });
+
+                if (firstFailure != null)
+                {
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstFailure).Throw();
+                }
             }
 
             return peptideIndex;
@@ -1758,7 +2125,7 @@ namespace TaskLayer
             }
         }
 
-        private static string GetExistingFolderWithIndices(IndexingEngine indexEngine, List<DbForTask> dbFilenameList)
+        internal static string GetExistingFolderWithIndices(IndexingEngine indexEngine, List<DbForTask> dbFilenameList)
         {
             foreach (var database in dbFilenameList)
             {
@@ -1767,7 +2134,10 @@ namespace TaskLayer
 
                 if (!Directory.Exists(indexDirectory.FullName))
                 {
-                    return null;
+                    // Keep looking, as the loop already does when this folder holds no match. Returning
+                    // here made whether a later database's index is found depend on whether the first
+                    // database happens to have an index folder of its own.
+                    continue;
                 }
 
                 // all directories in the same directory as the bioPolymer database
@@ -1901,8 +2271,19 @@ namespace TaskLayer
             peptideIndex = bioPolymerIndex?.Cast<PeptideWithSetModifications>().ToList();
         }
 
-        public void GenerateIndexes(IndexingEngine indexEngine, List<DbForTask> dbFilenameList, ref List<IBioPolymerWithSetMods> peptideIndex, ref FragmentIndex fragmentIndex, ref List<int>[] precursorIndex, IEnumerable<IBioPolymer> allKnownProteins, string taskId)
+        /// <param name="writeCacheInBackground">Return as soon as the index is built and write its cache on another thread; see
+        /// <see cref="FinishWritingIndexCache"/>, which a caller passing true must reach before its task ends.</param>
+        public void GenerateIndexes(IndexingEngine indexEngine, List<DbForTask> dbFilenameList, ref List<IBioPolymerWithSetMods> peptideIndex, ref FragmentIndex fragmentIndex, ref List<int>[] precursorIndex, IEnumerable<IBioPolymer> allKnownProteins, string taskId,
+            bool writeCacheInBackground = false)
         {
+            if (writeCacheInBackground && TryReadIndexBeingCached(indexEngine, allKnownProteins, taskId, ref peptideIndex, ref fragmentIndex))
+            {
+                return;
+            }
+
+            // a cache still being written cannot be found yet, so it would be built and written again
+            FinishWritingIndexCache();
+
             bool successfullyReadIndices = false;
 
             // The on-disk peptide index only round-trips peptides: OligoWithSetMods is neither
@@ -1918,7 +2299,7 @@ namespace TaskLayer
                 try
                 {
                     Status("Reading peptide index...", new List<string> { taskId });
-                    peptideIndex = ReadPeptideIndex(Path.Combine(pathToFolderWithIndices, PeptideIndexFileName), allKnownProteins);
+                    peptideIndex = ReadPeptideIndex(Path.Combine(pathToFolderWithIndices, PeptideIndexFileName), allKnownProteins, indexEngine.CommonParameters.MaxThreadsToUsePerFile);
 
                     Status("Reading fragment index...", new List<string> { taskId });
                     fragmentIndex = ReadFragmentIndex(Path.Combine(pathToFolderWithIndices, FragmentIndexFileName));
@@ -1963,30 +2344,196 @@ namespace TaskLayer
                 fragmentIndex = indexResults.FragmentIndex;
                 precursorIndex = indexResults.PrecursorIndex;
 
-                Status("Writing peptide index...", new List<string> { taskId });
-                //ShrinkPeptideIndex(peptideIndex);
-                var peptideIndexFile = Path.Combine(output_folderForIndices, PeptideIndexFileName);
-                WritePeptideIndex(peptideIndex, peptideIndexFile);
-                FinishedWritingFile(peptideIndexFile, new List<string> { taskId });
+                // the write may outlive this call, and a ref parameter cannot be captured
+                List<IBioPolymerWithSetMods> peptidesToWrite = peptideIndex;
+                FragmentIndex fragmentsToWrite = fragmentIndex;
+                List<int>[] precursorsToWrite = precursorIndex;
+                var peptideIndexWritten = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-                Status("Writing fragment index...", new List<string> { taskId });
-                var fragmentIndexFile = Path.Combine(output_folderForIndices, FragmentIndexFileName);
-                WriteFragmentIndex(fragmentIndex, fragmentIndexFile);
-                FinishedWritingFile(fragmentIndexFile, new List<string> { taskId });
-
-                if (indexEngine.GeneratePrecursorIndex) //If a precursor index is specified (used for speedy semi and non-specific searches)
+                void WriteIndexCache()
                 {
-                    Status("Writing precursor index...", new List<string> { taskId });
-                    var precursorIndexFile = Path.Combine(output_folderForIndices, PrecursorIndexFileName);
-                    WritePrecursorIndex(precursorIndex, precursorIndexFile);
-                    FinishedWritingFile(precursorIndexFile, new List<string> { taskId });
+                    Status("Writing peptide index...", new List<string> { taskId });
+                    //ShrinkPeptideIndex(peptideIndex);
+                    var peptideIndexFile = Path.Combine(output_folderForIndices, PeptideIndexFileName);
+                    try
+                    {
+                        WritePeptideIndex(peptidesToWrite, peptideIndexFile);
+                    }
+                    catch (Exception e)
+                    {
+                        peptideIndexWritten.TrySetException(e);
+                        throw;
+                    }
+                    // written: the rest of the write must not keep millions of peptides reachable through post-search
+                    peptidesToWrite = null;
+                    FinishedWritingFile(peptideIndexFile, new List<string> { taskId });
+                    peptideIndexWritten.TrySetResult();
+
+                    Status("Writing fragment index...", new List<string> { taskId });
+                    var fragmentIndexFile = Path.Combine(output_folderForIndices, FragmentIndexFileName);
+                    WriteFragmentIndex(fragmentsToWrite, fragmentIndexFile);
+                    FinishedWritingFile(fragmentIndexFile, new List<string> { taskId });
+
+                    if (indexEngine.GeneratePrecursorIndex) //If a precursor index is specified (used for speedy semi and non-specific searches)
+                    {
+                        Status("Writing precursor index...", new List<string> { taskId });
+                        var precursorIndexFile = Path.Combine(output_folderForIndices, PrecursorIndexFileName);
+                        WritePrecursorIndex(precursorsToWrite, precursorIndexFile);
+                        FinishedWritingFile(precursorIndexFile, new List<string> { taskId });
+                    }
+                }
+
+                if (writeCacheInBackground)
+                {
+                    StartWritingIndexCache(WriteIndexCache);
+
+                    // Kept only when no cache folder matched these settings, so the task's next lookup would find exactly the folder
+                    // being written. After a cached index failed to read, the next lookup can find that folder again, as before.
+                    if (pathToFolderWithIndices == null && !indexEngine.GeneratePrecursorIndex)
+                    {
+                        _indexBeingCached = new IndexBeingCached(indexEngine.ToString(), output_folderForIndices, fragmentIndex,
+                            peptideIndexWritten.Task);
+                    }
+                }
+                else
+                {
+                    WriteIndexCache();
                 }
             }
         }
 
+        /// <summary>
+        /// The index this task built and is writing to its cache in the background, for the task's next lookup of the same settings.
+        /// </summary>
+        private sealed class IndexBeingCached
+        {
+            internal IndexBeingCached(string settings, string folder, FragmentIndex fragmentIndex, Task peptideIndexWritten)
+            {
+                Settings = settings;
+                Folder = folder;
+                FragmentIndex = fragmentIndex;
+                PeptideIndexWritten = peptideIndexWritten;
+            }
+
+            /// <summary>What <see cref="WriteIndexEngineParams"/> wrote, and what <see cref="SameSettings"/> compares.</summary>
+            internal string Settings { get; }
+            internal string Folder { get; }
+            internal FragmentIndex FragmentIndex { get; }
+            /// <summary>Completes once the peptide index is in place under its real name.</summary>
+            internal Task PeptideIndexWritten { get; }
+        }
+
+        private IndexBeingCached _indexBeingCached;
+
+        /// <summary>
+        /// Gives the next file of a Modern search the index the previous file built, without waiting for the whole cache to be
+        /// written and reading it back. The peptides are read from the cache's peptide file, as a lookup that found the finished
+        /// cache would read them, so they are the same objects that lookup returns. The fragment index is the built one itself:
+        /// it is never changed after it is built, and the cache's fragment file holds its two arrays verbatim.
+        ///
+        /// The lookup this replaces would find the folder being written, and only that one: the index was built because no folder
+        /// matched these settings, and a folder this task writes matches them. The cache write still goes on and is still finished
+        /// before the task works out its results. Most of it is the fragment file, 2.3 GB for the bottom-up nightly's mouse
+        /// database against 1.2 GB of peptides, and every file after the first read it back in full.
+        ///
+        /// Anything other than a clean reuse returns false, and the caller then does what it did before: finishes the write, which
+        /// throws if the write failed, and looks the cache up on disk.
+        /// </summary>
+        private bool TryReadIndexBeingCached(IndexingEngine indexEngine, IEnumerable<IBioPolymer> allKnownProteins, string taskId,
+            ref List<IBioPolymerWithSetMods> peptideIndex, ref FragmentIndex fragmentIndex)
+        {
+            IndexBeingCached kept = _indexBeingCached;
+            if (kept == null || indexEngine.GeneratePrecursorIndex || !kept.Settings.Equals(indexEngine.ToString()))
+            {
+                return false;
+            }
+
+            try
+            {
+                kept.PeptideIndexWritten.Wait();
+            }
+            catch (AggregateException)
+            {
+                return false;
+            }
+
+            List<IBioPolymerWithSetMods> peptides;
+            try
+            {
+                Status("Reading peptide index...", new List<string> { taskId });
+                peptides = ReadPeptideIndex(Path.Combine(kept.Folder, PeptideIndexFileName), allKnownProteins, indexEngine.CommonParameters.MaxThreadsToUsePerFile);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+
+            peptideIndex = peptides;
+            fragmentIndex = kept.FragmentIndex;
+            return true;
+        }
+
+        /// <summary>
+        /// The index cache write that GenerateIndexes left running on another thread, or null.
+        /// </summary>
+        private Task _indexCacheWrite;
+
+        /// <summary>
+        /// Writes an index cache on another thread, so the search can use the index while it is written.
+        ///
+        /// The write is the cost of keeping the index for a later task or run, and nothing in this task needs it. It is several
+        /// gigabytes for a mammalian proteome: the bottom-up nightly's mouse database writes 3.5 GB, which took 151 s on a busy
+        /// hard disk and 11 to 16 s on an NVMe drive, all of it before the first spectrum was searched.
+        ///
+        /// The files written are the ones a write on the calling thread makes. The index is not changed while it is searched,
+        /// and nothing the search computes is part of the cache. A write still goes through a temporary file that is moved into
+        /// place only once it is complete, so a write cut short leaves nothing under the real name. An earlier write still
+        /// running is finished first.
+        /// </summary>
+        internal void StartWritingIndexCache(Action write)
+        {
+            FinishWritingIndexCache();
+            _indexCacheWrite = Task.Run(write);
+        }
+
+        /// <summary>
+        /// Stops keeping the index built for the task's next lookup (<see cref="TryReadIndexBeingCached"/>), without waiting for
+        /// its cache write. For a task whose lookups are done and whose write may go on.
+        /// </summary>
+        protected internal void LetGoOfIndexBeingCached()
+        {
+            _indexBeingCached = null;
+        }
+
+        /// <summary>
+        /// Waits for the index cache write left running on another thread, if there is one. If the write failed, this rethrows
+        /// its exception as itself, not wrapped, and only once: the failure a write on the calling thread would have thrown,
+        /// reported later. Every method that looks for a cache folder calls this first, because a cache still being written
+        /// cannot be found. A task that writes in the background calls it before the task ends, so the cache is complete for
+        /// the next task.
+        /// </summary>
+        protected internal void FinishWritingIndexCache()
+        {
+            // the index kept for the next lookup goes with the write that cached it
+            _indexBeingCached = null;
+
+            Task write = _indexCacheWrite;
+            if (write == null)
+            {
+                return;
+            }
+
+            _indexCacheWrite = null;
+            write.GetAwaiter().GetResult();
+        }
+
         public void GenerateIndexes_PeptideOnly(IndexingEngine indexEngine, List<DbForTask> dbFilenameList, ref List<PeptideWithSetModifications> peptideIndex, ref List<int>[] precursorIndex, List<Protein> allKnownProteins, string taskId)
         {
+            // a cache still being written cannot be found yet
+            FinishWritingIndexCache();
+
             bool successfullyReadIndices = false;
+            Exception readFailure = null;
             string pathToFolderWithIndices = GetExistingFolderWithIndices(indexEngine, dbFilenameList);
 
             if (pathToFolderWithIndices != null) //if indexes exist
@@ -1994,7 +2541,7 @@ namespace TaskLayer
                 try
                 {
                     Status("Reading peptide index...", new List<string> { taskId });
-                    peptideIndex = ReadPeptideIndex(Path.Combine(pathToFolderWithIndices, PeptideIndexFileName), allKnownProteins);
+                    peptideIndex = ReadPeptideIndex(Path.Combine(pathToFolderWithIndices, PeptideIndexFileName), allKnownProteins, indexEngine.CommonParameters.MaxThreadsToUsePerFile);
 
                     if (indexEngine.GeneratePrecursorIndex)
                     {
@@ -2004,25 +2551,42 @@ namespace TaskLayer
 
                     successfullyReadIndices = true;
                 }
-                catch
+                catch (Exception e)
                 {
-                    // could put something here... this basically is just to prevent a crash if the index was unable to be read.
-
-                    // if the old index couldn't be read, a new one will be generated.
-
-                    // an old index may not be able to be read because of information required by new versions of MetaMorpheus
-                    // that wasn't written by old versions.
+                    // an old index may not be readable because it lacks information required by newer
+                    // versions of MetaMorpheus, or because the database cannot be indexed at all --
+                    // ReadPeptideIndex rejects duplicate accessions, for one. The index is rebuilt below
+                    // either way; the reason is kept so it can be reported rather than disappearing.
+                    readFailure = e;
                 }
             }
 
             if (!successfullyReadIndices) //if we didn't find indexes with the same params
             {
-                // This is for the second round search, so successfullyReadIndices must be true, otherwise there are problems.
+                if (readFailure != null)
+                {
+                    Warn("Could not read the existing peptide index, so it is being rebuilt. Reason: " + readFailure.Message);
+                }
+
+                // Rebuilt in memory and deliberately not written to disk: a folder holding a peptide
+                // index but no fragment index is never matched by CheckFiles, so writing one would only
+                // leave an unusable directory behind on every run.
+                Status("Running Index Engine...", new List<string> { taskId });
+                var indexResults = (IndexingResults)indexEngine.Run();
+                peptideIndex = indexResults.PeptideIndex.Cast<PeptideWithSetModifications>().ToList();
+
+                if (indexEngine.GeneratePrecursorIndex)
+                {
+                    precursorIndex = indexResults.PrecursorIndex;
+                }
             }
         }
 
         public void GenerateSecondIndexes(IndexingEngine indexEngine, IndexingEngine secondIndexEngine, List<DbForTask> dbFilenameList, ref FragmentIndex secondFragmentIndex, List<Protein> allKnownProteins, string taskId)
         {
+            // a cache still being written cannot be found yet
+            FinishWritingIndexCache();
+
             string pathToFolderWithIndices = GetExistingFolderWithIndices(indexEngine, dbFilenameList);
             if (!File.Exists(Path.Combine(pathToFolderWithIndices, SecondFragmentIndexFileName))) //if no indexes exist
             {
@@ -2047,7 +2611,7 @@ namespace TaskLayer
             }
         }
 
-
+        #endregion
 
         /// <summary>
         /// Handle ambiguity when two theoretical bioPolymers in the
