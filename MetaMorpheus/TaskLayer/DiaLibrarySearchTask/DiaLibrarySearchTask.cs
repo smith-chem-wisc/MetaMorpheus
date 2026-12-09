@@ -413,8 +413,9 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// settings say but stopped at the longest peptide the models take. What Koina cannot predict is counted in <paramref name="result"/>.
     /// </summary>
     /// <exception cref="MetaMorpheusException">
-    /// Permuted decoys cannot be made for these proteins (with the setting to use instead), or the prediction through Koina
-    /// failed (with what it needs, and the way round it: an .msl library).
+    /// Permuted decoys cannot be made for these proteins (with the setting to use instead), or Koina could not be reached or
+    /// did not answer in time (with what it needs, and the way round it: an .msl library). Koina refusing the inputs
+    /// (<see cref="KoinaInputRejectedException"/>) and any other failure are thrown as they are.
     /// </exception>
     internal static List<MslLibraryEntry> PredictLibraryEntries(IReadOnlyList<Protein> proteins, CommonParameters commonParameters, DiaLibrarySearchTaskParameters parameters,
         List<Modification> fixedModifications, List<Modification> variableModifications, FragmentIntensityModel intensityModel, RetentionTimeModel irtModel,
@@ -422,19 +423,16 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     {
         var digestion = (DigestionParams)((DigestionParams)commonParameters.DigestionParams).Clone();
         digestion.MaxLength = Math.Min(digestion.MaxLength, Math.Min(intensityModel.MaxPeptideLength, irtModel.MaxPeptideLength));
-        bool permuted = parameters.LibraryDecoys == DiaLibraryDecoys.Permuted;
-        var builder = new MslLibraryBuilder(intensityModel, irtModel) { DecoyProteins = permuted ? targets => PermutedDecoys(targets, digestion) : null };
+        var builder = new MslLibraryBuilder(intensityModel, irtModel)
+        {
+            DecoyProteins = parameters.LibraryDecoys == DiaLibraryDecoys.Permuted ? targets => PermutedDecoys(targets, digestion) : null
+        };
         try
         {
             return builder.Build(proteins, new MslLibraryBuildParameters(digestion, fixedModifications, variableModifications, parameters.LibraryPrecursorCharges,
                 parameters.LibraryNce, commonParameters.DissociationType), out result);
         }
-        catch (MzLibException e) when (permuted)
-        {
-            throw new MetaMorpheusException($"Permuted decoys cannot be made for these proteins: {e.Message} " +
-                "Set LibraryDecoys = \"Reversed\" to predict the library with reversed decoys.", e);
-        }
-        catch (Exception e) when (e is HttpRequestException or OperationCanceledException)
+        catch (Exception e) when (e is (HttpRequestException and not KoinaInputRejectedException) or OperationCanceledException)
         {
             // Nothing in MetaMorpheus cancels the build, so a cancellation is Koina's own deadline running out
             throw new MetaMorpheusException($"The library could not be predicted through Koina ({e.GetType().Name}: {e.Message}). " +
@@ -445,13 +443,23 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// <summary>
     /// Each target's permuted decoy, the benchmark libraries' recipe: mzLib's entrapment generator, fold 1 of 3, seed 1, named
     /// DECOY_&lt;accession&gt;_f1, with no peptide equal to a target's. The generator makes entrapment, so each is marked a
-    /// decoy instead, and it refuses a contaminant, so a contaminant goes in as a plain copy.
+    /// decoy instead, and it refuses a contaminant, so a contaminant goes in as a plain copy. The builder asks for them before
+    /// it digests or asks Koina anything.
     /// </summary>
+    /// <exception cref="MetaMorpheusException">The generator refuses these proteins or this digestion, with the setting to use instead.</exception>
     private static IReadOnlyList<Protein> PermutedDecoys(IReadOnlyList<Protein> targets, DigestionParams digestion)
     {
-        var forbidden = EntrapmentProteinGenerator.TargetPeptides(targets, digestion);
-        return targets.Select(target => new Protein(EntrapmentProteinGenerator.Create(target.IsContaminant ? new Protein(target, isContaminant: false) : target,
-            digestion, forbidden, fold: 1, foldCount: 3, seed: 1, entrapmentIdentifier: "DECOY"), isDecoy: true, isEntrapment: false)).ToList();
+        try
+        {
+            var forbidden = EntrapmentProteinGenerator.TargetPeptides(targets, digestion);
+            return targets.Select(target => new Protein(EntrapmentProteinGenerator.Create(target.IsContaminant ? new Protein(target, isContaminant: false) : target,
+                digestion, forbidden, fold: 1, foldCount: 3, seed: 1, entrapmentIdentifier: "DECOY"), isDecoy: true, isEntrapment: false)).ToList();
+        }
+        catch (MzLibException e)
+        {
+            throw new MetaMorpheusException($"Permuted decoys cannot be made for these proteins: {e.Message} " +
+                "Set LibraryDecoys = \"Reversed\" to predict the library with reversed decoys.", e);
+        }
     }
 
     /// <summary>
