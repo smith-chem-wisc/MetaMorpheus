@@ -106,10 +106,11 @@ public sealed class FixedGroupScoringAndFdrEngine : ProteinScoringAndFdrEngine
     /// <exception cref="ArgumentNullException"><paramref name="proteinGroups"/> or <paramref name="matches"/> is null.</exception>
     public FixedGroupScoringAndFdrEngine(List<ProteinGroup> proteinGroups, IList<SpectralMatch> matches, CommonParameters commonParameters,
         List<(string fileName, CommonParameters fileSpecificParameters)>? fileSpecificParameters, List<string> nestedIds)
-        : base(proteinGroups ?? throw new ArgumentNullException(nameof(proteinGroups)), matches ?? throw new ArgumentNullException(nameof(matches)),
-            noOneHitWonders: false, treatModPeptidesAsDifferentPeptides: true, mergeIndistinguishableProteinGroups: false, commonParameters,
-            fileSpecificParameters!, nestedIds, labelPeptidesUniqueToOneGroup: false)
+        : base(proteinGroups, matches, noOneHitWonders: false, treatModPeptidesAsDifferentPeptides: true,
+            mergeIndistinguishableProteinGroups: false, commonParameters, fileSpecificParameters!, nestedIds, labelPeptidesUniqueToOneGroup: false)
     {
+        ArgumentNullException.ThrowIfNull(proteinGroups);
+        ArgumentNullException.ThrowIfNull(matches);
         _groups = proteinGroups;
         _matches = matches;
     }

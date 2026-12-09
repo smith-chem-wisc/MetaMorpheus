@@ -679,14 +679,10 @@ public class DiaLibrarySearchTaskTests
     }
 
     /// <summary>
-    /// A FASTA with one protein per library target, its accession the entry's (or one made from its position), so digesting
-    /// it yields exactly the library's target peptides.
-    /// </summary>
-    /// <summary>
     /// With <see cref="DiaLibrarySearchTaskParameters.ProteinGroupsFromLibrary"/>, the task's groups are fixed from every
     /// library entry: its table equals <see cref="EngineLayer.DiaLibrarySearch.DiaProteinInference"/> given the whole
     /// library, on the hand-run engine's peptides. The first target also names P00001, whose peptides then include all of
-    /// P00000's, so P00000 is no group.
+    /// P00000's, so P00000 is no group. Five targets (and their decoys) name no protein, and the task says so.
     /// </summary>
     [Test]
     public void WithProteinGroupsFromLibraryTheTaskWritesTheGroupsTheLibraryFixes()
@@ -695,15 +691,29 @@ public class DiaLibrarySearchTaskTests
         {
             entries[0].ProteinAccession = "P00000|P00001";
             entries[1].ProteinAccession = "DECOY_P00000|DECOY_P00001";
+            for (int i = 10; i < 20; i++)
+            {
+                entries[i].ProteinAccession = "";
+            }
         });
         string folder = Path.GetDirectoryName(mzml)!;
         string fasta = WriteFasta(Path.Combine(folder, "proteins.fasta"), run.Library.Where(e => !e.IsDecoy));
         string output = Path.Combine(folder, "output", "Task1");
         Directory.CreateDirectory(output);
         var commonParameters = new CommonParameters(listOfModsFixed: new List<(string, string)>());
-
-        new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { ProteinGroupsFromLibrary = true }) { CommonParameters = commonParameters }
-            .RunTask(output, [new DbForTask(library, false), new DbForTask(fasta, false)], [mzml], "Task1");
+        var warnings = new List<string>();
+        EventHandler<StringEventArgs> onWarn = (_, e) => warnings.Add(e.S);
+        MetaMorpheusTask.WarnHandler += onWarn;
+        try
+        {
+            new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { ProteinGroupsFromLibrary = true }) { CommonParameters = commonParameters }
+                .RunTask(output, [new DbForTask(library, false), new DbForTask(fasta, false)], [mzml], "Task1");
+        }
+        finally
+        {
+            MetaMorpheusTask.WarnHandler -= onWarn;
+        }
+        Assert.That(warnings, Has.Exactly(1).Contains("library entries name no protein"));
 
         var scans = DiaLibrarySearchTask.LoadScans(mzml);
         using var msl = Readers.SpectralLibrary.MslLibrary.Load(library);
@@ -725,6 +735,10 @@ public class DiaLibrarySearchTaskTests
         Assert.That(groups.Select(g => g.ProteinGroupName), Has.None.Contains("P00000"), "P00000's peptides are all P00001's");
     }
 
+    /// <summary>
+    /// A FASTA with one protein per library target, its accession the entry's (or one made from its position), so digesting
+    /// it yields exactly the library's target peptides.
+    /// </summary>
     private static string WriteFasta(string path, IEnumerable<Omics.SpectralMatch.MslSpectralLibrary.MslLibraryEntry> targets)
     {
         File.WriteAllLines(path, targets.SelectMany((e, i) =>
