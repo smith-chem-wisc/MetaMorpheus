@@ -30,6 +30,14 @@ namespace Test
         private static readonly string[] Tmt11Channels =
             { "126", "127N", "127C", "128N", "128C", "129N", "129C", "130N", "130C", "131N", "131C" };
 
+        /// <summary>
+        /// TMT11 on lysine and on the peptide N-terminus, fixed as a TMT search fixes them. Only a peptide that carries
+        /// the label is quantified by its channels, so the hand-built matches below are digested with it.
+        /// </summary>
+        private static readonly List<Modification> Tmt11Labels = GlobalVariables.AllModsKnown
+            .Where(m => m.ModificationType == "Multiplex Label" && m.IdWithMotif is "TMT11 on K" or "TMT11 on X")
+            .ToList();
+
         /// <summary>The staged spectra file's name without extension, which every sample column carries.</summary>
         private const string StagedMzmlName = "VA084TQ_6";
 
@@ -67,7 +75,8 @@ namespace Test
                 new[] { TmtExperimentalDesign.Header }.Concat(rows));
         }
 
-        private static void RunTmtSearch(string stagedMzmlPath, string outputFolder, bool doParsimony = true)
+        private static void RunTmtSearch(string stagedMzmlPath, string outputFolder, bool doParsimony = true,
+            bool doLabelFreeQuantification = false)
         {
             var searchTask = Toml.ReadFile<SearchTask>(
                 Path.Combine(TestContext.CurrentContext.TestDirectory, @"TMT_test\TMT-Task1-SearchTaskconfig.toml"),
@@ -77,6 +86,9 @@ namespace Test
             // groups, so there would be nothing to quantify onto. Turning it on is what a user doing
             // protein-level TMT would do.
             searchTask.SearchParameters.DoParsimony = doParsimony;
+            // The toml turns label-free quantification off; the search task window turns it on whenever any
+            // quantification is chosen, multiplex included.
+            searchTask.SearchParameters.DoLabelFreeQuantification = doLabelFreeQuantification;
 
             var taskList = new List<(string, MetaMorpheusTask)> { ("search", searchTask) };
             string fasta = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TMT_test\mouseTmt.fasta");
@@ -414,6 +426,86 @@ namespace Test
         }
 
         /// <summary>
+        /// A TMT search's peptide tables carry peptide-level q-values, as every other search's do, so the rows that pass
+        /// the 1% filter are the peptides results.txt counts. The multiplex writer used to drop the peptide-level flag and
+        /// write each peptide's best PSM's PSM-level values instead: on PXD034564, 44,037 target rows passed against
+        /// results.txt's 43,114. Two copies of one file give every peptide two PSMs, so PSM-level values show.
+        /// </summary>
+        [Test]
+        public static void TmtSearch_PeptideTablesCarryPeptideLevelQValues()
+        {
+            string root = Path.Combine(TestContext.CurrentContext.TestDirectory, "TmtPeptideLevelQValues");
+            string dataFolder = Path.Combine(root, "data");
+            string outputFolder = Path.Combine(root, "out");
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+
+            try
+            {
+                string first = StageMzml(dataFolder);
+                string second = Path.Combine(dataFolder, "VA084TQ_6_copy.mzML");
+                File.Copy(first, second);
+
+                var searchTask = Toml.ReadFile<SearchTask>(
+                    Path.Combine(TestContext.CurrentContext.TestDirectory, @"TMT_test\TMT-Task1-SearchTaskconfig.toml"),
+                    MetaMorpheusTask.tomlConfig);
+                searchTask.SearchParameters.WriteIndividualFiles = true; // the per-file peptide tables go through the same writer
+                new EverythingRunnerEngine(
+                    new List<(string, MetaMorpheusTask)> { ("search", searchTask) },
+                    new List<string> { first, second },
+                    new List<DbForTask> { new DbForTask(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TMT_test\mouseTmt.fasta"), false) },
+                    outputFolder).Run();
+
+                string searchOut = Path.Combine(outputFolder, "search");
+                var results = File.ReadAllLines(Path.Combine(searchOut, "results.txt"));
+
+                AssertPeptideTableMatchesItsSummaryLine(Path.Combine(searchOut, "AllPeptides.psmtsv"),
+                    results, "All target peptides with ");
+                foreach (string fileName in new[] { first, second }.Select(Path.GetFileNameWithoutExtension))
+                {
+                    AssertPeptideTableMatchesItsSummaryLine(Path.Combine(searchOut, "Individual File Results", fileName + "_Peptides.psmtsv"),
+                        results, fileName + " - Target peptides with ");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, true);
+            }
+        }
+
+        private static void AssertPeptideTableMatchesItsSummaryLine(string peptideTable, string[] results, string summaryPrefix)
+        {
+            // e.g. "All target peptides with pep q-value <= 0.01: 123"; the filter named is the one the count used
+            string summary = results.SingleOrDefault(l => l.StartsWith(summaryPrefix))
+                ?? throw new AssertionException($"no \"{summaryPrefix}\" line in results.txt:{Environment.NewLine}{string.Join(Environment.NewLine, results)}");
+            string filter = summary[summaryPrefix.Length..summary.IndexOf(" <= ")];
+            double threshold = double.Parse(summary[(summary.IndexOf(" <= ") + 4)..summary.LastIndexOf(':')], System.Globalization.CultureInfo.InvariantCulture);
+            int reported = int.Parse(summary[(summary.LastIndexOf(':') + 1)..]);
+
+            var lines = File.ReadAllLines(peptideTable);
+            var header = lines[0].Split('\t');
+            int label = Array.IndexOf(header, "Decoy/Contaminant/Target");
+            int cumulativeTarget = Array.IndexOf(header, "Cumulative Target");
+            var rows = lines.Skip(1).Select(l => l.Split('\t')).ToList();
+            double Value(string[] row, string column) =>
+                double.Parse(row[Array.IndexOf(header, column)], System.Globalization.CultureInfo.InvariantCulture);
+            Func<string[], bool> passes = filter switch
+            {
+                "pep q-value" => r => Value(r, "PEP_QValue") <= threshold,
+                "q-value notch" => r => Value(r, "QValue Notch") <= threshold,
+                "q-value" => r => Value(r, "QValue") <= threshold && Value(r, "QValue Notch") <= threshold,
+                _ => throw new AssertionException($"unknown filter in \"{summary}\""),
+            };
+
+            int passing = rows.Count(r => r[label] == "T" && passes(r));
+            Assert.That(reported, Is.GreaterThan(0), $"{Path.GetFileName(peptideTable)}: the search must find peptides");
+            Assert.That(passing, Is.EqualTo(reported),
+                $"{Path.GetFileName(peptideTable)}: its rows passing 1% must be the peptides results.txt counts");
+            // a peptide-level cumulative count counts peptides, so it can never exceed the peptides written
+            Assert.That(rows.Max(r => int.Parse(r[cumulativeTarget])), Is.LessThanOrEqualTo(rows.Count),
+                $"{Path.GetFileName(peptideTable)}: its cumulative target count must count peptides, not PSMs");
+        }
+
+        /// <summary>
         /// A TMT search with no design file is still a legitimate search — there is simply no
         /// channel-to-sample mapping to quantify against. It must complete and still write the
         /// reporter ion columns, without any quantification files appearing.
@@ -481,7 +573,8 @@ namespace Test
                 CurrentRawFileList = currentRawFileList,
                 AllSpectralMatches = allSpectralMatches ?? new List<SpectralMatch>(),
                 OutputFolder = outputFolder,
-                SearchTaskId = "MultiplexGuardTest"
+                SearchTaskId = "MultiplexGuardTest",
+                SearchTaskResults = new MyTaskResults(task)
             };
 
             task.GetType().GetProperty("Parameters").SetValue(task, parameters);
@@ -739,6 +832,45 @@ namespace Test
         }
 
         /// <summary>
+        /// A TMT search set up in the search task window carries DoLabelFreeQuantification = true, because the window
+        /// turns it on whenever any quantification is chosen; a task file (the stock TMT toml, PXReprise's) carries
+        /// false. Label-free quantification never runs on a multiplex search, so the protein table is named
+        /// AllProteinGroups.tsv either way, the name every reader of isobaric output looks for, and no label-free
+        /// table is written. Before, the window's search wrote AllQuantifiedProteinGroups.tsv for the same groups.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public static void TmtSearch_NamesItsProteinTableAllProteinGroupsWhateverTheLabelFreeSwitch(bool doLabelFreeQuantification)
+        {
+            string root = Path.Combine(TestContext.CurrentContext.TestDirectory, "TmtMultiplexTableName" + doLabelFreeQuantification);
+            string dataFolder = Path.Combine(root, "data");
+            string outputFolder = Path.Combine(root, "out");
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+
+            try
+            {
+                string stagedMzml = StageMzml(dataFolder);
+                WriteTmtDesign(dataFolder, stagedMzml);
+
+                RunTmtSearch(stagedMzml, outputFolder, doLabelFreeQuantification: doLabelFreeQuantification);
+
+                string searchOut = Path.Combine(outputFolder, "search");
+                Assert.That(File.Exists(Path.Combine(searchOut, "AllProteinGroups.tsv")), Is.True);
+                Assert.That(File.Exists(Path.Combine(searchOut, "AllQuantifiedProteinGroups.tsv")), Is.False,
+                    "label-free quantification did not run, so no table is named for it");
+                Assert.That(File.Exists(Path.Combine(searchOut, "AllQuantifiedPeptides.tsv")), Is.False);
+                Assert.That(File.Exists(Path.Combine(searchOut, "AllQuantifiedPeaks.tsv")), Is.False);
+                Assert.That(File.Exists(Path.Combine(searchOut, QuantificationWriter.ProteinGroupFileName)), Is.True,
+                    "the search was quantified, and its isobaric tables say so");
+                AssertProteinTableKeepsItsColumnsAndGainsChannelIntensities(searchOut);
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, true);
+            }
+        }
+
+        /// <summary>
         /// The one guard that cannot be reached without a real search, and the one a user is most likely
         /// to hit: multiplex quantification rolls up to protein groups, and the stock
         /// TMT-Task1-SearchTaskconfig.toml leaves parsimony off. A design file and reporter ions are
@@ -802,8 +934,8 @@ namespace Test
                 var proteinA = new Protein("PEPTIDEKPEPTIDER", "PROTEINA", "ORGANISM");
                 var proteinB = new Protein("PEPTIDEKPEPTIDER", "PROTEINB", "ORGANISM");
                 var digestionParams = new DigestionParams();
-                var fromA = proteinA.Digest(digestionParams, new List<Modification>(), new List<Modification>()).First();
-                var fromB = proteinB.Digest(digestionParams, new List<Modification>(), new List<Modification>()).First();
+                var fromA = proteinA.Digest(digestionParams, Tmt11Labels, new List<Modification>()).First();
+                var fromB = proteinB.Digest(digestionParams, Tmt11Labels, new List<Modification>()).First();
 
                 var psm = SharedPeptidePsm(rawPath, fromA, fromB);
 
@@ -876,6 +1008,94 @@ namespace Test
                 Assert.That(results.ProteinIntensities.Keys, Is.EquivalentTo(new[] { written }), "only the written group is quantified");
                 Assert.That(results.ProteinIntensities[written].Values, Has.None.GreaterThan(0),
                     "PEPTIDEK is shared with the unwritten group, so it does not count toward the written one");
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
+        }
+
+        /// <summary>
+        /// The user's case under TMT: one protein, oxidation on M3 or on M5 explains the spectrum equally well. The
+        /// match is unique to the protein's group, so its reporter ions count for that group, as one peptide row
+        /// standing for both sites (mzLib's LocalizationAmbiguousPeptide). Before, every match without one full
+        /// sequence was filtered out here, and the group got nothing from it.
+        /// </summary>
+        [Test]
+        public static void MatchAmbiguousOnlyInModificationSite_QuantifiesItsGroup()
+        {
+            string folder = StageFolder("TmtLocalizationAmbiguous");
+            try
+            {
+                string rawPath = RawPathIn(folder);
+                WriteDesign(folder, ValidDesignRows(rawPath));
+
+                var protein = new Protein("ACMDMEKGGGR", "PROTEINA", "ORGANISM");
+                var at3 = OxidizedAt(protein, 3);
+                var at5 = OxidizedAt(protein, 5);
+                var psm = SharedPeptidePsm(rawPath, at3, at5);
+                Assume.That(psm.FullSequence, Is.Null, "two full sequences match the scan");
+                Assume.That(psm.BaseSequence, Is.EqualTo("ACMDMEK"));
+
+                var group = GroupOf(protein, new[] { at3, at5 }, new[] { psm });
+
+                // A search always has peptides of one full sequence too, and mzLib refuses a run without any.
+                var otherPeptide = FirstPeptideOf(new Protein("PEPTIDEKPEPTIDER", "PROTEINC", "ORGANISM"));
+                var other = ReporterIonPsm(rawPath, otherPeptide, scanNumber: 2);
+                var otherGroup = GroupOf((Protein)otherPeptide.Parent, new[] { otherPeptide }, new[] { other });
+
+                var (warnings, parameters) = RunMultiplexAnalysis(
+                    new List<string> { rawPath }, StageOutput(folder),
+                    allSpectralMatches: new List<SpectralMatch> { psm, other },
+                    proteinGroups: new List<ProteinGroup> { group, otherGroup });
+
+                var results = parameters.MultiplexQuantificationResults;
+                Assert.That(results, Is.Not.Null, "the match reaches quantification");
+                Assert.That(results.AmbiguousSpectralMatchesExcluded, Is.Zero);
+                Assert.That(warnings, Has.None.Contains("left out of multiplex quantification"));
+                var row = results.PeptideIntensities.Keys.OfType<LocalizationAmbiguousPeptide>().Single();
+                Assert.That(results.PeptideIntensities.Keys.Select(p => p.FullSequence), Has.None.EqualTo(at3.FullSequence),
+                    "no row of its own for a site seen only in the ambiguous match");
+                Assert.That(row.FullSequence.Split('|'), Is.EquivalentTo(new[] { at3.FullSequence, at5.FullSequence }),
+                    "named by both sites, claiming neither");
+                Assert.That(results.ProteinIntensities[group].Values, Has.Some.GreaterThan(0));
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
+        }
+
+        /// <summary>
+        /// Control: ACMDMEK is in two proteins that are two groups. A match ambiguous in site could be either group's,
+        /// so it stays out, as in label-free quantification.
+        /// </summary>
+        [Test]
+        public static void MatchAmbiguousInSiteAcrossTwoGroups_IsLeftOut()
+        {
+            string folder = StageFolder("TmtLocalizationAmbiguousTwoGroups");
+            try
+            {
+                string rawPath = RawPathIn(folder);
+                WriteDesign(folder, ValidDesignRows(rawPath));
+
+                var proteinA = new Protein("ACMDMEKGGGR", "PROTEINA", "ORGANISM");
+                var proteinB = new Protein("ACMDMEKWWWR", "PROTEINB", "ORGANISM");
+                var candidates = new[] { OxidizedAt(proteinA, 3), OxidizedAt(proteinA, 5), OxidizedAt(proteinB, 3), OxidizedAt(proteinB, 5) };
+                var ambiguous = AmbiguousPsm(rawPath, candidates);
+                var unique = ReporterIonPsm(rawPath, FirstPeptideOf(new Protein("PEPTIDEKPEPTIDER", "PROTEINC", "ORGANISM")), scanNumber: 2);
+
+                var groupA = GroupOf(proteinA, candidates.Take(2), new[] { ambiguous });
+                var groupB = GroupOf(proteinB, candidates.Skip(2), new[] { ambiguous });
+                var (_, parameters) = RunMultiplexAnalysis(
+                    new List<string> { rawPath }, StageOutput(folder),
+                    allSpectralMatches: new List<SpectralMatch> { ambiguous, unique },
+                    proteinGroups: new List<ProteinGroup> { groupA, groupB, GroupOf((Protein)unique.GetIdentifiedBioPolymersWithSetMods().First().Parent, unique.GetIdentifiedBioPolymersWithSetMods(), new[] { unique }) });
+
+                var results = parameters.MultiplexQuantificationResults;
+                Assert.That(results.PeptideIntensities.Keys.OfType<LocalizationAmbiguousPeptide>(), Is.Empty);
+                Assert.That(results.ProteinIntensities[groupA].Values, Has.None.GreaterThan(0));
+                Assert.That(results.ProteinIntensities[groupB].Values, Has.None.GreaterThan(0));
             }
             finally
             {
@@ -1144,7 +1364,7 @@ namespace Test
 
                 var protein = new Protein("PEPTIDEKPEPTIDER", "PROTEINA", "ORGANISM");
                 var peptides = protein
-                    .Digest(new DigestionParams(), new List<Modification>(), new List<Modification>())
+                    .Digest(new DigestionParams(), Tmt11Labels, new List<Modification>())
                     .Cast<IBioPolymerWithSetMods>()
                     .ToList();
                 var withReporters = peptides.First(p => p.BaseSequence == "PEPTIDEK");
@@ -1181,6 +1401,105 @@ namespace Test
         }
 
         /// <summary>
+        /// A match whose peptide carries no label is left out, though its scan has reporter ion intensities: a peptide
+        /// without the label releases no reporter ions, so the values are a co-isolated peptide's. On a real TMT search
+        /// such peptides are protein N-termini acetylated before labelling, with no lysine (227 of PXD034564's 1% PSMs).
+        /// Both matches here are targets below threshold with reporter ions, so the label is the only difference.
+        /// The count is said in a warning and in results.txt, because the .psmtsv still shows the match's reporter
+        /// columns.
+        /// </summary>
+        [Test]
+        public static void MatchWithoutTheLabel_IsLeftOutOfQuantificationAndCounted()
+        {
+            string folder = StageFolder("TmtGuardUnlabelled");
+            try
+            {
+                string rawPath = RawPathIn(folder);
+                string output = StageOutput(folder);
+                WriteDesign(folder, ValidDesignRows(rawPath));
+
+                var protein = new Protein("PEPTIDEKPEPTIDER", "PROTEINA", "ORGANISM");
+                var labelled = protein
+                    .Digest(new DigestionParams(), Tmt11Labels, new List<Modification>())
+                    .First(p => p.BaseSequence == "PEPTIDEK");
+                var unlabelled = protein
+                    .Digest(new DigestionParams(), new List<Modification>(), new List<Modification>())
+                    .First(p => p.BaseSequence == "PEPTIDER");
+                Assert.That(unlabelled.AllModsOneIsNterminus, Is.Empty,
+                    "the fixture only means anything if this peptide really carries no label");
+
+                var quantifiable = ReporterIonPsm(rawPath, labelled);
+                var unquantifiable = ReporterIonPsm(rawPath, unlabelled, scanNumber: 2);
+                Assert.That(unquantifiable.IsobaricMassTagReporterIonIntensities, Is.Not.Empty,
+                    "and if its scan really carries reporter ion intensities");
+
+                var group = GroupOf(protein, new IBioPolymerWithSetMods[] { labelled, unlabelled },
+                    new[] { quantifiable, unquantifiable });
+
+                var (warnings, parameters) = RunMultiplexAnalysis(
+                    new List<string> { rawPath }, output,
+                    allSpectralMatches: new List<SpectralMatch> { quantifiable, unquantifiable },
+                    proteinGroups: new List<ProteinGroup> { group });
+
+                Assert.That(parameters.MultiplexQuantificationResults, Is.Not.Null,
+                    "one match carries the label, so the run must still happen");
+                Assert.That(parameters.MultiplexQuantificationResults.PeptideIntensities.Keys,
+                    Is.EquivalentTo(new[] { labelled }),
+                    "only the labelled match may reach the peptide table");
+
+                var rawLines = File.ReadAllLines(Path.Combine(output, QuantificationWriter.RawFileName));
+                int sequenceColumn = System.Array.IndexOf(rawLines[0].Split('\t'), "FullSequence");
+                Assert.That(rawLines.Skip(1).Select(line => line.Split('\t')[sequenceColumn]),
+                    Is.EqualTo(new[] { quantifiable.FullSequence }),
+                    "and the per-PSM snapshot must show that same one match");
+
+                const string count = "1 spectral match(es) carried reporter ion intensities but no multiplex label";
+                Assert.That(warnings, Has.One.Contains(count));
+                Assert.That(parameters.SearchTaskResults.ToString(), Does.Contain(count),
+                    "the count reaches results.txt too");
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
+        }
+
+        /// <summary>
+        /// When every match with reporter ions lacks the label -- a TMT search run without the label as a fixed
+        /// modification looks like this -- nothing is quantified, and the warning names the label rather than saying
+        /// that no match carried reporter ions, which would be untrue.
+        /// </summary>
+        [Test]
+        public static void NoMatchCarriesTheLabel_WarnsNamingTheLabelAndSkips()
+        {
+            string folder = StageFolder("TmtGuardNoLabel");
+            try
+            {
+                string rawPath = RawPathIn(folder);
+                WriteDesign(folder, ValidDesignRows(rawPath));
+
+                var protein = new Protein("PEPTIDEKPEPTIDER", "PROTEINA", "ORGANISM");
+                var peptide = protein
+                    .Digest(new DigestionParams(), new List<Modification>(), new List<Modification>())
+                    .First();
+                var psm = ReporterIonPsm(rawPath, peptide);
+
+                var (warnings, parameters) = RunMultiplexAnalysis(
+                    new List<string> { rawPath }, StageOutput(folder),
+                    allSpectralMatches: new List<SpectralMatch> { psm },
+                    proteinGroups: new List<ProteinGroup> { GroupOf(protein, new[] { peptide }, new[] { psm }) });
+
+                Assert.That(parameters.MultiplexQuantificationResults, Is.Null);
+                Assert.That(warnings, Has.One.Contains("but none carried a multiplex label modification"));
+                Assert.That(warnings, Has.None.Contains("No spectral matches carried reporter ion intensities"));
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
+        }
+
+        /// <summary>
         /// One PSM carrying TMT11 reporter ions whose sequence was found in two proteins. Both candidates
         /// are kept -- equal scores, reportAllAmbiguity -- and its BaseSequence is not ambiguous to
         /// MetaMorpheus's filter, so it passes includeAmbiguous: false and reaches the engine.
@@ -1196,9 +1515,43 @@ namespace Test
             return psm;
         }
 
+        /// <summary>One PSM carrying TMT11 reporter ions whose scan every candidate matches with the same score.</summary>
+        private static SpectralMatch AmbiguousPsm(string rawPath, params IBioPolymerWithSetMods[] candidates)
+        {
+            var scan = ReporterIonScan(rawPath);
+            SpectralMatch psm = new PeptideSpectralMatch(candidates[0], 0, 10, 0, scan, new CommonParameters(), new List<MatchedFragmentIon>());
+            foreach (var candidate in candidates.Skip(1))
+            {
+                psm.AddOrReplace(candidate, 10, 0, true, new List<MatchedFragmentIon>());
+            }
+            psm.SetFdrValues(1, 0, 0.0, 1, 0, 0.0, 0, 0.0);
+            psm.ResolveAllAmbiguities();
+            return psm;
+        }
+
+        /// <summary>
+        /// Residues 1-7 of <paramref name="protein"/> (ending in K) with an oxidation (formula O) on residue
+        /// <paramref name="residue"/> of the peptide, and TMT11 on its N-terminus and its lysine, as a TMT search fixes them:
+        /// only a labelled match is quantified by its channels.
+        /// </summary>
+        private static IBioPolymerWithSetMods OxidizedAt(Protein protein, int residue)
+        {
+            ModificationMotif.TryGetMotif("M", out var motif);
+            var oxidation = new Modification(_originalId: "Oxidation", _modificationType: "Test", _target: motif,
+                _locationRestriction: "Anywhere.", _chemicalFormula: Chemistry.ChemicalFormula.ParseFormula("O"));
+            var mods = new Dictionary<int, Modification>
+            {
+                { 1, Tmt11Labels.Single(m => m.IdWithMotif == "TMT11 on X") },
+                { residue + 1, oxidation },
+                { 8, Tmt11Labels.Single(m => m.IdWithMotif == "TMT11 on K") },
+            };
+            return new PeptideWithSetModifications(protein, new DigestionParams(), 1, 7, Omics.Digestion.CleavageSpecificity.Full, "", 0,
+                mods, 0);
+        }
+
         /// <summary>The first peptide <paramref name="protein"/> digests to under default settings.</summary>
         private static IBioPolymerWithSetMods FirstPeptideOf(Protein protein) =>
-            protein.Digest(new DigestionParams(), new List<Modification>(), new List<Modification>()).First();
+            protein.Digest(new DigestionParams(), Tmt11Labels, new List<Modification>()).First();
 
         /// <summary>
         /// A protein group over one protein, with every one of its peptides unique to it.
