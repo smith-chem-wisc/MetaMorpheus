@@ -325,7 +325,7 @@ namespace Test
         public static void TestProteinScoringAndFdrEngine_FilterTypeSelection_QValue()
         {
             // This PSM passes QValue filtering but fails PepQValue filtering.
-            // With QValueThreshold < PepQValueThreshold, the protein group should survive scoring.
+            // With the q-value notch filter (the default), the protein group should survive scoring.
 
             var protein1 = new Protein("PEPTIDEK", "target1");
 
@@ -343,7 +343,7 @@ namespace Test
 
             List<SpectralMatch> psms = new List<SpectralMatch> { psm };
 
-            var commonParams = new CommonParameters(qValueThreshold: 0.01, pepQValueThreshold: 0.05);
+            var commonParams = new CommonParameters(identificationFilter: FilterType.QValueNotch, filterThreshold: 0.01);
 
             ProteinParsimonyEngine pae = new ProteinParsimonyEngine(psms, false, commonParams, null, new List<string>());
             var proteinParsimonyResult = (ProteinParsimonyResults)pae.Run();
@@ -368,7 +368,7 @@ namespace Test
         public static void TestProteinScoringAndFdrEngine_FilterTypeSelection_PepQValue()
         {
             // This PSM passes QValue filtering but fails PepQValue filtering.
-            // With PepQValueThreshold < QValueThreshold, scoring should drop the only protein group.
+            // With the PEP q-value filter chosen, scoring should drop the only protein group.
 
             var protein1 = new Protein("PEPTIDEK", "target1");
 
@@ -382,11 +382,12 @@ namespace Test
 
             SpectralMatch psm = new PeptideSpectralMatch(peptides[0], 0, 10, 1, scan, new CommonParameters(), new List<MatchedFragmentIon>());
             psm.SetFdrValues(0, 0, 0.005, 0, 0, 0.005, 0.2, 0.2);
+            psm.PsmFdrInfo.PepTrained = true;
             psm.ResolveAllAmbiguities();
 
             List<SpectralMatch> psms = new List<SpectralMatch> { psm };
 
-            var commonParams = new CommonParameters(qValueThreshold: 0.05, pepQValueThreshold: 0.01);
+            var commonParams = new CommonParameters(identificationFilter: FilterType.PepQValue, filterThreshold: 0.01);
 
             ProteinParsimonyEngine pae = new ProteinParsimonyEngine(psms, false, commonParams, null, new List<string>());
             var proteinParsimonyResult = (ProteinParsimonyResults)pae.Run();
@@ -491,18 +492,16 @@ namespace Test
 
             List<SpectralMatch> psms = new List<SpectralMatch> { psm };
 
-            // Create CommonParameters with PepQValueThreshold < QValueThreshold to trigger PepQValue filtering
-            var commonParams = new CommonParameters(qValueThreshold: 0.05, pepQValueThreshold: 0.01);
+            psm.PsmFdrInfo.PepTrained = true;
 
-            // Filter with pepQValueThreshold < qValueThreshold to trigger FilterType.PepQValue path
-            FilteredPsms filteredPsms = FilteredPsms.Filter(psms, commonParams,
-                qValueThreshold: 0.05,
-                pepQValueThreshold: 0.01);
+            // The PEP q-value filter, chosen by name
+            var commonParams = new CommonParameters(identificationFilter: FilterType.PepQValue, filterThreshold: 0.01);
 
-            // Verify the filter type is PepQValue
-            Assert.That(filteredPsms.FilterType == FilterType.PepQValue ||
-                        filteredPsms.FilteringNotPerformed, // May not filter if too few PSMs
-                        "FilterType should be PepQValue when pepQValueThreshold < qValueThreshold");
+            FilteredPsms filteredPsms = FilteredPsms.Filter(psms, commonParams);
+
+            // Verify the filter type is PepQValue, at the PEP q-value threshold
+            Assert.That((filteredPsms.FilterType, filteredPsms.FilterThreshold), Is.EqualTo((FilterType.PepQValue, 0.01)));
+            Assert.That(filteredPsms.FilteredPsmsList, Has.Count.EqualTo(1));
         }
 
         [Test]
@@ -543,6 +542,51 @@ namespace Test
 
             Assert.That(results.SortedAndScoredProteinGroups.Count == 3);
             Assert.That(results.SortedAndScoredProteinGroups[1].QValue == 0.5);
+        }
+
+        /// <summary>
+        /// A target group that loses the picked comparison to its own decoy is written with its classic q-value, from one
+        /// ranking of every target and decoy group by best peptide. That ranking must not depend on the order the groups
+        /// come in. Here the filler outscores the decoy, which outscores the target, so the target's classic q-value is
+        /// 1 decoy / 2 targets = 0.5 in either order. The classic pass used to sort before the best-peptide values were
+        /// set, so every group tied at 0 and kept its input order, and a target listed before its decoy got q-value 0.
+        /// </summary>
+        [Test]
+        [TestCase(true)]
+        [TestCase(false)]
+        public static void TopPickedFdr_RescuedTargetsClassicQValue_DoesNotDependOnInputOrder(bool targetFirst)
+        {
+            Protein fillerProtein = new Protein("FILLR", "filler");
+            Protein targetProtein = new Protein("KFDSA", "protein");
+            Protein decoyProtein = new Protein("ASDFK", "DECOY_protein", isDecoy: true);
+
+            DigestionParams digestionParams = new DigestionParams(minPeptideLength: 5);
+            PeptideWithSetModifications Digest(Protein protein) =>
+                protein.Digest(digestionParams, new List<Modification>(), new List<Modification>()).First();
+
+            MsDataScan dfb = new MsDataScan(new MzSpectrum(new double[] { 1 }, new double[] { 1 }, false), 0, 1, true, Polarity.Positive, double.NaN, null, null, MZAnalyzerType.Orbitrap, double.NaN, null, null, "scan=1", double.NaN, null, null, double.NaN, null, DissociationType.AnyActivationType, 0, null);
+            Ms2ScanWithSpecificMass scan = new Ms2ScanWithSpecificMass(dfb, 2, 0, "File", new CommonParameters());
+
+            List<SpectralMatch> psms = new List<SpectralMatch>
+            {
+                new PeptideSpectralMatch(Digest(fillerProtein), 0, 30, 0, scan, new CommonParameters(), new List<MatchedFragmentIon>()),
+                new PeptideSpectralMatch(Digest(decoyProtein), 0, 15.11, 0, scan, new CommonParameters(), new List<MatchedFragmentIon>()),
+                new PeptideSpectralMatch(Digest(targetProtein), 0, 15.1, 0, scan, new CommonParameters(), new List<MatchedFragmentIon>())
+            };
+            psms.ForEach(p => p.ResolveAllAmbiguities());
+            psms.ForEach(p => p.SetFdrValues(0, 0, 0, 0, 0, 0, 0, 0));
+            FilteredPsms filteredPsms = FilteredPsms.Filter(psms, new CommonParameters(), includeHighQValuePsms: true);
+            var parsimony = (ProteinParsimonyResults)new ProteinParsimonyEngine(filteredPsms.FilteredPsmsList, false, new CommonParameters(), null, new List<string>()).Run();
+
+            ProteinGroup Group(string accession) => parsimony.ProteinGroups.Single(p => p.Proteins.Single().Accession == accession);
+            var groups = targetFirst
+                ? new List<ProteinGroup> { Group("protein"), Group("DECOY_protein"), Group("filler") }
+                : new List<ProteinGroup> { Group("DECOY_protein"), Group("protein"), Group("filler") };
+            var results = (ProteinScoringAndFdrResults)new ProteinScoringAndFdrEngine(groups, filteredPsms.FilteredPsmsList, false, true, true,
+                new CommonParameters(), null, new List<string>()).Run();
+
+            var target = results.SortedAndScoredProteinGroups.Single(p => !p.IsDecoy && p.Proteins.Single().Accession == "protein");
+            Assert.That(target.QValue, Is.EqualTo(0.5));
         }
 
         /// <summary>

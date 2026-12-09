@@ -27,26 +27,57 @@ namespace EngineLayer
 {
     public class PepAnalysisEngine
     {
+        #region Tree Setup
         private int _randomSeed = 42;
+
+        /// <summary>
+        /// RNA training sets smaller than this get <see cref="GetTreeOptions"/>'s small model. With a few hundred
+        /// examples the 400-tree model fits the training data exactly and returns PEP of only 0 or 1. Protein
+        /// searches keep the 400-tree model at any size: on small protein test sets the small model accepted
+        /// about a third fewer PSMs.
+        /// </summary>
+        public const int SmallTrainingSetThreshold = 1000;
 
         /// <summary>
         /// This method contains the hyper-parameters that will be used when training the machine learning model
         /// </summary>
         /// <returns> Options object to be passed in to the FastTree constructor </returns>
-        public Microsoft.ML.Trainers.FastTree.FastTreeBinaryTrainer.Options BGDTreeOptions =>
-            new Microsoft.ML.Trainers.FastTree.FastTreeBinaryTrainer.Options
+        public Microsoft.ML.Trainers.FastTree.FastTreeBinaryTrainer.Options BGDTreeOptions => GetTreeOptions(SearchType, int.MaxValue, _randomSeed);
+
+        /// <summary>
+        /// Hyper-parameters for a training set of <paramref name="trainingExampleCount"/> examples (all four
+        /// groups): the established 400-tree model, or, for RNA below <see cref="SmallTrainingSetThreshold"/>,
+        /// a 50-tree model with larger leaves.
+        /// </summary>
+        public static Microsoft.ML.Trainers.FastTree.FastTreeBinaryTrainer.Options GetTreeOptions(string searchType, int trainingExampleCount, int seed)
+        {
+            bool small = searchType == "RNA" && trainingExampleCount < SmallTrainingSetThreshold;
+            return new Microsoft.ML.Trainers.FastTree.FastTreeBinaryTrainer.Options
             {
                 NumberOfThreads = 1,
-                NumberOfTrees = 400,
-                MinimumExampleCountPerLeaf = 10,
-                NumberOfLeaves = 20,
-                LearningRate = 0.2,
+                NumberOfTrees = small ? 50 : 400,
+                MinimumExampleCountPerLeaf = small ? 20 : 10,
+                NumberOfLeaves = small ? 8 : 20,
+                LearningRate = small ? 0.1 : 0.2,
                 LabelColumnName = "Label",
                 FeatureColumnName = "Features",
-                Seed = _randomSeed,
-                FeatureSelectionSeed = _randomSeed,
+                Seed = seed,
+                FeatureSelectionSeed = seed,
                 RandomStart = false
             };
+        }
+
+        /// <summary>
+        /// The <see cref="QValueCutoffForPepCalculation"/> the search window starts from. RNA uses 0.05 because short
+        /// oligonucleotides give few decoys, so a stricter cutoff leaves too few positives, and few long ones, to train
+        /// on. PEPAnalysisEngine still raises lower values to 0.005 (0.025 for top-down).
+        /// </summary>
+        public static double DefaultQValueCutoffForPepCalculation(bool isRna, bool isTopDown) =>
+            isRna ? 0.05 : isTopDown ? 0.025 : 0.005;
+
+        #endregion
+
+        #region Semi-Supervised Learning
 
         /// <summary>
         /// The most training rounds any caller gets. <see cref="MaxTrainingRounds"/> is clamped to it, and it is
@@ -64,6 +95,12 @@ namespace EngineLayer
         /// to PSM level; see <see cref="ComputePEPValuesForAllPSMs"/>.
         /// </summary>
         public int MaxTrainingRounds { get; set; } = 1;
+
+        /// <summary>
+        /// True when <see cref="ComputePEPValuesForAllPSMs"/> gave up before training (a training group lacked positive or
+        /// negative examples). No PEP was assigned then: every PEP keeps the value it had.
+        /// </summary>
+        public bool TrainingFailed { get; private set; }
 
         /// <summary>
         /// Stop when a round grows the accepted target count by less than this fraction. 0.001 = 0.1%.
@@ -133,6 +170,8 @@ namespace EngineLayer
 
             public int GetHashCode(SpectralMatchHypothesis obj) => RuntimeHelpers.GetHashCode(obj);
         }
+
+        #endregion
 
         //These two dictionaries contain the average and standard deviations of hydrophobicitys measured in 1 minute increments accross each raw
         //file separately. An individully measured hydrobophicty calculated for a specific PSM sequence is compared to these values by computing
@@ -321,7 +360,13 @@ namespace EngineLayer
             // It also guarantees that each held-out fold, which is evaluated against these same labels, has both classes.
             if (!allGroupsHavePositiveAndNegativeTrainingExamples)
             {
-                return "Posterior error probability analysis failed. This can occur for small data sets when some sample groups are missing positive or negative training examples.";
+                TrainingFailed = true;
+                return "Posterior error probability analysis failed. This can occur for small data sets when some sample groups are missing positive or negative training examples." +
+                    $" Training q-value cutoff {QValueCutoff} ({(UsePeptideLevelQValueForTraining ? "peptide" : "PSM")} level); positives/negatives per group: " +
+                    string.Join(", ", roundZeroData.Select(g => $"{g.Count(p => p.Label)}/{g.Count(p => !p.Label)}")) +
+                    $"; targets with peptide q <= cutoff {AllPsms.Count(p => !p.IsDecoy && p.PeptideFdrInfo?.QValue <= QValueCutoff)}" +
+                    $", with PSM q <= cutoff {AllPsms.Count(p => !p.IsDecoy && p.PsmFdrInfo?.QValue <= QValueCutoff)}" +
+                    $", min target peptide q {AllPsms.Where(p => !p.IsDecoy).Select(p => p.PeptideFdrInfo?.QValue ?? 9).DefaultIfEmpty(9).Min()}";
             }
             Progress($"round 0 features built  ({roundClock.Elapsed.TotalSeconds:F1} s)");
             roundClock.Restart();
@@ -329,7 +374,10 @@ namespace EngineLayer
             MLContext mlContext = new MLContext(seed: _randomSeed);
             TransformerChain<BinaryPredictionTransformer<Microsoft.ML.Calibrators.CalibratedModelParametersBase<Microsoft.ML.Trainers.FastTree.FastTreeBinaryModelParameters, Microsoft.ML.Calibrators.PlattCalibrator>>>[] trainedModels = new TransformerChain<BinaryPredictionTransformer<Microsoft.ML.Calibrators.CalibratedModelParametersBase<Microsoft.ML.Trainers.FastTree.FastTreeBinaryModelParameters, Microsoft.ML.Calibrators.PlattCalibrator>>>[numGroups];
 
-            var trainer = mlContext.BinaryClassification.Trainers.FastTree(BGDTreeOptions);
+            int trainingExampleCount = roundZeroData.Sum(g => g.Count());
+            var treeOptions = GetTreeOptions(SearchType, trainingExampleCount, _randomSeed);
+            Progress($"{trainingExampleCount} training examples: {treeOptions.NumberOfTrees} trees, {treeOptions.NumberOfLeaves} leaves");
+            var trainer = mlContext.BinaryClassification.Trainers.FastTree(treeOptions);
             var pipeline = mlContext.Transforms.Concatenate("Features", TrainingVariables)
                 .Append(trainer);
 
@@ -752,8 +800,8 @@ namespace EngineLayer
 
         /// <summary>
         /// Target peptides whose peptide-level PEP q-value is below <paramref name="qValueCutoff"/>, computed
-        /// the way <see cref="FdrAnalysisEngine"/> computes the reported one: the PEP-best match per full
-        /// sequence (ties broken by the default comparer), fractional target and decoy counts per hypothesis
+        /// the way <see cref="FdrAnalysisEngine"/> computes the reported one: the best-scoring match per full
+        /// sequence, the one PEP trains on, ranked by its PEP, fractional target and decoy counts per hypothesis
         /// as in CalculateQValue, and q = min over the tail of (decoys + 1) / targets as in PepQValueInverted.
         /// Reads the matches' current PEP. For reporting and the stopping decision only -- never labels.
         /// <remarks>
@@ -766,10 +814,9 @@ namespace EngineLayer
         {
             var peptides = psms
                 .Where(p => p != null)
+                .CollapseToPeptides(filterAtPeptideLevel: true)
                 .OrderBy(p => p.FdrInfo.PEP)
                 .ThenByDescending(p => p)
-                .GroupBy(p => p.FullSequence)
-                .Select(g => g.First())
                 .ToList();
 
             var q = new double[peptides.Count];
@@ -1137,6 +1184,8 @@ namespace EngineLayer
             float fractionalIntensity = 0;
 
             float missedCleavages = 0;
+            float charge = Math.Abs(psm.ScanPrecursorCharge);
+            float notchlessAbsoluteDeltaMass = 0;
             float longestSeq = 0;
             float complementaryIonCount = 0;
             float hydrophobicityZscore = float.NaN;
@@ -1174,6 +1223,9 @@ namespace EngineLayer
                 }
 
                 ambiguity = Math.Min((float)(psm.BestMatchingBioPolymersWithSetMods.Count() - 1), 10);
+                double theoreticalMass = tentativeSpectralMatch.SpecificBioPolymer.MonoisotopicMass;
+                double massDifference = psm.ScanPrecursorMass - theoreticalMass - tentativeSpectralMatch.Notch / MassDiffAcceptor.NotchScalar;
+                notchlessAbsoluteDeltaMass = (float)Math.Abs(massDifference);
                 //ambiguity = 10; // I'm pretty sure that you shouldn't train on ambiguity and its skewing the results
                 longestSeq = (float)Math.Round(SpectralMatch.GetLongestIonSeriesBidirectional(tentativeSpectralMatch) / normalizationFactor * multiplier, 0);
                 complementaryIonCount = (float)Math.Round(SpectralMatch.GetCountComplementaryIons(tentativeSpectralMatch) / normalizationFactor * multiplier, 0);
@@ -1280,6 +1332,8 @@ namespace EngineLayer
                 ModsCount = modCount,
                 AbsoluteAverageFragmentMassErrorFromMedian = absoluteFragmentMassError,
                 MissedCleavagesCount = missedCleavages,
+                Charge = charge,
+                NotchlessAbsoluteDeltaMass = notchlessAbsoluteDeltaMass,
                 Ambiguity = ambiguity,
                 LongestFragmentIonSeries = longestSeq,
                 ComplementaryIonCount = complementaryIonCount,
