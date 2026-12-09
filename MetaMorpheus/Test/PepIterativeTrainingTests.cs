@@ -1,4 +1,4 @@
-using EngineLayer;
+﻿using EngineLayer;
 using EngineLayer.ClassicSearch;
 using EngineLayer.FdrAnalysis;
 using Microsoft.ML;
@@ -342,7 +342,8 @@ namespace Test
 
             string result = engine.ComputePEPValuesForAllPSMs();
 
-            Assert.That(result, Is.EqualTo("Posterior error probability analysis failed. This can occur for small data sets when some sample groups are missing positive or negative training examples."));
+            // The message goes on to give the training counts behind the failure
+            Assert.That(result, Does.StartWith("Posterior error probability analysis failed. This can occur for small data sets when some sample groups are missing positive or negative training examples."));
             Assert.That(Peps(psms), Is.EqualTo(before));
         }
 
@@ -380,7 +381,7 @@ namespace Test
 
         /// <summary>
         /// The stopping count must be the number FdrAnalysisEngine reports: target peptides whose PEP q-value
-        /// is below the cutoff, with the PEP-best match per full sequence.
+        /// is below the cutoff, on each full sequence's best-scoring match.
         /// </summary>
         [Test]
         public static void CountAcceptedPeptides_MatchesTheReportedPeptidePepQValues()
@@ -393,8 +394,7 @@ namespace Test
                 new FdrAnalysisEngine(psms, 1, commonParameters, FileSpecificParameters(commonParameters), new List<string>()).Run();
 
                 var peptides = psms
-                    .OrderBy(p => p.FdrInfo.PEP)
-                    .ThenByDescending(p => p)
+                    .OrderByDescending(p => p)
                     .GroupBy(p => p.FullSequence)
                     .Select(g => g.First())
                     .ToList();
