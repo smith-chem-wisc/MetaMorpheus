@@ -42,6 +42,8 @@
     <Compile Remove="..\Test\GuiTests\GuiGlobalParamsTests.cs" />
     <Compile Remove="..\Test\GuiTests\ModTreeFilterTests.cs" />
     <Compile Remove="..\Test\GuiTests\RelayAndDelegateCommandTests.cs" />
+    <Compile Remove="..\Test\GuiTests\TaskWindowDigestionParamsTests.cs" />
+    <Compile Remove="..\Test\GuiTests\TaskWindowIdentificationFilterTests.cs" />
     <Compile Remove="..\Test\GuiTests\TaskWindowSearchModeTests.cs" />
     <Compile Remove="..\Test\MetaDraw\BioPolymerCoverageColorMapperFactoryTests.cs" />
     <Compile Remove="..\Test\MetaDraw\BioPolymerCoverageColorMapperTests.cs" />
