@@ -65,7 +65,7 @@ namespace Test
             Assert.That(text, Does.Contain("## Label-free quantification"));
             Assert.That(text, Does.Contain("1. **Samples.** No `ExperimentalDesign.tsv`: each of the 3 spectra files is its own sample."));
             Assert.That(text, Does.Contain("2. **What was quantified.** 7 target spectral matches at q-value <= 0.01. Each names one peptide, or several that differ only in where a modification sits and belong to one protein group; such a match counts as one peptide named by every site"));
-            Assert.That(text, Does.Contain("A peptide is reported when it passes the same threshold as a peptide: 2 peptides are."));
+            Assert.That(text, Does.Contain("A peptide is reported when it passes the same threshold at the peptide level: 2 peptides are."));
             Assert.That(text, Does.Contain("Contaminants are quantified and written."));
             Assert.That(text, Does.Not.Contain("Decoy matches"));
             Assert.That(text, Does.Contain("at every charge state from the lowest to the highest identified in the search, within 10 ppm, with at least 2 isotopes within 5 ppm."));

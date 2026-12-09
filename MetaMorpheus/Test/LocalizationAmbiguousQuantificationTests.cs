@@ -231,7 +231,7 @@ namespace Test
                     Assert.That(text, Does.Contain("## Label-free quantification"));
                     Assert.That(text, Does.Contain("No `ExperimentalDesign.tsv`: the one spectra file is its own sample."));
                     Assert.That(text, Does.Contain("1 target spectral match at pep q-value <= 0.01. Each names one peptide"));
-                    Assert.That(text, Does.Contain("as a peptide: 1 peptide is."));
+                    Assert.That(text, Does.Contain("at the peptide level: 1 peptide is."));
                     Assert.That(text, Does.Contain("within 5 ppm"), "the search's quantification tolerance");
                     Assert.That(text, Does.Contain("**Match-between-runs.** Off"));
                 }

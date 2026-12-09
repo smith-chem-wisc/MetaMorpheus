@@ -134,7 +134,7 @@ namespace TaskLayer
 
             steps.Add($"**What was quantified.** {Count(f.SpectralMatches, "target spectral match", "target spectral matches")} at {f.Filter}. Each names one {form}" +
                 (f.SilacLabels.Count > 0 ? "." : $", or several that differ only in where a modification sits and belong to one protein group; such a match counts as one {form} named by every site it leaves open.") +
-                $" A {form} is reported when it passes the same threshold as a {form}: {Count(results.PeptideModifiedSequences.Count, form)} {(results.PeptideModifiedSequences.Count == 1 ? "is" : "are")}." +
+                $" A {form} is reported when it passes the same threshold at the {form} level: {Count(results.PeptideModifiedSequences.Count, form)} {(results.PeptideModifiedSequences.Count == 1 ? "is" : "are")}." +
                 (f.ContaminantsWritten ? " Contaminants are quantified and written." : $" Contaminants are quantified, and {form}s seen only in contaminants are left out of the tables.") +
                 (s.MatchBetweenRuns ? " Decoy matches are used only to judge match-between-runs." : ""));
 
