@@ -118,12 +118,12 @@ namespace Test
         /// <summary>Parsimony, protein scoring, then label-free quantification, as a search runs them.</summary>
         private static PostSearchAnalysisParameters Quantify(string outputFolder, string mzmlPath, List<SpectralMatch> psms,
             System.Action<SearchParameters> configure = null, bool scrubContaminants = false,
-            System.Action<List<EngineLayer.ProteinGroup>> afterProteinAnalysis = null) =>
-            Quantify(outputFolder, new List<string> { mzmlPath }, psms, configure, scrubContaminants, afterProteinAnalysis);
+            System.Action<List<EngineLayer.ProteinGroup>> afterProteinAnalysis = null, bool writeTables = false) =>
+            Quantify(outputFolder, new List<string> { mzmlPath }, psms, configure, scrubContaminants, afterProteinAnalysis, writeTables);
 
         private static PostSearchAnalysisParameters Quantify(string outputFolder, List<string> mzmlPaths, List<SpectralMatch> psms,
             System.Action<SearchParameters> configure = null, bool scrubContaminants = false,
-            System.Action<List<EngineLayer.ProteinGroup>> afterProteinAnalysis = null)
+            System.Action<List<EngineLayer.ProteinGroup>> afterProteinAnalysis = null, bool writeTables = false)
         {
             var common = new CommonParameters(digestionParams: Digestion);
             PostSearchAnalysisParameters parameters = new()
@@ -160,6 +160,10 @@ namespace Test
             {
                 steps.Add("RemoveContaminantsFromQuantificationTables");
             }
+            if (writeTables)
+            {
+                steps.AddRange(new[] { "WriteFlashLFQResults", "WriteQuantificationMethods" });
+            }
             foreach (string step in steps)
             {
                 typeof(PostSearchAnalysisTask).GetMethod(step, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(task, null);
@@ -190,6 +194,57 @@ namespace Test
         /// group, as a peptide named by both candidates. Before, every match without one full sequence was left out of
         /// quantification, and the group got nothing from it.
         /// </summary>
+        /// <summary>
+        /// A label-free search writes QuantificationMethods.md beside its tables, saying what it did, or why it did not
+        /// quantify; a search not asked to quantify writes none.
+        /// </summary>
+        [TestCase("quantified")]
+        [TestCase("normalization without a design")]
+        [TestCase("not asked")]
+        public static void TheSearchSaysHowItQuantified(string run)
+        {
+            string outputFolder = NewOutputFolder("QuantificationMethods_" + run.Replace(' ', '_'));
+            string mzmlPath = Path.Combine(outputFolder, "file.mzML");
+            var peptide = Peptide(Protein("ACMDMEKGGGR", "P1"), 1, 7, (3, OxidationOnM));
+            WriteMs1Fixture(mzmlPath, peptide);
+
+            try
+            {
+                Quantify(outputFolder, mzmlPath, new List<SpectralMatch> { Psm(mzmlPath, 1, peptide) }, search =>
+                {
+                    search.Normalize = run == "normalization without a design";
+                    search.DoLabelFreeQuantification = run != "not asked";
+                }, writeTables: true);
+
+                string path = Path.Combine(outputFolder, QuantificationMethods.FileName);
+                if (run == "not asked")
+                {
+                    Assert.That(File.Exists(path), Is.False);
+                    return;
+                }
+                string text = File.ReadAllText(path);
+                TestContext.Out.WriteLine(text);
+                if (run == "quantified")
+                {
+                    Assert.That(File.Exists(Path.Combine(outputFolder, "AllQuantifiedPeptides.tsv")), Is.True);
+                    Assert.That(text, Does.Contain("## Label-free quantification"));
+                    Assert.That(text, Does.Contain("No `ExperimentalDesign.tsv`: the one spectra file is its own sample."));
+                    Assert.That(text, Does.Contain("1 target spectral match at pep q-value <= 0.01. Each names one peptide"));
+                    Assert.That(text, Does.Contain("as a peptide: 1 peptide is."));
+                    Assert.That(text, Does.Contain("within 5 ppm"), "the search's quantification tolerance");
+                    Assert.That(text, Does.Contain("**Match-between-runs.** Off"));
+                }
+                else
+                {
+                    Assert.That(text, Does.Contain("**Not quantified.** Quantification was asked for and not done: normalization needs an ExperimentalDesign.tsv beside the spectra files, and there was none."));
+                }
+            }
+            finally
+            {
+                Directory.Delete(outputFolder, true);
+            }
+        }
+
         [Test]
         public static void AMatchAmbiguousOnlyInModificationSiteIsQuantifiedForItsProteinGroup()
         {
