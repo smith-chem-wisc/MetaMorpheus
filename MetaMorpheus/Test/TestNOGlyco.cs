@@ -1,6 +1,5 @@
 ﻿using EngineLayer;
 using EngineLayer.GlycoSearch;
-using iText.StyledXmlParser.Jsoup.Nodes;
 using MassSpectrometry;
 using Nett;
 using NUnit.Framework;

@@ -3,15 +3,13 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using Easy.Common.Extensions;
-using iText.IO.Image;
-using iText.Kernel.Pdf;
-using iText.Layout;
 using MassSpectrometry;
 using MzLibUtil;
 using OxyPlot;
 using OxyPlot.Axes;
 using OxyPlot.Wpf;
 using ThermoFisher.CommonCore.Data;
+using GuiFunctions.Util;
 using LinearAxis = OxyPlot.Axes.LinearAxis;
 using LineSeries = OxyPlot.Series.LineSeries;
 using Plot = mzPlot.Plot;
@@ -196,24 +194,7 @@ public class MassSpectrumPlot : Plot
         switch (MetaDrawSettings.ExportType)
         {
             case "Pdf":
-                string tempCombinedPath =
-                    System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path), "tempCombined.png");
-                combinedBitmaps.Save(tempCombinedPath, System.Drawing.Imaging.ImageFormat.Png);
-
-                PdfDocument pdfDoc = new(new PdfWriter(path));
-                Document document = new(pdfDoc,
-                    new iText.Kernel.Geom.PageSize((float)width - 30, (float)height - 30));
-
-                ImageData sequenceAndLegendImageData = ImageDataFactory.Create(tempCombinedPath);
-                iText.Layout.Element.Image sequenceAndPtmLegendImage = new(sequenceAndLegendImageData);
-                sequenceAndPtmLegendImage.SetMarginLeft(-30);
-                sequenceAndPtmLegendImage.SetMarginTop(-30);
-                sequenceAndPtmLegendImage.ScaleToFit((float)width, (float)height);
-                document.Add(sequenceAndPtmLegendImage);
-
-                pdfDoc.Close();
-                document.Close();
-                File.Delete(tempCombinedPath);
+                PdfImageExport.WriteFitted(combinedBitmaps, path, width, height);
                 break;
 
             case "Png":

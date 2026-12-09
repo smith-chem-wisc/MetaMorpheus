@@ -6,7 +6,6 @@ using System.Linq;
 using System.Windows;
 using Easy.Common.Extensions;
 using EngineLayer;
-using iText.StyledXmlParser.Jsoup;
 using MassSpectrometry;
 using MzLibUtil;
 using Omics;

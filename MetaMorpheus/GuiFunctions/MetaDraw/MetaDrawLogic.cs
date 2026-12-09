@@ -1,6 +1,4 @@
 ﻿global using PsmFromTsv = Readers.PsmFromTsv; // Temporary until a follow-up PR changes these to SpectrumMatchFromTsv
-using iText.IO.Image;
-using iText.Kernel.Pdf;
 using MassSpectrometry;
 using OxyPlot.Wpf;
 using System;
@@ -958,17 +956,7 @@ namespace GuiFunctions
             switch (MetaDrawSettings.ExportType)
             {
                 case "Pdf":
-                    string tempImagePath = System.IO.Path.ChangeExtension(path, ".png");
-                    bitmap.Save(tempImagePath, System.Drawing.Imaging.ImageFormat.Png);
-                    ImageData imageData = ImageDataFactory.Create(tempImagePath);
-                    File.Delete(tempImagePath);
-                    iText.Layout.Element.Image pdfImage = new(imageData);
-
-                    PdfDocument pdfDocument = new(new PdfWriter(path));
-                    iText.Layout.Document document = new(pdfDocument);
-                    document.Add(pdfImage);
-                    pdfDocument.Close();
-                    document.Close();
+                    PdfImageExport.WriteOnA4Page(bitmap, path);
                     break;
 
                 case "Png":
