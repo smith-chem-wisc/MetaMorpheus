@@ -60,6 +60,14 @@ public class DiaLibrarySearchTaskParameters
     /// </summary>
     public bool DoParsimony { get; set; } = true;
 
+    /// <summary>
+    /// With a library given, whether the protein-database proteins it names no target of (the contaminants, say) are
+    /// predicted too, complete with decoys, as a library is predicted when none is given (Prosit 2025 through Koina, network
+    /// access required), and searched with it. Off by default: a search given a library otherwise runs offline, and should
+    /// not start depending on Koina's uptime.
+    /// </summary>
+    public bool PredictProteinsNotInLibrary { get; set; }
+
     /// <summary>The engine's parameters for these settings, before a run's calibration is applied.</summary>
     public DiaLibrarySearchParameters ToEngineParameters() => new()
     {

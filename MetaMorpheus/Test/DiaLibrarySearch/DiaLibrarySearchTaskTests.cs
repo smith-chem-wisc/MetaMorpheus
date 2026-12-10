@@ -1123,6 +1123,61 @@ public class DiaLibrarySearchTaskTests
     }
 
     /// <summary>
+    /// With a library given, PredictProteinsNotInLibrary predicts the database proteins the library names no target of,
+    /// complete with decoys, merges them into the library (written as DiaLibraryWithPredictedProteins.msl) and searches both,
+    /// so those proteins' peptides are found. Off, its default, the library is searched as given and Koina is never asked.
+    /// </summary>
+    [Test]
+    public void PredictProteinsNotInLibraryAddsTheProteinsTheLibraryLacks()
+    {
+        string folder = Path.Combine(_directory, "notinlibrary");
+        Directory.CreateDirectory(folder);
+        var proteins = Proteins(150);
+        string fasta = WriteProteins(folder, proteins);
+        var everything = PredictFrom(proteins, new CannedProsit(), out _);
+        var run = SyntheticDiaRun.Plant(everything, e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0, withMs1: true);
+        string mzml = WriteRunMzml(folder, run);
+        // The library holds the first 100 proteins; the other 50 are only in the FASTA
+        var lacked = proteins.Skip(100).Select(p => p.Accession).ToHashSet();
+        string given = Path.Combine(folder, "given.msl");
+        MslLibrary.Save(given, PredictFrom(proteins.Take(100).ToList(), new CannedProsit(), out var givenResult));
+        string Search(bool predict, CannedProsit models)
+        {
+            string output = Path.Combine(folder, $"predict{predict}", "Task1");
+            Directory.CreateDirectory(output);
+            new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { PredictProteinsNotInLibrary = predict }) { PredictionModels = () => (models.Intensity, models.Irt) }
+                .RunTask(output, [new DbForTask(given, false), new DbForTask(fasta, false)], [mzml], "Task1");
+            return output;
+        }
+        List<string> Accessions(string output)
+        {
+            var table = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
+            table.LoadResults();
+            return table.Results.Where(r => r.Label == "T").SelectMany(r => r.ProteinAccession.Split('|')).ToList();
+        }
+
+        var on = new CannedProsit();
+        string withLacked = Search(predict: true, on);
+        string merged = Path.Combine(withLacked, DiaLibrarySearchTask.LibraryWithPredictedProteinsFileName);
+        Assert.That(File.Exists(merged));
+        using (var library = MslLibrary.LoadIndexOnly(merged))
+        {
+            var targets = Enumerable.Range(0, library.PrecursorCount).Select(i => library.GetEntry(i, includeFragments: false)!).Where(e => !e.IsDecoy).ToList();
+            Assert.That(targets.SelectMany(e => e.ProteinAccession.Split('|')).Distinct(), Is.EquivalentTo(proteins.Select(p => p.Accession)),
+                "the given library's proteins and the 50 it lacked");
+            Assert.That(library.DecoyCount, Is.GreaterThan(givenResult.DecoyPrecursors), "the lacked proteins came with their decoys");
+        }
+        Assert.That(Accessions(withLacked).Count(lacked.Contains), Is.GreaterThan(0), "the lacked proteins' peptides are found");
+        Assert.That(File.ReadAllText(Path.Combine(withLacked, "results.txt")), Does.Contain("given.msl, as given, with the 50 protein-database proteins it names no target of predicted"));
+
+        var off = new CannedProsit();
+        string asGiven = Search(predict: false, off);
+        Assert.That(off.Calls, Is.Zero, "Koina is not asked");
+        Assert.That(File.Exists(Path.Combine(asGiven, DiaLibrarySearchTask.LibraryWithPredictedProteinsFileName)), Is.False);
+        Assert.That(Accessions(asGiven), Has.None.Matches<string>(lacked.Contains));
+    }
+
+    /// <summary>
     /// The library's digestion stops at the longest peptide the models take (30 for Prosit 2025), though MetaMorpheus's
     /// default maximum length is unlimited: nothing longer is asked of Koina or counted as not predicted.
     /// </summary>

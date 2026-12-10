@@ -406,6 +406,12 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     internal const string PredictedLibraryFileName = "DiaPredictedLibrary.msl";
 
     /// <summary>
+    /// With <see cref="DiaLibrarySearchTaskParameters.PredictProteinsNotInLibrary"/>, the given library and the proteins it
+    /// lacks, merged, in the task's output folder.
+    /// </summary>
+    internal const string LibraryWithPredictedProteinsFileName = "DiaLibraryWithPredictedProteins.msl";
+
+    /// <summary>
     /// The notice given before a library is predicted, so the user knows, before the long network step, that one is being
     /// made, that it is complete with targets and decoys, and where it will be.
     /// </summary>
