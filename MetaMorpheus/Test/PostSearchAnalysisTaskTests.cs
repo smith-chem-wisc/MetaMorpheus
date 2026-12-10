@@ -1575,11 +1575,13 @@ namespace Test
         /// peptide-level FDR picks each peptide's best-scoring match, so another match represents its peptide. Parsimony
         /// keeps one of the proteins and resolves the match, which then scores best among its peptide's matches: it is the
         /// peptide's row in AllPeptides.psmtsv and the match protein FDR reads. It must carry peptide-level values.
+        /// A semi- or non-specific search is left as its engine scored it: that engine computed FDR for each FDR category.
         /// </summary>
-        [Test]
-        public static void AMatchParsimonyResolvesGetsItsPeptidesQValues()
+        [TestCase(SearchType.Classic)]
+        [TestCase(SearchType.NonSpecific)]
+        public static void AMatchParsimonyResolvesGetsItsPeptidesQValues(SearchType searchType)
         {
-            string outputFolder = Path.Combine(TestContext.CurrentContext.TestDirectory, "ParsimonyResolvedPeptideQValues");
+            string outputFolder = Path.Combine(TestContext.CurrentContext.TestDirectory, "ParsimonyResolvedPeptideQValues" + searchType);
             if (Directory.Exists(outputFolder))
             {
                 Directory.Delete(outputFolder, true);
@@ -1628,6 +1630,7 @@ namespace Test
                     {
                         SearchParameters = new SearchParameters
                         {
+                            SearchType = searchType,
                             DoParsimony = true,
                             DoLabelFreeQuantification = false,
                             DoMultiplexQuantification = false,
@@ -1646,11 +1649,19 @@ namespace Test
                     CommonParameters = commonParameters,
                     FileSpecificParameters = fileSpecificParameters,
                 };
+                List<double[]> QValues() => allMatches.Select(p => new[] { p.PsmFdrInfo.QValue, p.PsmFdrInfo.QValueNotch,
+                    p.PeptideFdrInfo.QValue, p.PeptideFdrInfo.QValueNotch }).ToList();
+                List<double[]> qValuesBeforeParsimony = QValues();
                 InvokePrivate(task, "ConstructResultsDictionary");
                 InvokePrivate(task, "ProteinAnalysis");
 
                 Assert.That(ambiguous.FullSequence, Is.EqualTo("LNLYELK"), "the case: parsimony resolved the match");
                 Assert.That(stillAmbiguous.FullSequence, Is.Null, "the case: parsimony left the other match ambiguous");
+                if (searchType == SearchType.NonSpecific)
+                {
+                    Assert.That(QValues(), Is.EqualTo(qValuesBeforeParsimony), "a non-specific search keeps its engine's q-values");
+                    return;
+                }
                 SpectralMatch row = allMatches.CollapseToPeptides(filterAtPeptideLevel: true).Single(p => p.FullSequence == "LNLYELK");
                 Assert.That(row, Is.SameAs(ambiguous), "the resolved match is LNLYELK's best-scoring match");
                 Assert.That(row.PeptideFdrInfo.QValue, Is.LessThan(2), "LNLYELK's row carries its peptide-level q-value");

@@ -587,8 +587,11 @@ namespace TaskLayer
             // sequence) when the peptide-level FDR picked each peptide's best-scoring match. A resolved match that now scores
             // best is its peptide's row in the result files and the match protein FDR reads, but it carries no peptide-level
             // values (FdrInfo's unset 2). Recalculate the q-values from the PEPs already trained, as DisambiguationEngine
-            // does after it removes hypotheses.
-            if (Parameters.AllSpectralMatches.Count(p => p.FullSequence == null) < ambiguousBeforeParsimony)
+            // does after it removes hypotheses. Not for a semi- or non-specific search: its engine computed FDR separately
+            // for each FDR category (NonSpecificEnzymeSearchEngine.ResolveFdrCategorySpecificPsms), and recalculating over
+            // the pooled matches would replace those values.
+            if (Parameters.SearchParameters.SearchType != SearchType.NonSpecific
+                && Parameters.AllSpectralMatches.Count(p => p.FullSequence == null) < ambiguousBeforeParsimony)
             {
                 CalculatePsmAndPeptideFdr(Parameters.AllSpectralMatches, doPep: false);
             }
