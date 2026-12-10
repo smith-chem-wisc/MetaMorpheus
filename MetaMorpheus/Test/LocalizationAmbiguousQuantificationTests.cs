@@ -118,8 +118,8 @@ namespace Test
         /// <summary>Parsimony, protein scoring, then label-free quantification, as a search runs them.</summary>
         private static PostSearchAnalysisParameters Quantify(string outputFolder, string mzmlPath, List<SpectralMatch> psms,
             System.Action<SearchParameters> configure = null, bool scrubContaminants = false,
-            System.Action<List<EngineLayer.ProteinGroup>> afterProteinAnalysis = null, bool writeTables = false) =>
-            Quantify(outputFolder, new List<string> { mzmlPath }, psms, configure, scrubContaminants, afterProteinAnalysis, writeTables);
+            System.Action<List<EngineLayer.ProteinGroup>> afterProteinAnalysis = null) =>
+            Quantify(outputFolder, new List<string> { mzmlPath }, psms, configure, scrubContaminants, afterProteinAnalysis);
 
         private static PostSearchAnalysisParameters Quantify(string outputFolder, List<string> mzmlPaths, List<SpectralMatch> psms,
             System.Action<SearchParameters> configure = null, bool scrubContaminants = false,
@@ -189,12 +189,6 @@ namespace Test
         }
 
         /// <summary>
-        /// The user's case: one protein, one base sequence, oxidation on M3 or on M5 explains the spectrum equally well.
-        /// The match is unique to the protein's group (#2899 made it unique for parsimony), so it is quantified for that
-        /// group, as a peptide named by both candidates. Before, every match without one full sequence was left out of
-        /// quantification, and the group got nothing from it.
-        /// </summary>
-        /// <summary>
         /// A label-free search writes QuantificationMethods.md beside its tables, saying what it did, or why it did not
         /// quantify; a search not asked to quantify writes none.
         /// </summary>
@@ -210,7 +204,7 @@ namespace Test
 
             try
             {
-                Quantify(outputFolder, mzmlPath, new List<SpectralMatch> { Psm(mzmlPath, 1, peptide) }, search =>
+                Quantify(outputFolder, new List<string> { mzmlPath }, new List<SpectralMatch> { Psm(mzmlPath, 1, peptide) }, search =>
                 {
                     search.Normalize = run == "normalization without a design";
                     search.DoLabelFreeQuantification = run != "not asked";
@@ -223,7 +217,6 @@ namespace Test
                     return;
                 }
                 string text = File.ReadAllText(path);
-                TestContext.Out.WriteLine(text);
                 Assert.That(File.ReadAllBytes(path).Take(3), Is.Not.EqualTo(new byte[] { 0xEF, 0xBB, 0xBF }), "no byte-order mark");
                 if (run == "quantified")
                 {
@@ -246,6 +239,12 @@ namespace Test
             }
         }
 
+        /// <summary>
+        /// The user's case: one protein, one base sequence, oxidation on M3 or on M5 explains the spectrum equally well.
+        /// The match is unique to the protein's group (#2899 made it unique for parsimony), so it is quantified for that
+        /// group, as a peptide named by both candidates. Before, every match without one full sequence was left out of
+        /// quantification, and the group got nothing from it.
+        /// </summary>
         [Test]
         public static void AMatchAmbiguousOnlyInModificationSiteIsQuantifiedForItsProteinGroup()
         {

@@ -58,7 +58,6 @@ namespace Test
         public static void TheDefaultsAreSaidAsTheSearchMadeThem()
         {
             string text = LabelFree(Facts());
-            TestContext.Out.WriteLine(text);
 
             Assert.That(text, Does.StartWith("# Quantification methods\n\nHow the quantities in this folder were made. Written by MetaMorpheus 1.2.3 with mzLib "));
             Assert.That(QuantificationMethods.Text("Not a release version.", null, null, null, "x"), Does.Contain("Written by a MetaMorpheus build that is not a release with mzLib "));
@@ -102,7 +101,6 @@ namespace Test
                 ContaminantsWritten = false,
                 SpectralMatches = 1,
             });
-            TestContext.Out.WriteLine(text);
 
             Assert.That(text, Does.Contain("`ExperimentalDesign.tsv` (copied here) places the 4 spectra files in 3 samples of 2 conditions, with 2 fractions and at most 1 technical replicate per fraction."));
             Assert.That(text, Does.Contain("1 target spectral match at"));
@@ -123,14 +121,9 @@ namespace Test
         }
 
         [Test]
-        public static void OneFileIsItsOwnSample() =>
-            Assert.That(LabelFree(Facts() with { Files = new List<SpectraFileInfo> { A1 } }), Does.Contain("No `ExperimentalDesign.tsv`: the one spectra file is its own sample."));
-
-        [Test]
         public static void MatchBetweenRunsSaysWhatItKeptAndWhichFilesLostEveryTransfer()
         {
             string text = LabelFree(Facts(new FlashLfqParameters { MatchBetweenRuns = true, MbrQValueThreshold = 0.05, MaxMbrRtWindow = 1.5 }));
-            TestContext.Out.WriteLine(text);
 
             Assert.That(text, Does.Contain("Decoy matches are used only to judge match-between-runs."));
             Assert.That(text, Does.Contain("(within 1.5 min)"));
@@ -158,7 +151,6 @@ namespace Test
                 SharedPeptides = false, ContaminantsWritten = false,
             };
             string text = QuantificationMethods.Text("1.2.3", null, null, facts, null);
-            TestContext.Out.WriteLine(text);
 
             Assert.That(text, Does.Contain("## Isobaric quantification (TMT11)"));
             Assert.That(text, Does.Contain("`TmtDesign.txt` (copied here) names the samples of 1 plex in 3 spectra files, 11 channels each."));

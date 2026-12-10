@@ -1037,7 +1037,8 @@ namespace TaskLayer
             bool multiplex = search.DoMultiplexQuantification;
             string text = QuantificationMethods.Text(GlobalVariables.MetaMorpheusVersion, multiplex ? null : _labelFreeFacts,
                 multiplex ? null : Parameters.FlashLfqResults, multiplex ? _multiplexFacts : null, _quantificationNotDone);
-            string path = QuantificationMethods.Write(Parameters.OutputFolder, text);
+            string path = Path.Combine(Parameters.OutputFolder, QuantificationMethods.FileName);
+            File.WriteAllText(path, text, new UTF8Encoding(false));
             FinishedWritingFile(path, new List<string> { Parameters.SearchTaskId });
         }
 

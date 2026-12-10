@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Text;
 using EngineLayer;
@@ -103,14 +102,6 @@ namespace TaskLayer
                 for (int i = 0; i < references.Count; i++) md.Append($"{i + 1}. {references[i]}\n");
             }
             return md.ToString();
-        }
-
-        /// <summary>Writes the text into <paramref name="folder"/> and returns the file's path.</summary>
-        internal static string Write(string folder, string text)
-        {
-            string path = Path.Combine(folder, FileName);
-            File.WriteAllBytes(path, new UTF8Encoding(false).GetBytes(text));
-            return path;
         }
 
         private static void LabelFree(StringBuilder md, LabelFreeQuantificationFacts f, FlashLfqResults results, Func<string, string> cite)
