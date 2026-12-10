@@ -9,6 +9,7 @@ using EngineLayer.DatabaseLoading;
 using EngineLayer.DiaLibrarySearch;
 using MassSpectrometry;
 using Omics.BioPolymer;
+using Omics.Digestion;
 using Omics.Modifications;
 using Proteomics;
 using Readers;
@@ -129,6 +130,10 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         throw new MetaMorpheusException($"{Path.GetFileName(path)} stores retention times as run minutes (rt_is_calibrated) for {inMinutes} of {precursors} " +
             "precursors. A DIA library search needs library retention times as iRT, since it calibrates each run onto them.");
     }
+
+    internal static (bool[]? Searched, int Outside) SearchedByLength(MslLibrary library, IDigestionParams digestion) => (null, 0);
+
+    internal static string OutsideTheLengths(IDigestionParams digestion, int outside, int precursors) => "";
 
     /// <summary>The target precursors at or below the q-value threshold, which the headline counts and the table lists; never a decoy.</summary>
     public static IEnumerable<DiaPrecursorMatch> PassingTargets(IEnumerable<DiaPrecursorMatch> matches, double qValueThreshold) =>
