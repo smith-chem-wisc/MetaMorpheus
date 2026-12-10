@@ -36,7 +36,10 @@ public static class DiaCoElutingModifiedForms
     private static readonly int Ms1CorrelationIndex = Array.IndexOf(DiaPrecursorMatch.FeatureNames, "Ms1Correlation");
     private static readonly int Ms1MassErrorIndex = Array.IndexOf(DiaPrecursorMatch.FeatureNames, "Ms1MassErrorPpm");
 
-    /// <summary>The columns of AllDiaCoElutingModifiedForms.tsv; the first three join AllDiaPrecursors.tsv.</summary>
+    /// <summary>
+    /// The columns of AllDiaCoElutingModifiedForms.tsv; the first three join AllDiaPrecursors.tsv. The unmodified form passes
+    /// its run's q-value threshold but not necessarily the global one, so it need not be in that table.
+    /// </summary>
     public static readonly string Header = string.Join('\t', SpectrumMatchFromTsvHeader.FileName, SpectrumMatchFromTsvHeader.FullSequence,
         SpectrumMatchFromTsvHeader.PrecursorCharge, "Unmodified Full Sequence", "Unmodified Precursor Charge", "Apex Gap (min)",
         "Ms1 Correlation", "Unmodified Ms1 Correlation", "Ms1 Mass Error (ppm)", "Ms1 Mass Error Limit (ppm)");
@@ -44,6 +47,9 @@ public static class DiaCoElutingModifiedForms
     /// <summary>
     /// The largest MS1 error, in ppm after the run's offset, at which an M0 is a precursor's own: <see cref="Ms1ErrorSpreads"/>
     /// times the run's calibrated residual spread. With no calibrated spread, any M0 found within the search's MS1 tolerance.
+    /// An M0 is only looked for within that tolerance, so where it is the narrower of the two it is the effective limit. For
+    /// a +0.98 Da form, the unmodified form's 13C isotope lies 0.0193 Da above the M0 (19 ppm at 1 kDa, 6.4 at 3 kDa): below
+    /// about 3.9 kDa it falls outside a 5 ppm tolerance, and the form reads as having no M0 at all.
     /// </summary>
     public static double Ms1ErrorLimitPpm(Ms1OffsetModel? offset) =>
         offset is { ResidualSpreadPpm: var spread } && double.IsFinite(spread) && spread > 0 ? Ms1ErrorSpreads * spread : double.PositiveInfinity;
@@ -74,6 +80,9 @@ public static class DiaCoElutingModifiedForms
     /// charge, whose apex is nearest (a tie goes to the lower precursor index), and flagged when that apex is within
     /// <see cref="MaxApexGapMinutes"/>, the unmodified form has MS1 of its own (above <see cref="MinMs1Correlation"/>) and the
     /// modified form has none at its own mass (<see cref="HasOwnMs1"/>). Decoys are neither flagged nor partners.
+    /// The partner need only pass the run's own q-value: it is evidence that the unmodified peptide is in the run, whether
+    /// or not it is also reported. The nearest apex is the partner even when a farther co-eluting form has MS1 and it has
+    /// none; the form is then not judged.
     /// </summary>
     /// <param name="passingTargets">The run's targets passing its q-value threshold.</param>
     /// <param name="fixedModifications">The search's fixed modifications (type, id), as <see cref="CommonParameters.ListOfModsFixed"/>.</param>
