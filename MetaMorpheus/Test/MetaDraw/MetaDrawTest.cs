@@ -2410,8 +2410,8 @@ namespace Test.MetaDraw
         }
 
         /// <summary>
-        /// Top-down CZE: each proteoform is plotted at its observed migration time against the mobility PEP uses,
-        /// counting its modifications. Ubiquitin is unmodified; the N-acetylated proteoform loses one charge.
+        /// Top-down CZE: each proteoform is plotted at its observed migration time against its predicted mobility (the
+        /// model bottom-up CZE PEP uses), counting its modifications. Ubiquitin is unmodified; the N-acetylated proteoform loses one charge.
         /// </summary>
         [Test]
         public static void PredictedCzeMobilityPlotsTopDownProteoforms()

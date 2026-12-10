@@ -942,7 +942,7 @@ namespace GuiFunctions
                     }
                     break;
                 case 4: // Predicted CZE Mobility vs. Observed Migration Time
-                    // The mobility PEP uses for a CZE file, bottom-up or top-down, at the same x100 scale
+                    // The mobility PEP uses for a bottom-up CZE file, at the same x100 scale
                     yAxisTitle = "Predicted electrophoretic mobility";
                     xAxisTitle = "Observed migration time";
                     foreach (var psm in allSpectralMatches)
