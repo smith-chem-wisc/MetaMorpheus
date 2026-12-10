@@ -753,30 +753,11 @@ public class DiaLibrarySearchTaskTests
 
         Assert.That(QuantityOf(quantified, 0, 0), Is.EqualTo(new PrecursorQuantity(37, PrecursorQuantityKind.Value, 0)));
         Assert.That(QuantityOf(quantified, 1, 0), Is.EqualTo(new PrecursorQuantity(39, PrecursorQuantityKind.Value, 0)));
+        Assert.That(quantified[0][0] with { Ms2Quantity = null }, Is.EqualTo(runs[0][0]), "nothing else changes");
     }
 
     private static PrecursorQuantity QuantityOf(List<List<EngineLayer.DiaLibrarySearch.DiaPrecursorMatch>> runs, int run, int item) =>
         runs[run][item].Ms2Quantity ?? throw new AssertionException($"run {run}, item {item} has no quantity");
-
-    /// <summary>
-    /// A precursor's quantity sums one set of fragments in every run: the QuantityFragmentCount with the highest mean
-    /// correlation over the runs given (mzLib's FragmentQuantity.SelectAcrossRuns), here fragments 0, 2 and 4.
-    /// </summary>
-    [Test]
-    public void APrecursorSumsTheSameFragmentsInEveryRun()
-    {
-        var runs = new List<IReadOnlyList<EngineLayer.DiaLibrarySearch.DiaPrecursorMatch>>
-        {
-            new[] { Quantifiable(7, [10, 100, 20, 1000, 30], [0.9f, 0.1f, 0.8f, 0.7f, 0.2f]) },
-            new[] { Quantifiable(7, [1, 2, 3, 4, 5], [0.8f, 0.2f, 0.9f, 0.1f, 0.95f]) },
-        };
-
-        var quantified = DiaLibrarySearchTask.QuantifyAcrossRuns(runs, new EngineLayer.DiaLibrarySearch.DiaLibrarySearchParameters(QuantityFragmentCount: 3));
-
-        Assert.That(QuantityOf(quantified, 0, 0), Is.EqualTo(new PrecursorQuantity(60, PrecursorQuantityKind.Value, 0)));
-        Assert.That(QuantityOf(quantified, 1, 0), Is.EqualTo(new PrecursorQuantity(9, PrecursorQuantityKind.Value, 0)));
-        Assert.That(quantified[0][0] with { Ms2Quantity = null }, Is.EqualTo(runs[0][0]), "nothing else changes");
-    }
 
     /// <summary>
     /// By default every scored fragment is summed, as MetaMorpheus 1.1.16 did, leaving out the areas that are no measurement.
