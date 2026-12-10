@@ -339,6 +339,7 @@ public class GptmdFilterTests
     [TestCase(7, FragmentationTerminus.ThreePrime, 1, "Anywhere.", true, TestName = "LastResidueIonFilter_LastResidue_RnaEquivalentSeen")]
     [TestCase(7, FragmentationTerminus.C, 2, "Anywhere.", false, TestName = "LastResidueIonFilter_LastResidue_OnlyY2Seen")]
     [TestCase(7, FragmentationTerminus.N, 1, "Anywhere.", false, TestName = "LastResidueIonFilter_LastResidue_OnlyB1Seen")]
+    [TestCase(7, FragmentationTerminus.N, 6, "Anywhere.", false, TestName = "LastResidueIonFilter_LastResidue_OnlyBBeforeLastSeen")]
     [TestCase(6, FragmentationTerminus.C, 2, "Anywhere.", true, TestName = "LastResidueIonFilter_AnyOtherResidue")]
     [TestCase(7, FragmentationTerminus.C, 2, "Peptide C-terminal.", true, TestName = "LastResidueIonFilter_TerminalModification")]
     public void LastResidueIonFilter_NeedsY1ForAModificationOnTheLastResidue(int site, FragmentationTerminus terminus, int fragmentNumber,
@@ -348,6 +349,14 @@ public class GptmdFilterTests
         var mod = new Modification("a", "a", "a", "a", DummyMotif(), locationRestriction, null, 20);
 
         Assert.That(new LastResidueIonFilter().Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, ions, site, 7, mod), Is.EqualTo(passes));
+    }
+
+    [Test]
+    public void LastResidueIonFilter_BBeforeLastWithAFragmentCarryingTheModification_Passes()
+    {
+        var ions = new List<MatchedFragmentIon> { CreateIon(FragmentationTerminus.N, 6, 6), CreateIon(FragmentationTerminus.C, 3, 5) };
+
+        Assert.That(new LastResidueIonFilter().Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, ions, 7, 7, DummyMod()), Is.True);
     }
 
     [Test]

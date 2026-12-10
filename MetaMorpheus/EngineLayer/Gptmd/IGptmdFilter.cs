@@ -163,8 +163,9 @@ public sealed class FlankingIonCoverageFilter : IGptmdFilter
 }
 
 /// <summary>
-/// Requires a modification on the peptide's last residue to be seen in that residue's own fragment (y1).
-/// Without it, the modification may be on a residue before the last.
+/// Requires a modification on the peptide's last residue to be placed by a fragment that ends there: y1, or b(n-1) together with a C-terminal
+/// fragment that carries the modification. b(n-1) alone does not carry its mass, so it cannot show that the mass is real.
+/// Without either, the modification may be on a residue before the last.
 /// </summary>
 public sealed class LastResidueIonFilter : IGptmdFilter
 {
@@ -182,7 +183,14 @@ public sealed class LastResidueIonFilter : IGptmdFilter
             || modAttemptingToAdd.LocationRestriction.Contains("terminal", StringComparison.InvariantCultureIgnoreCase))
             return true;
 
-        return matchedIons != null && matchedIons.Any(m => m.NeutralTheoreticalProduct is
-            { Terminus: FragmentationTerminus.C or FragmentationTerminus.ThreePrime, FragmentNumber: 1 });
+        if (matchedIons == null)
+            return false;
+
+        // Every C-terminal fragment holds the last residue, so it carries the modification
+        var cTerminal = matchedIons.Where(m => m.NeutralTheoreticalProduct.Terminus is FragmentationTerminus.C or FragmentationTerminus.ThreePrime).ToList();
+        bool beforeLast = matchedIons.Any(m => m.NeutralTheoreticalProduct.Terminus is FragmentationTerminus.N or FragmentationTerminus.FivePrime
+            && m.NeutralTheoreticalProduct.FragmentNumber == peptideLength - 1);
+
+        return cTerminal.Any(m => m.NeutralTheoreticalProduct.FragmentNumber == 1) || (beforeLast && cTerminal.Count > 0);
     }
 }
