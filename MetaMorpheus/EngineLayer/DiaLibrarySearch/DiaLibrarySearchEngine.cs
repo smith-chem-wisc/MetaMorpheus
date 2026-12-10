@@ -398,7 +398,6 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
             }
         }
 
-        double[]? coreSummed = null;
         foreach (int apex in apexes)
         {
             double[] apexIntensities = traces.Select(trace => trace[apex]).ToArray();
@@ -568,12 +567,9 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                     ms1From = Math.Max(0, apex - ms1HalfWidth);
                     ms1To = Math.Min(reachable.Length - 1, apex + ms1HalfWidth);
                 }
-                // Ms1CorrelationSummedCore: the core fragments summed, a sturdier profile than one fragment when each has
-                // only a few points across its peak
-                double[] ms1Reference = _parameters.Ms1CorrelationSummedCore ? coreSummed ??= SumOf(core) : reference;
-                ms1Correlation = FragmentCoElution.CorrelationsTo([ms1Mono], ms1Reference, ms1From, ms1To)[0];
+                ms1Correlation = FragmentCoElution.CorrelationsTo([ms1Mono], reference, ms1From, ms1To)[0];
                 if (ms1MonoTight is not null)
-                    ms1TightCorrelation = FragmentCoElution.CorrelationsTo([ms1MonoTight], ms1Reference, from, to)[0];
+                    ms1TightCorrelation = FragmentCoElution.CorrelationsTo([ms1MonoTight], reference, from, to)[0];
                 if (ms1MonoPpm is not null && ms1Isotope2 is not null)
                 {
                     // Intensity-weighted M0 mass error over the window; the full tolerance when no M0 was found there
@@ -585,9 +581,9 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                             weights += ms1MonoNearest[s];
                         }
                     ms1PeakMassError = weights > 0 ? weighted / weights : Ms1Tolerance.Value;
-                    ms1Isotope2Correlation = FragmentCoElution.CorrelationsTo([ms1Isotope2], ms1Reference, from, to)[0];
+                    ms1Isotope2Correlation = FragmentCoElution.CorrelationsTo([ms1Isotope2], reference, from, to)[0];
                 }
-                ms1IsotopeCorrelation = FragmentCoElution.CorrelationsTo([ms1Isotope], ms1Reference, ms1From, ms1To)[0];
+                ms1IsotopeCorrelation = FragmentCoElution.CorrelationsTo([ms1Isotope], reference, ms1From, ms1To)[0];
             }
 
             // MS1 evidence that stands without the fragments, at the MS1 scan nearest the apex: the M0-M3 envelope against the
@@ -1146,16 +1142,6 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         if (!observedMinus1ToM3.Any(v => v > 0))
             return 0;
         return SpectralSimilarity.CosineOfAlignedVectors(observedMinus1ToM3, [0, .. expectedM0ToM3]);
-    }
-
-    /// <summary>The traces summed scan by scan.</summary>
-    private static double[] SumOf(IReadOnlyList<double[]> traces)
-    {
-        var sum = new double[traces.Count > 0 ? traces[0].Length : 0];
-        foreach (var trace in traces)
-            for (int k = 0; k < sum.Length; k++)
-                sum[k] += trace[k];
-        return sum;
     }
 
     /// <summary>

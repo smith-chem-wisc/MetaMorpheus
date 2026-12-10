@@ -214,10 +214,6 @@ namespace EngineLayer.DiaLibrarySearch;
 /// means at a matched paired entrapment FDP of 1% gained 1.2% (PXD022589 HF-X) and 1.4% (PXD005573 1 h), the species arm
 /// 0.64% and 0.38%, DIA-NN's own list rose on both, and the 5-min runs gained 2.5% on average (seed 0). Calibration keeps it off.
 /// </param>
-/// <param name="Ms1CorrelationSummedCore">
-/// Correlate the MS1 traces (M0, M+1, M+2 and the tight M0) with the summed core fragments instead of the smoothed best core
-/// fragment, a sturdier profile when each fragment has only one to three points across its peak. Off by default.
-/// </param>
 /// <param name="CandidateApexSpacingScans">
 /// Candidate apexes must lie more than this many scans apart; null spaces them by <see cref="ApexHalfWidthScans"/>, as DIA-NN 1.8
 /// does. Each candidate is scored over its co-elution window, so at about 1.6 points per FWHM (PXD071205's 5-min runs) a noise
@@ -308,7 +304,6 @@ public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20
     DiaFragmentIntensityModel? FragmentIntensities = null,
     DiaIrtCompositionModel? IrtComposition = null,
     bool Ms1InterpolatedTraces = true,
-    bool Ms1CorrelationSummedCore = false,
     int? CandidateApexSpacingScans = 2,
     bool PeptidoformEvidence = true,
     bool ProteinSupport = true,
