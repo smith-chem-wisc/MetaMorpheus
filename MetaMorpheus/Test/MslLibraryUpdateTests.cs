@@ -509,11 +509,12 @@ namespace Test
     }
     /// <summary>
     /// The .msl update against the live Koina service: Prosit 2025 puts the Biognosys iRT peptides in their
-    /// published order. ExternalService, so it runs in its own CI job; skipped when Koina does not answer. Its own
-    /// fixture, so the category does not pull the offline tests out of the required job.
+    /// published order. ExternalService, so it runs in its own CI job; skipped (ExternalServiceTestHelper) when Koina
+    /// does not answer. Its own fixture, so the category does not pull the offline tests out of the required job.
     /// </summary>
     [TestFixture]
     [Category("ExternalService")]
+    [Category("Koina")]
     [NonParallelizable]
     [ExcludeFromCodeCoverage]
     public class MslLibraryUpdateLiveTests
@@ -526,7 +527,7 @@ namespace Test
         };
 
         [Test]
-        public void Prosit2025_PutsTheIrtPeptidesInTheirOrder()
+        public Task Prosit2025_PutsTheIrtPeptidesInTheirOrder() => ExternalServiceTestHelper.RunAsync("Koina", () =>
         {
             string folder = Path.Combine(TestContext.CurrentContext.TestDirectory, "MslLibraryUpdateLive");
             if (Directory.Exists(folder))
@@ -545,7 +546,7 @@ namespace Test
                 string summary = task.Parameters.SearchTaskResults.ToString();
                 string[] unavailable = { nameof(HttpRequestException), nameof(KoinaServiceException), nameof(TaskCanceledException) };
                 if (unavailable.Any(name => summary.Contains($": {name}: ")))
-                    Assert.Ignore($"Koina unavailable: {summary}");
+                    throw new ExternalServiceUnavailableException(summary);
                 Assert.That(summary, Does.Contain("Prosit_2025_irt_40PTM"));
                 using var library = MslLibrary.Load(Directory.GetFiles(folder, "updateSpectralLibrary_*").Single());
                 var times = library.GetAllEntries().ToDictionary(e => e.FullSequence, e => e.RetentionTime);
@@ -559,6 +560,7 @@ namespace Test
             {
                 Directory.Delete(folder, true);
             }
-        }
+            return Task.CompletedTask;
+        });
     }
 }
