@@ -446,13 +446,13 @@ namespace Test
                 File.Copy(first, second);
 
                 var searchTask = Toml.ReadFile<SearchTask>(
-                    Path.Combine(TestContext.CurrentContext.TestDirectory, @"TMT_test\TMT-Task1-SearchTaskconfig.toml"),
+                    Path.Combine(TestContext.CurrentContext.TestDirectory, "TMT_test", "TMT-Task1-SearchTaskconfig.toml"),
                     MetaMorpheusTask.tomlConfig);
                 searchTask.SearchParameters.WriteIndividualFiles = true; // the per-file peptide tables go through the same writer
                 new EverythingRunnerEngine(
                     new List<(string, MetaMorpheusTask)> { ("search", searchTask) },
                     new List<string> { first, second },
-                    new List<DbForTask> { new DbForTask(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TMT_test\mouseTmt.fasta"), false) },
+                    new List<DbForTask> { new DbForTask(Path.Combine(TestContext.CurrentContext.TestDirectory, "TMT_test", "mouseTmt.fasta"), false) },
                     outputFolder).Run();
 
                 string searchOut = Path.Combine(outputFolder, "search");

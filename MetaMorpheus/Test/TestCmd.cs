@@ -1668,8 +1668,8 @@ namespace Test
         public static void TestSdrfGroupingAndPlexSwitchesAreAcceptedInARun()
         {
             var (_, data) = WriteLabelFreeSdrf(("a1.raw", "WT", "DMSO", 1, 1));
-            string task = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\Task1-SearchTaskconfig.toml");
-            string database = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\gapdh.fasta");
+            string task = Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", "Task1-SearchTaskconfig.toml");
+            string database = Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", "gapdh.fasta");
             CommandLineSettings Run(Action<CommandLineSettings> set)
             {
                 var settings = new CommandLineSettings { _spectra = new[] { data }, _tasks = new[] { task }, _databases = new[] { database }, OutputFolder = ScratchDataDirectory };

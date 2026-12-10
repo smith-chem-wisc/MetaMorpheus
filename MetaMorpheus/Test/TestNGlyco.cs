@@ -192,9 +192,9 @@ namespace Test
         public static void GlyTest_RunTask_SummaryCountsTheNGlycoPsms()
         {
             string outputFolder = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TESTNGlycoSummary");
-            var task = Toml.ReadFile<GlycoSearchTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, @"GlycoTestData\NGlycanSearchTaskconfig.toml"), MetaMorpheusTask.tomlConfig);
-            DbForTask db = new DbForTask(Path.Combine(TestContext.CurrentContext.TestDirectory, @"GlycoTestData\Q9C0Y4.fasta"), false);
-            string raw = Path.Combine(TestContext.CurrentContext.TestDirectory, @"GlycoTestData\yeast_glycan_25170.mgf");
+            var task = Toml.ReadFile<GlycoSearchTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, "GlycoTestData", "NGlycanSearchTaskconfig.toml"), MetaMorpheusTask.tomlConfig);
+            DbForTask db = new DbForTask(Path.Combine(TestContext.CurrentContext.TestDirectory, "GlycoTestData", "Q9C0Y4.fasta"), false);
+            string raw = Path.Combine(TestContext.CurrentContext.TestDirectory, "GlycoTestData", "yeast_glycan_25170.mgf");
             new EverythingRunnerEngine(new List<(string, MetaMorpheusTask)> { ("Task", task) }, new List<string> { raw }, new List<DbForTask> { db }, outputFolder).Run();
 
             string[] summary = File.ReadAllLines(Path.Combine(outputFolder, "allResults.txt"));

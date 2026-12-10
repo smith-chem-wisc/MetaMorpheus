@@ -460,10 +460,10 @@ namespace Test
         {
             var commonParameters = new CommonParameters(digestionParams: new DigestionParams());
             var fsp = new List<(string, CommonParameters)> { ("TaGe_SA_HeLa_04_subset_longestSeq.mzML", commonParameters) };
-            string dataFile = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\TaGe_SA_HeLa_04_subset_longestSeq.mzML");
+            string dataFile = Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", "TaGe_SA_HeLa_04_subset_longestSeq.mzML");
             var msDataFile = new MyFileManager(true).LoadFile(dataFile, commonParameters);
             List<Protein> proteins = UsefulProteomicsDatabases.ProteinDbLoader.LoadProteinFasta(
-                Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\hela_snip_for_unitTest.fasta"), true, UsefulProteomicsDatabases.DecoyType.Reverse, false, out _,
+                Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", "hela_snip_for_unitTest.fasta"), true, UsefulProteomicsDatabases.DecoyType.Reverse, false, out _,
                 UsefulProteomicsDatabases.ProteinDbLoader.UniprotAccessionRegex, UsefulProteomicsDatabases.ProteinDbLoader.UniprotFullNameRegex, UsefulProteomicsDatabases.ProteinDbLoader.UniprotFullNameRegex,
                 UsefulProteomicsDatabases.ProteinDbLoader.UniprotGeneNameRegex, UsefulProteomicsDatabases.ProteinDbLoader.UniprotOrganismRegex, -1);
             var scans = MetaMorpheusTask.GetMs2Scans(msDataFile, dataFile, commonParameters).OrderBy(b => b.PrecursorMass).ToArray();
@@ -525,10 +525,10 @@ namespace Test
             };
             var spectraFiles = new List<string>
             {
-                Path.Combine(testDirectory, @"TestData\TaGe_SA_A549_3_snip.mzML"),
-                Path.Combine(testDirectory, @"TestData\TaGe_SA_A549_3_snip_2.mzML")
+                Path.Combine(testDirectory, "TestData", "TaGe_SA_A549_3_snip.mzML"),
+                Path.Combine(testDirectory, "TestData", "TaGe_SA_A549_3_snip_2.mzML")
             };
-            var databases = new List<DbForTask> { new DbForTask(Path.Combine(testDirectory, @"TestData\TaGe_SA_A549_3_snip.fasta"), false) };
+            var databases = new List<DbForTask> { new DbForTask(Path.Combine(testDirectory, "TestData", "TaGe_SA_A549_3_snip.fasta"), false) };
             var warnings = new List<string>();
             EventHandler<StringEventArgs> onWarn = (_, e) => warnings.Add(e.S);
 
@@ -804,15 +804,15 @@ namespace Test
 
         // The twelve test TOMLs that name both old keys are kept as they are, as old task files. Each keeps what it meant.
         [Test]
-        [TestCase(@"DatabaseTests\Task1-SearchTaskconfig.toml", FilterType.QValueNotch, 0.01)]
-        [TestCase(@"TestData\Task1-SearchTaskconfig.toml", FilterType.QValueNotch, 0.01)]
-        [TestCase(@"TestData\Task2-SearchTaskconfig.toml", FilterType.PepQValue, 0.01)]
-        [TestCase(@"TestData\ModificationAnalysis\SearchTaskconfig.toml", FilterType.QValueNotch, 0.01)]
-        [TestCase(@"TestData\NonSpecificSearchToml.toml", FilterType.QValueNotch, 0.01)]
-        [TestCase(@"TestData\RnaSearchTask_MultipleDecon.toml", FilterType.QValueNotch, 0.05)]
-        [TestCase(@"TMT_test\TMT11_LowCID_SearchTask.toml", FilterType.QValueNotch, 0.01)]
-        [TestCase(@"TopDownTestData\TopDownSearchToml.toml", FilterType.QValueNotch, 0.01)]
-        [TestCase(@"GlycoTestData\TaskForOglycoPruneDb.toml", FilterType.QValueNotch, 0.01)]
+        [TestCase(@"DatabaseTests/Task1-SearchTaskconfig.toml", FilterType.QValueNotch, 0.01)]
+        [TestCase(@"TestData/Task1-SearchTaskconfig.toml", FilterType.QValueNotch, 0.01)]
+        [TestCase(@"TestData/Task2-SearchTaskconfig.toml", FilterType.PepQValue, 0.01)]
+        [TestCase(@"TestData/ModificationAnalysis/SearchTaskconfig.toml", FilterType.QValueNotch, 0.01)]
+        [TestCase(@"TestData/NonSpecificSearchToml.toml", FilterType.QValueNotch, 0.01)]
+        [TestCase(@"TestData/RnaSearchTask_MultipleDecon.toml", FilterType.QValueNotch, 0.05)]
+        [TestCase(@"TMT_test/TMT11_LowCID_SearchTask.toml", FilterType.QValueNotch, 0.01)]
+        [TestCase(@"TopDownTestData/TopDownSearchToml.toml", FilterType.QValueNotch, 0.01)]
+        [TestCase(@"GlycoTestData/TaskForOglycoPruneDb.toml", FilterType.QValueNotch, 0.01)]
         public static void TheOldSearchTaskFixtures_KeepTheirFilter(string file, FilterType filter, double threshold)
         {
             var common = Toml.ReadFile<SearchTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, file), MetaMorpheusTask.tomlConfig).CommonParameters;
@@ -820,8 +820,8 @@ namespace Test
         }
 
         [Test]
-        [TestCase(@"GlycoTestData\GlycoSnip.toml")]
-        [TestCase(@"GlycoTestData\Glyco_Isobaric_testing.toml")]
+        [TestCase(@"GlycoTestData/GlycoSnip.toml")]
+        [TestCase(@"GlycoTestData/Glyco_Isobaric_testing.toml")]
         public static void TheOldGlycoTaskFixtures_KeepTheNotch(string file)
         {
             var common = Toml.ReadFile<GlycoSearchTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, file), MetaMorpheusTask.tomlConfig).CommonParameters;
@@ -831,7 +831,7 @@ namespace Test
         [Test]
         public static void TheOldGptmdTaskFixture_KeepsTheNotch()
         {
-            var common = Toml.ReadFile<GptmdTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\ModificationAnalysis\GPTMDTaskconfig.toml"), MetaMorpheusTask.tomlConfig).CommonParameters;
+            var common = Toml.ReadFile<GptmdTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", "ModificationAnalysis", "GPTMDTaskconfig.toml"), MetaMorpheusTask.tomlConfig).CommonParameters;
             Assert.That((common.IdentificationFilter, common.FilterThreshold), Is.EqualTo((FilterType.QValueNotch, 0.01)));
         }
 
@@ -884,10 +884,10 @@ namespace Test
         {
             var commonParameters = new CommonParameters(digestionParams: new DigestionParams());
             var fsp = new List<(string, CommonParameters)> { ("TaGe_SA_HeLa_04_subset_longestSeq.mzML", commonParameters) };
-            string dataFile = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\TaGe_SA_HeLa_04_subset_longestSeq.mzML");
+            string dataFile = Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", "TaGe_SA_HeLa_04_subset_longestSeq.mzML");
             var msDataFile = new MyFileManager(true).LoadFile(dataFile, commonParameters);
             List<Protein> proteins = UsefulProteomicsDatabases.ProteinDbLoader.LoadProteinFasta(
-                Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\hela_snip_for_unitTest.fasta"), true, UsefulProteomicsDatabases.DecoyType.Reverse, false, out _,
+                Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", "hela_snip_for_unitTest.fasta"), true, UsefulProteomicsDatabases.DecoyType.Reverse, false, out _,
                 UsefulProteomicsDatabases.ProteinDbLoader.UniprotAccessionRegex, UsefulProteomicsDatabases.ProteinDbLoader.UniprotFullNameRegex, UsefulProteomicsDatabases.ProteinDbLoader.UniprotFullNameRegex,
                 UsefulProteomicsDatabases.ProteinDbLoader.UniprotGeneNameRegex, UsefulProteomicsDatabases.ProteinDbLoader.UniprotOrganismRegex, -1);
             var scans = MetaMorpheusTask.GetMs2Scans(msDataFile, dataFile, commonParameters).OrderBy(b => b.PrecursorMass).ToArray();

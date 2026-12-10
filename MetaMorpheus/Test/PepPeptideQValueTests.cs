@@ -35,14 +35,14 @@ namespace Test
             if (Directory.Exists(outputFolder))
                 Directory.Delete(outputFolder, true);
 
-            var task = Nett.Toml.ReadFile<SearchTask>(Path.Combine(testDirectory, @"TestData\Task1-SearchTaskconfig.toml"), MetaMorpheusTask.tomlConfig);
+            var task = Nett.Toml.ReadFile<SearchTask>(Path.Combine(testDirectory, "TestData", "Task1-SearchTaskconfig.toml"), MetaMorpheusTask.tomlConfig);
             task.CommonParameters.QValueCutoffForPepCalculation = 0.01;
             var spectraFiles = new List<string>
             {
-                Path.Combine(testDirectory, @"TestData\TaGe_SA_A549_3_snip.mzML"),
-                Path.Combine(testDirectory, @"TestData\TaGe_SA_A549_3_snip_2.mzML")
+                Path.Combine(testDirectory, "TestData", "TaGe_SA_A549_3_snip.mzML"),
+                Path.Combine(testDirectory, "TestData", "TaGe_SA_A549_3_snip_2.mzML")
             };
-            var databases = new List<DbForTask> { new DbForTask(Path.Combine(testDirectory, @"TestData\TaGe_SA_A549_3_snip.fasta"), false) };
+            var databases = new List<DbForTask> { new DbForTask(Path.Combine(testDirectory, "TestData", "TaGe_SA_A549_3_snip.fasta"), false) };
 
             var threshold = typeof(FdrAnalysisEngine).GetProperty(nameof(FdrAnalysisEngine.PsmCountThresholdForInvertedQvalue))!;
             int original = FdrAnalysisEngine.PsmCountThresholdForInvertedQvalue;
