@@ -1,0 +1,84 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The GUI-free part of Test/, compiled as net10.0 so it runs on Linux and macOS. No PlatformTarget:
+       an x64 stamp cannot load on arm64. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <Configurations>Debug;Release</Configurations>
+    <DebugType>portable</DebugType>
+    <!-- EngineLayer and TaskLayer grant internals to "Test". -->
+    <AssemblyName>Test</AssemblyName>
+    <RootNamespace>Test</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.2">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.ML" Version="3.0.1" />
+    <PackageReference Include="Microsoft.ML.CpuMath" Version="3.0.1" />
+    <PackageReference Include="Microsoft.ML.FastTree" Version="3.0.1" />
+    <PackageReference Include="mzLib" Version="1.0.601" />
+    <PackageReference Include="NUnit" Version="4.1.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.10.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CMD\CMD.csproj" />
+    <ProjectReference Include="..\EngineLayer\EngineLayer.csproj" />
+    <ProjectReference Include="..\TaskLayer\TaskLayer.csproj" />
+  </ItemGroup>
+
+  <!-- Linked from Test/, not copied. The Remove list is what fails to compile without GuiFunctions,
+       found by compiling to a fixed point. SetUpTests.cs is replaced by SetUpCrossPlatformTests.cs. -->
+  <ItemGroup>
+    <Compile Include="..\Test\**\*.cs" Exclude="..\Test\bin\**;..\Test\obj\**" />
+    <Compile Remove="..\Test\GuiTests\**" />
+    <Compile Remove="..\Test\MetaDraw\**" />
+    <Compile Remove="..\Test\SetUpTests.cs" />
+    <Compile Remove="..\Test\AveragingGuiComponentsTest.cs" />
+    <Compile Remove="..\Test\FileSpecificDigestionParamsTests.cs" />
+    <Compile Remove="..\Test\IdentificationFilterTests.cs" />
+    <Compile Remove="..\Test\PsmTsvWriterTests.cs" />
+    <Compile Remove="..\Test\PsvTsvTest.cs" />
+    <Compile Remove="..\Test\Transcriptomics\RnaTerminalCapsTests.cs" />
+  </ItemGroup>
+
+  <!-- Fixtures: read Test.csproj's <None Update> items, so it stays the only list, and copy them to the
+       same relative paths. -->
+  <Target Name="CopyTestProjectFixtures" BeforeTargets="AssignTargetPaths">
+    <PropertyGroup>
+      <_TestProjectFile>$(MSBuildThisFileDirectory)..\Test\Test.csproj</_TestProjectFile>
+    </PropertyGroup>
+    <XmlPeek XmlInputPath="$(_TestProjectFile)" Query="//None[@Update]/@Update">
+      <Output TaskParameter="Result" ItemName="_TestFixtureAll" />
+    </XmlPeek>
+    <XmlPeek XmlInputPath="$(_TestProjectFile)" Query="//None[@Update][CopyToOutputDirectory='Always' or @CopyToOutputDirectory='Always']/@Update">
+      <Output TaskParameter="Result" ItemName="_TestFixtureAlways" />
+    </XmlPeek>
+    <XmlPeek XmlInputPath="$(_TestProjectFile)" Query="//None[@Update][CopyToOutputDirectory='PreserveNewest' or @CopyToOutputDirectory='PreserveNewest']/@Update">
+      <Output TaskParameter="Result" ItemName="_TestFixturePreserveNewest" />
+    </XmlPeek>
+    <ItemGroup>
+      <_TestFixtureCopied Include="@(_TestFixtureAlways);@(_TestFixturePreserveNewest)" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_TestFixtureAllCount>@(_TestFixtureAll->Count())</_TestFixtureAllCount>
+      <_TestFixtureCopiedCount>@(_TestFixtureCopied->Count())</_TestFixtureCopiedCount>
+    </PropertyGroup>
+    <Error Condition="'$(_TestFixtureAllCount)' != '$(_TestFixtureCopiedCount)'"
+           Text="Test.csproj has $(_TestFixtureAllCount) None Update items but only $(_TestFixtureCopiedCount) say Always or PreserveNewest; update CopyTestProjectFixtures." />
+    <!-- XmlPeek escapes its results, so %28 in Test.csproj arrives double-escaped; Unescape once.
+         Update is a no-op for a missing file, so Test.csproj carries stale entries; skip them. -->
+    <ItemGroup>
+      <_TestFixtureAlways Link="$([MSBuild]::Unescape('%(Identity)'))" />
+      <_TestFixturePreserveNewest Link="$([MSBuild]::Unescape('%(Identity)'))" />
+      <None Include="$(MSBuildThisFileDirectory)..\Test\%(_TestFixtureAlways.Link)" Link="%(_TestFixtureAlways.Link)" CopyToOutputDirectory="Always" Condition="Exists('$(MSBuildThisFileDirectory)..\Test\%(_TestFixtureAlways.Link)')" />
+      <None Include="$(MSBuildThisFileDirectory)..\Test\%(_TestFixturePreserveNewest.Link)" Link="%(_TestFixturePreserveNewest.Link)" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(MSBuildThisFileDirectory)..\Test\%(_TestFixturePreserveNewest.Link)')" />
+    </ItemGroup>
+  </Target>
+
+</Project>
