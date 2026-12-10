@@ -45,6 +45,7 @@ namespace Test
                 "Full Sequence",
                 "Number of Mods",
                 "Peptide Monoisotopic Mass",
+                "Notch",
                 "Score",
                 "Rank",
                 "Matched Ion Series",
@@ -55,6 +56,7 @@ namespace Test
                 "Matched Ion Counts",
                 "Decoy/Contaminant/Target",
                 "QValue",
+                "QValue Notch",
                 "PEP",
                 "PEP_QValue",
                 "Localization Score",
@@ -174,7 +176,7 @@ namespace Test
         [Test]
         public static void GlyTest_RunTask()
         {
-            var task = MetaMorpheusTask.ReadTaskToml<GlycoSearchTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, @"GlycoTestData\NGlycanSearchTaskconfig.toml"));
+            var task = Toml.ReadFile<GlycoSearchTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, @"GlycoTestData\NGlycanSearchTaskconfig.toml"), MetaMorpheusTask.tomlConfig);
 
             Directory.CreateDirectory(Path.Combine(Environment.CurrentDirectory, @"TESTGlycoData"));
             DbForTask db = new DbForTask(Path.Combine(TestContext.CurrentContext.TestDirectory, @"GlycoTestData\Q9C0Y4.fasta"), false);
@@ -190,7 +192,7 @@ namespace Test
         public static void GlyTest_RunTask_SummaryCountsTheNGlycoPsms()
         {
             string outputFolder = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TESTNGlycoSummary");
-            var task = MetaMorpheusTask.ReadTaskToml<GlycoSearchTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, @"GlycoTestData\NGlycanSearchTaskconfig.toml"));
+            var task = Toml.ReadFile<GlycoSearchTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, @"GlycoTestData\NGlycanSearchTaskconfig.toml"), MetaMorpheusTask.tomlConfig);
             DbForTask db = new DbForTask(Path.Combine(TestContext.CurrentContext.TestDirectory, @"GlycoTestData\Q9C0Y4.fasta"), false);
             string raw = Path.Combine(TestContext.CurrentContext.TestDirectory, @"GlycoTestData\yeast_glycan_25170.mgf");
             new EverythingRunnerEngine(new List<(string, MetaMorpheusTask)> { ("Task", task) }, new List<string> { raw }, new List<DbForTask> { db }, outputFolder).Run();

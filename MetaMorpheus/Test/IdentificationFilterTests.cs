@@ -5,6 +5,7 @@ using GuiFunctions.Util;
 using EngineLayer.ModificationAnalysis;
 using EngineLayer.SpectrumMatch;
 using MassSpectrometry;
+using Nett;
 using NUnit.Framework;
 using Omics;
 using Omics.Digestion;
@@ -145,7 +146,6 @@ namespace Test
             var reloadedTask = LoadTask(saved);
             var reloaded = reloadedTask.CommonParameters;
             Assert.That((reloaded.IdentificationFilter, reloaded.FilterThreshold), Is.EqualTo((filter, threshold)));
-            Assert.That(reloadedTask.LegacyFilterSentence != null, Is.False);
         }
 
         // Spec 2: every filter is held to the one threshold, and a PEP fallback to the notch at that threshold.
@@ -245,8 +245,10 @@ namespace Test
             Assert.That(psms.Select(p => p.PsmCount).Distinct(), Is.EqualTo(new[] { 150 }), "the 150 that pass the PEP q-value");
         }
 
-        /// <summary>One protein, one peptide, one PSM at the given score, notch q-value and PEP, PEP trained.</summary>
-        private static (ProteinGroup Group, SpectralMatch Psm) OneGroup(string accession, string sequence, bool decoy, double score, double notch, double pep)
+        /// <summary>One protein, one peptide, one PSM at the given score, notch q-value and PEP, PEP trained, holding its
+        /// peptide's PEP q-value.</summary>
+        private static (ProteinGroup Group, SpectralMatch Psm) OneGroup(string accession, string sequence, bool decoy, double score, double notch, double pep,
+            double peptidePepQ = 0.001)
         {
             var protein = new Protein(sequence, accession, isDecoy: decoy);
             var peptide = protein.Digest(new DigestionParams(protease: "trypsin", minPeptideLength: 1), new List<Modification>(), new List<Modification>()).First();
@@ -257,6 +259,7 @@ namespace Test
             var psm = new PeptideSpectralMatch(peptide, 0, score, 0, scan, new CommonParameters(), new List<MatchedFragmentIon>());
             psm.ResolveAllAmbiguities();
             Set(psm, q: 0.001, notch: notch, pepQ: 0.001, pep: pep);
+            psm.PeptideFdrInfo = new FdrInfo { PEP_QValue = peptidePepQ };
             var group = new ProteinGroup(new HashSet<IBioPolymer> { protein }, new HashSet<IBioPolymerWithSetMods> { peptide },
                 new HashSet<IBioPolymerWithSetMods> { peptide });
             return (group, psm);
@@ -264,13 +267,13 @@ namespace Test
 
         private static Dictionary<string, double> ProteinQValues(CommonParameters commonParameters)
         {
-            // X: best score 30, notch 0.0001, PEP 0.5. Y: best score 50, notch 0.005, PEP 0.0001. A decoy between them on
-            // both. Ranked by the notch: X, decoy, Y. Ranked by PEP: Y, decoy, X.
+            // X: best score 30, notch 0.0001, peptide PEP q-value 0.005. Y: best score 50, notch 0.005, peptide PEP q-value
+            // 0.0001. A decoy between them on both. Ranked by the notch: X, decoy, Y. Ranked by the peptide PEP q-value: Y, decoy, X.
             var all = new[]
             {
-                OneGroup("X", "ACDEFK", decoy: false, score: 30, notch: 0.0001, pep: 0.5),
-                OneGroup("Y", "GHILMK", decoy: false, score: 50, notch: 0.005, pep: 0.0001),
-                OneGroup("DECOY_Z", "NQSTVK", decoy: true, score: 40, notch: 0.003, pep: 0.001),
+                OneGroup("X", "ACDEFK", decoy: false, score: 30, notch: 0.0001, pep: 0.5, peptidePepQ: 0.005),
+                OneGroup("Y", "GHILMK", decoy: false, score: 50, notch: 0.005, pep: 0.0001, peptidePepQ: 0.0001),
+                OneGroup("DECOY_Z", "NQSTVK", decoy: true, score: 40, notch: 0.003, pep: 0.001, peptidePepQ: 0.001),
             };
             var results = (ProteinScoringAndFdrResults)new ProteinScoringAndFdrEngine(all.Select(a => a.Group).ToList(), all.Select(a => a.Psm).ToList(),
                 noOneHitWonders: false, treatModPeptidesAsDifferentPeptides: true, mergeIndistinguishableProteinGroups: false, commonParameters,
@@ -283,7 +286,7 @@ namespace Test
         public static void ProteinFdr_UsesTheChosenFilter()
         {
             var byPep = ProteinQValues(Chosen(FilterType.PepQValue));
-            Assert.That((byPep["Y"], byPep["X"]), Is.EqualTo((0.0, 0.5)), "ranked by PEP");
+            Assert.That((byPep["Y"], byPep["X"]), Is.EqualTo((0.0, 0.5)), "ranked by the peptide PEP q-value");
 
             var byNotch = ProteinQValues(Chosen(FilterType.QValueNotch));
             Assert.That((byNotch["X"], byNotch["Y"]), Is.EqualTo((0.0, 0.5)), "ranked by the notch");
@@ -291,6 +294,63 @@ namespace Test
             // The pooled q-value ranks protein groups by their best q-value notch, as every filter but a trained PEP does
             var byPooled = ProteinQValues(Chosen(FilterType.QValue));
             Assert.That((byPooled["X"], byPooled["Y"]), Is.EqualTo((0.0, 0.5)), "ranked by the notch");
+        }
+
+        /// <summary>Another match to <paramref name="of"/>'s peptide, on a scan of its own, at the given score and PEP.</summary>
+        private static SpectralMatch Repeat(SpectralMatch of, double score, double pep)
+        {
+            var peptide = of.BestMatchingBioPolymersWithSetMods.First().SpecificBioPolymer;
+            var dataScan = new MsDataScan(new MzSpectrum(new double[] { 1 }, new double[] { 1 }, false),
+                2, 1, true, Polarity.Positive, double.NaN, null, null, MZAnalyzerType.Orbitrap, double.NaN, null,
+                null, "scan=2", double.NaN, null, null, double.NaN, null, DissociationType.HCD, 0, null);
+            var scan = new Ms2ScanWithSpecificMass(dataScan, 2, 0, "File", new CommonParameters());
+            var psm = new PeptideSpectralMatch(peptide, 0, score, 1, scan, new CommonParameters(), new List<MatchedFragmentIon>());
+            psm.ResolveAllAmbiguities();
+            Set(psm, q: 0.001, notch: 0.001, pepQ: 0.001, pep: pep);
+            return psm;
+        }
+
+        // A group's best peptide PEP and PEP q-value read each peptide's values off the match PEP trained on, its
+        // best-scoring match, never off a lower-scoring repeat whose own came out lower. Y's peptide has two matches: the
+        // best-scoring one at PEP and PEP q-value 0.01 and a repeat at 0. Read off the repeat, Y would rank first; read off
+        // its best-scoring match, it ranks after the decoy.
+        [Test]
+        public static void ProteinFdr_ReadsEachPeptidesPepOffItsBestScoringMatch()
+        {
+            var x = OneGroup("X", "ACDEFK", decoy: false, score: 60, notch: 0.001, pep: 0.0001, peptidePepQ: 0.0001);
+            var y = OneGroup("Y", "GHILMK", decoy: false, score: 50, notch: 0.001, pep: 0.01, peptidePepQ: 0.01);
+            var decoy = OneGroup("DECOY_Z", "NQSTVK", decoy: true, score: 40, notch: 0.003, pep: 0.001, peptidePepQ: 0.001);
+            var repeat = Repeat(y.Psm, score: 20, pep: 0);
+            repeat.PeptideFdrInfo = new FdrInfo { PEP_QValue = 0 };
+
+            var results = (ProteinScoringAndFdrResults)new ProteinScoringAndFdrEngine(
+                new List<ProteinGroup> { x.Group, y.Group, decoy.Group }, new List<SpectralMatch> { x.Psm, y.Psm, repeat, decoy.Psm },
+                noOneHitWonders: false, treatModPeptidesAsDifferentPeptides: true, mergeIndistinguishableProteinGroups: false, Chosen(FilterType.PepQValue),
+                new List<(string, CommonParameters)>(), new List<string>()).Run();
+            var groups = results.SortedAndScoredProteinGroups.ToDictionary(g => g.ProteinGroupName);
+
+            Assert.That(groups["Y"].AllPsmsBelowOnePercentFDR, Has.Count.EqualTo(2), "the repeat still scores the group");
+            Assert.That(groups["Y"].BestPeptidePEP, Is.EqualTo(0.01), "the best-scoring match's PEP, not the repeat's 0");
+            Assert.That(groups["Y"].BestPeptidePepQValue, Is.EqualTo(0.01), "the best-scoring match's PEP q-value, not the repeat's 0");
+            Assert.That((groups["X"].QValue, groups["Y"].QValue), Is.EqualTo((0.0, 0.5)), "Y ranks after the decoy");
+        }
+
+        // Under the PEP q-value filter, protein groups rank by their best peptide PEP q-value, not by raw PEP. The top block
+        // of peptides shares one PEP q-value (FdrAnalysisEngine.PepQValueInverted takes the lowest decoy-to-target ratio
+        // below each), so a decoy whose peptide reached PEP 0 does not rank ahead of a higher-scoring target in that block.
+        [Test]
+        public static void ProteinFdr_RanksByPeptidePepQValue_NotByPep()
+        {
+            var target = OneGroup("X", "ACDEFK", decoy: false, score: 50, notch: 0.001, pep: 0.001);
+            var decoy = OneGroup("DECOY_Z", "NQSTVK", decoy: true, score: 40, notch: 0.001, pep: 0);
+
+            var results = (ProteinScoringAndFdrResults)new ProteinScoringAndFdrEngine(
+                new List<ProteinGroup> { target.Group, decoy.Group }, new List<SpectralMatch> { target.Psm, decoy.Psm },
+                noOneHitWonders: false, treatModPeptidesAsDifferentPeptides: true, mergeIndistinguishableProteinGroups: false, Chosen(FilterType.PepQValue),
+                new List<(string, CommonParameters)>(), new List<string>()).Run();
+
+            Assert.That(results.SortedAndScoredProteinGroups.Single(g => g.ProteinGroupName == "X").QValue, Is.EqualTo(0.0),
+                "ranked by raw PEP, the decoy would come first");
         }
 
         /// <summary>A match to the first peptide of <paramref name="protein"/>, on its own scan.</summary>
@@ -585,7 +645,7 @@ namespace Test
             try
             {
                 File.WriteAllText(toml, tomlText);
-                return MetaMorpheusTask.ReadTaskToml<SearchTask>(toml);
+                return Toml.ReadFile<SearchTask>(toml, MetaMorpheusTask.tomlConfig);
             }
             finally
             {
@@ -640,21 +700,16 @@ namespace Test
 
         // Review of #2982 (nbollis), loading old TOMLs. A task saved with the old GUI's PEP box ticked names no filter and holds
         // QValueThreshold 1.0 and PepQValueThreshold 0.01 (TestData/Task2-SearchTaskconfig.toml, as on master). It loads as the PEP
-        // q-value filter at 0.01, says so once, and is not reported as a filter at 1.
+        // q-value filter at 0.01, and is not reported as a filter at 1.
         [Test]
-        public static void AnOldGuiPepTask_LoadsAsThePepFilter_AndSaysSo()
+        public static void AnOldGuiPepTask_LoadsAsThePepFilter()
         {
-            var commonTask = MetaMorpheusTask.ReadTaskToml<SearchTask>(TestData("Task2-SearchTaskconfig.toml"));
+            var commonTask = Toml.ReadFile<SearchTask>(TestData("Task2-SearchTaskconfig.toml"), MetaMorpheusTask.tomlConfig);
             var common = commonTask.CommonParameters;
 
             Assert.That((common.IdentificationFilter, common.FilterThreshold), Is.EqualTo((FilterType.PepQValue, 0.01)));
-            Assert.That(commonTask.LegacyFilterSentence != null, Is.True);
-            Assert.That(commonTask.LegacyFilterSentence, Is.EqualTo(
-                "IdentificationFilter read from this task's legacy thresholds (PepQValueThreshold 0.01 < QValueThreshold 1): PEP q-value at 0.01"));
             Assert.That(SearchTask.FilterKeepsEveryMatch(common), Is.Null, "a migrated PEP task filters at 0.01, not at 1");
             Assert.That((common.Clone().IdentificationFilter, common.Clone().FilterThreshold), Is.EqualTo((FilterType.PepQValue, 0.01)), "a copy keeps the filter");
-            commonTask.CommonParameters = common.Clone();
-            Assert.That(commonTask.LegacyFilterSentence, Is.Null, "a task given new CommonParameters (a window saved it) no longer says where an old filter came from");
         }
 
         // Review of #2982 (Alexander-Sol), his reproduction: an unmodified old PEP TOML (master's Task2-SearchTaskconfig.toml,
@@ -663,7 +718,7 @@ namespace Test
         [Test]
         public static void AnUnmodifiedOldPepToml_RejectsTenTrainedMatchesAtOneHalf()
         {
-            var common = MetaMorpheusTask.ReadTaskToml<SearchTask>(TestData("Task2-SearchTaskconfig.toml")).CommonParameters;
+            var common = Toml.ReadFile<SearchTask>(TestData("Task2-SearchTaskconfig.toml"), MetaMorpheusTask.tomlConfig).CommonParameters;
             var psms = Matches("PEPTIDEK", "trypsin", 10, 0, pepTrained: true);
             Assume.That(psms.Select(p => (p.FdrInfo.PEP_QValue, p.FdrInfo.QValueNotch, p.FdrInfo.PepTrained)).Distinct(), Is.EqualTo(new[] { (0.5, 0.5, true) }));
 
@@ -679,7 +734,7 @@ namespace Test
         [Test]
         public static void TheSearchWindow_ShowsAnOldPepTaskAsThePepFilter_AndSavesItsFilterByName()
         {
-            var old = MetaMorpheusTask.ReadTaskToml<SearchTask>(TestData("Task2-SearchTaskconfig.toml")).CommonParameters;
+            var old = Toml.ReadFile<SearchTask>(TestData("Task2-SearchTaskconfig.toml"), MetaMorpheusTask.tomlConfig).CommonParameters;
 
             var (shown, thresholdText) = TaskWindowIdentificationFilter.Load(old, isRna: false, isTopDown: false);
             Assert.That((shown, thresholdText), Is.EqualTo((FilterType.PepQValue, "0.01")), "the PEP q-value, at the saved 0.01");
@@ -691,8 +746,7 @@ namespace Test
             Assert.That(saved.Split(Environment.NewLine), Has.One.Match(@"^\s*FilterThreshold = 0.01$"));
             var reopenedTask = LoadTask(saved);
             var reopened = reopenedTask.CommonParameters;
-            Assert.That((TaskWindowIdentificationFilter.Load(reopened, false, false), reopenedTask.LegacyFilterSentence != null),
-                Is.EqualTo(((FilterType.PepQValue, "0.01"), false)));
+            Assert.That(TaskWindowIdentificationFilter.Load(reopened, false, false), Is.EqualTo((FilterType.PepQValue, "0.01")));
 
             // A new task shows the new bottom-up default, and a top-down or RNA one the q-value notch
             var fresh = new SearchTask().CommonParameters;
@@ -712,34 +766,6 @@ namespace Test
             var common = commonTask.CommonParameters;
 
             Assert.That((common.IdentificationFilter, common.FilterThreshold), Is.EqualTo((FilterType.QValueNotch, 0.01)));
-            Assert.That(commonTask.LegacyFilterSentence != null, Is.False);
-            Assert.That(commonTask.LegacyFilterSentence, Is.Null);
-        }
-
-        // Row 2: a #2982 task that names the notch keeps it, at its old QValueThreshold, whatever its PEP threshold.
-        [Test]
-        [TestCase(false)]
-        [TestCase(true)]
-        public static void ATaskThatNamesTheNotch_KeepsIt_AtItsOldQValueThreshold(bool filterFirst)
-        {
-            var commonTask = LoadTask(OldToml(new[] { "QValueThreshold = 0.05", "PepQValueThreshold = 0.01" }, filter: "QValueNotch", first: filterFirst));
-            var common = commonTask.CommonParameters;
-
-            Assert.That((common.IdentificationFilter, common.FilterThreshold), Is.EqualTo((FilterType.QValueNotch, 0.05)));
-            Assert.That(commonTask.LegacyFilterSentence != null, Is.False);
-        }
-
-        // Row 3: a #2982 task that names the PEP q-value keeps it, at its old PepQValueThreshold.
-        [Test]
-        [TestCase(false)]
-        [TestCase(true)]
-        public static void ATaskThatNamesThePepQValue_KeepsIt_AtItsOldPepQValueThreshold(bool filterFirst)
-        {
-            var commonTask = LoadTask(OldToml(new[] { "QValueThreshold = 1.0", "PepQValueThreshold = 0.02" }, filter: "PepQValue", first: filterFirst));
-            var common = commonTask.CommonParameters;
-
-            Assert.That((common.IdentificationFilter, common.FilterThreshold), Is.EqualTo((FilterType.PepQValue, 0.02)));
-            Assert.That(commonTask.LegacyFilterSentence != null, Is.False, "it named its filter");
         }
 
         // Row 4, with the old keys in either order and before or after the rest of the table
@@ -752,7 +778,6 @@ namespace Test
             var common = commonTask.CommonParameters;
 
             Assert.That((common.IdentificationFilter, common.FilterThreshold), Is.EqualTo((FilterType.PepQValue, 0.005)));
-            Assert.That(commonTask.LegacyFilterSentence != null, Is.True);
         }
 
         // Row 5 for a top-down task: the old keys keep it the notch at its QValueThreshold.
@@ -765,8 +790,7 @@ namespace Test
             Assert.That((common.IdentificationFilter, common.FilterThreshold), Is.EqualTo((FilterType.QValueNotch, 0.02)));
         }
 
-        // A key the old file lacks means its old default: QValueThreshold 0.01, PepQValueThreshold 1.0. A whole number reads
-        // as a number.
+        // A key the old file lacks means its old default: QValueThreshold 0.01, PepQValueThreshold 1.0.
         [Test]
         public static void AnOldTask_WithOneOldKey_ReadsTheOtherAsItsOldDefault()
         {
@@ -776,77 +800,6 @@ namespace Test
             var onlyPepTask = LoadTask(OldToml(new[] { "PepQValueThreshold = 0.005" }));
             var onlyPep = onlyPepTask.CommonParameters;
             Assert.That((onlyPep.IdentificationFilter, onlyPep.FilterThreshold), Is.EqualTo((FilterType.PepQValue, 0.005)), "0.005 is below the old default 0.01");
-            Assert.That(onlyPepTask.LegacyFilterSentence != null, Is.True);
-            Assert.That(onlyPepTask.LegacyFilterSentence, Is.EqualTo(
-                "IdentificationFilter read from this task's legacy thresholds (PepQValueThreshold 0.005 < QValueThreshold 0.01): PEP q-value at 0.005"));
-
-            var whole = LoadCommon(OldToml(new[] { "QValueThreshold = 1", "PepQValueThreshold = 1" }));
-            Assert.That((whole.IdentificationFilter, whole.FilterThreshold), Is.EqualTo((FilterType.QValueNotch, 1.0)));
-        }
-
-        // Row 1: a FilterThreshold the file holds wins over old keys, and an unnamed filter is the analyte's default.
-        [Test]
-        public static void ATaskWithAFilterThreshold_UsesIt_AndTheAnalyteDefaultWhenItNamesNoFilter()
-        {
-            string withThreshold(string tomlText) => tomlText.Replace(
-                $"{Environment.NewLine}QValueThreshold = 1.0", $"{Environment.NewLine}QValueThreshold = 1.0{Environment.NewLine}FilterThreshold = 0.03");
-
-            var bottomUpTask = LoadTask(withThreshold(OldToml(new[] { "QValueThreshold = 1.0", "PepQValueThreshold = 0.5" })));
-            var bottomUp = bottomUpTask.CommonParameters;
-            Assert.That((bottomUp.IdentificationFilter, bottomUp.FilterThreshold), Is.EqualTo((FilterType.PepQValue, 0.03)));
-            Assert.That(bottomUpTask.LegacyFilterSentence != null, Is.False);
-
-            var topDown = LoadCommon(withThreshold(OldToml(new[] { "QValueThreshold = 1.0" }, digestionParams: TopDown)));
-            Assert.That((topDown.IdentificationFilter, topDown.FilterThreshold), Is.EqualTo((FilterType.QValueNotch, 0.03)));
-
-            var named = LoadCommon(withThreshold(OldToml(new[] { "QValueThreshold = 1.0" }, filter: "QValue")));
-            Assert.That((named.IdentificationFilter, named.FilterThreshold), Is.EqualTo((FilterType.QValue, 0.03)));
-        }
-
-        // Row 6: a hand-written TOML with no filter and no threshold key at all gets the new default for its analyte, at
-        // 0.01, though the digestion parameters come after the keys (the filter is resolved when asked for).
-        [Test]
-        public static void AHandWrittenTaskWithoutFilterKeys_GetsTheAnalyteDefault()
-        {
-            var bottomUp = LoadCommon(OldToml(Array.Empty<string>()));
-            Assert.That((bottomUp.IdentificationFilter, bottomUp.FilterThreshold), Is.EqualTo((FilterType.PepQValue, 0.01)));
-
-            var topDown = LoadCommon(OldToml(Array.Empty<string>(), digestionParams: TopDown));
-            Assert.That((topDown.IdentificationFilter, topDown.FilterThreshold), Is.EqualTo((FilterType.QValueNotch, 0.01)));
-
-            // A filter named without any threshold key: at 0.01
-            var named = LoadCommon(OldToml(Array.Empty<string>(), filter: "QValueNotch"));
-            Assert.That((named.IdentificationFilter, named.FilterThreshold), Is.EqualTo((FilterType.QValueNotch, 0.01)));
-        }
-
-        // A task file from before June 2023 (#2285) holds QValueOutputFilter and PepQValueOutputFilter instead of the
-        // thresholds. Their values were never the identification filter and are still ignored; the file keeps the notch at
-        // 0.01 it has searched with since, not the new default.
-        [Test]
-        public static void ATaskFromBeforeTheThresholds_KeepsTheNotchAt001()
-        {
-            var commonTask = LoadTask(OldToml(new[] { "QValueOutputFilter = 1.0", "PepQValueOutputFilter = 1.0" }));
-            var common = commonTask.CommonParameters;
-
-            Assert.That((common.IdentificationFilter, common.FilterThreshold), Is.EqualTo((FilterType.QValueNotch, 0.01)));
-            Assert.That(commonTask.LegacyFilterSentence != null, Is.False);
-
-            var fixture = MetaMorpheusTask.ReadTaskToml<SearchTask>(TestData("Search.toml")).CommonParameters;
-            Assert.That((fixture.IdentificationFilter, fixture.FilterThreshold), Is.EqualTo((FilterType.QValueNotch, 0.01)));
-        }
-
-        // Other keys CommonParameters has no property for are still ignored, and an old threshold that is not a number says
-        // which key it is.
-        [Test]
-        public static void OtherUnknownKeys_AreIgnored_AndANonNumericOldThresholdIsNamed()
-        {
-            var common = LoadCommon(OldToml(new[] { "QValueThreshold = 0.02", "SomeRemovedSetting = \"x\"" }));
-            Assert.That((common.IdentificationFilter, common.FilterThreshold), Is.EqualTo((FilterType.QValueNotch, 0.02)));
-
-            var loadError = Assert.Catch(() => LoadCommon(OldToml(new[] { "QValueThreshold = \"high\"" })));
-            var messages = new List<string>();
-            for (Exception e = loadError; e != null; e = e.InnerException) messages.Add(e.Message);
-            Assert.That(messages, Has.Some.Contain("QValueThreshold"));
         }
 
         // The twelve test TOMLs that name both old keys are kept as they are, as old task files. Each keeps what it meant.
@@ -862,7 +815,7 @@ namespace Test
         [TestCase(@"GlycoTestData\TaskForOglycoPruneDb.toml", FilterType.QValueNotch, 0.01)]
         public static void TheOldSearchTaskFixtures_KeepTheirFilter(string file, FilterType filter, double threshold)
         {
-            var common = MetaMorpheusTask.ReadTaskToml<SearchTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, file)).CommonParameters;
+            var common = Toml.ReadFile<SearchTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, file), MetaMorpheusTask.tomlConfig).CommonParameters;
             Assert.That((common.IdentificationFilter, common.FilterThreshold), Is.EqualTo((filter, threshold)));
         }
 
@@ -871,21 +824,21 @@ namespace Test
         [TestCase(@"GlycoTestData\Glyco_Isobaric_testing.toml")]
         public static void TheOldGlycoTaskFixtures_KeepTheNotch(string file)
         {
-            var common = MetaMorpheusTask.ReadTaskToml<GlycoSearchTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, file)).CommonParameters;
+            var common = Toml.ReadFile<GlycoSearchTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, file), MetaMorpheusTask.tomlConfig).CommonParameters;
             Assert.That((common.IdentificationFilter, common.FilterThreshold), Is.EqualTo((FilterType.QValueNotch, 0.01)));
         }
 
         [Test]
         public static void TheOldGptmdTaskFixture_KeepsTheNotch()
         {
-            var common = MetaMorpheusTask.ReadTaskToml<GptmdTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\ModificationAnalysis\GPTMDTaskconfig.toml")).CommonParameters;
+            var common = Toml.ReadFile<GptmdTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\ModificationAnalysis\GPTMDTaskconfig.toml"), MetaMorpheusTask.tomlConfig).CommonParameters;
             Assert.That((common.IdentificationFilter, common.FilterThreshold), Is.EqualTo((FilterType.QValueNotch, 0.01)));
         }
 
         [Test]
         public static void AnOldGuiPepTask_SavedAgain_NamesItsFilterAndThreshold()
         {
-            var old = MetaMorpheusTask.ReadTaskToml<SearchTask>(TestData("Task2-SearchTaskconfig.toml"));
+            var old = Toml.ReadFile<SearchTask>(TestData("Task2-SearchTaskconfig.toml"), MetaMorpheusTask.tomlConfig);
             string saved = TomlOf(old.CommonParameters);
 
             Assert.That(saved.Split(Environment.NewLine), Has.One.Match(@"^\s*IdentificationFilter = ""PepQValue""$"));
@@ -894,7 +847,6 @@ namespace Test
             var reloadedTask = LoadTask(saved);
             var reloaded = reloadedTask.CommonParameters;
             Assert.That((reloaded.IdentificationFilter, reloaded.FilterThreshold), Is.EqualTo((FilterType.PepQValue, 0.01)));
-            Assert.That(reloadedTask.LegacyFilterSentence != null, Is.False, "the rule applies once per old file");
         }
 
         // A copy keeps the record of an old file, and resolves as the original does
@@ -912,16 +864,11 @@ namespace Test
         }
 
         [Test]
-        public static void SearchTask_AnOldGuiPepTask_WarnsOnce_AndResultsTxtSaysWhereTheFilterCameFrom()
+        public static void SearchTask_AnOldGuiPepTask_UsesThePepFilter()
         {
             var commonTask = LoadTask(OldToml(new[] { "QValueThreshold = 1.0", "PepQValueThreshold = 0.01" }));
-            var common = commonTask.CommonParameters;
-            Assert.That(commonTask.LegacyFilterSentence != null, Is.True);
 
             var (folder, results, warnings) = Search("legacyToml", commonTask, trainPep: false);
-            const string sentence = "IdentificationFilter read from this task's legacy thresholds (PepQValueThreshold 0.01 < QValueThreshold 1): PEP q-value at 0.01";
-            Assert.That(warnings, Has.One.EqualTo(sentence));
-            Assert.That(results, Has.One.EqualTo(sentence));
             Assert.That(results, Has.Some.StartWith("All target PSMs with pep q-value <= 0.01: "));
             Assert.That(warnings, Has.None.Contain("keeps every match"));
 

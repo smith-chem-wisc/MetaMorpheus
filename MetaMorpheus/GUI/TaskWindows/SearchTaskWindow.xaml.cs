@@ -280,6 +280,7 @@ namespace MetaMorpheusGUI
                 }
 
                 CheckBoxQuantifyUnlabeledForSilac.IsChecked = digestionParams.GeneratehUnlabeledProteinsForSilac;
+                CheckBoxRespectCleavagePromotingModifications.IsChecked = digestionParams.RespectCleavagePromotingModifications;
                 InitiatorMethionineBehaviorComboBox.SelectedIndex = (int)digestionParams.InitiatorMethionineBehavior;
             }
             else
@@ -562,7 +563,8 @@ namespace MetaMorpheusGUI
                     maxModsForPeptides: maxModsForPeptideValue,
                     initiatorMethionineBehavior: initiatorMethionineBehavior,
                     searchMode: (searchModeType, fragmentationTerminus),
-                    generateUnlabeledProteinsForSilac: CheckBoxQuantifyUnlabeledForSilac.IsChecked.Value);
+                    generateUnlabeledProteinsForSilac: CheckBoxQuantifyUnlabeledForSilac.IsChecked.Value,
+                    respectCleavagePromotingModifications: CheckBoxRespectCleavagePromotingModifications.IsChecked.Value);
             }
                 
 
@@ -1418,19 +1420,6 @@ namespace MetaMorpheusGUI
             SaveButton_Click(sender, e);
             var prefix = GuiGlobalParamsViewModel.Instance.IsRnaMode ? "Rna" : "";
             Toml.WriteFile(TheTask, Path.Combine(GlobalVariables.DataDir, "DefaultParameters", $"{prefix}SearchTaskDefault.toml"), MetaMorpheusTask.tomlConfig);
-        }
-
-        /// <summary>
-        /// Retained/Lost Methionine is best handled through truncation search when truncation search is selected.
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
-        private void AddTruncationsCheckBox_Checked(object sender, RoutedEventArgs e)
-        {
-            if (AddTruncationsCheckBox.IsChecked.Value)
-            {
-                InitiatorMethionineBehaviorComboBox.SelectedIndex = (int)InitiatorMethionineBehavior.Retain;
-            }
         }
     }
 

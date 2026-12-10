@@ -172,7 +172,8 @@ namespace Test
             double rangeWidth = scan.TheScan.MassSpectrum.Range.Width;
             double tolWidth = commonParameters.ProductMassTolerance.GetRange(1000).Width;
             double pEstimate = rangeWidth > 0 ? spectrumSize * tolWidth / rangeWidth : double.PositiveInfinity;
-            var result = (GlycoSpectralMatch)createGsmMethod.Invoke(engine, new object[] { ms2ScanWithSpecificMass.First(), 0, 0, peptide, route, oxoniumIonIntensities, localizationGraphs });
+            // the last two are the precursor mass searched and its notch: the observed mass, no offset
+            var result = (GlycoSpectralMatch)createGsmMethod.Invoke(engine, new object[] { ms2ScanWithSpecificMass.First(), 0, 0, peptide, route, oxoniumIonIntensities, localizationGraphs, scan.PrecursorMass, 0 });
 
             // Compute expected p and verify it exceeds 1 so capping behavior is exercised.
             Assert.That(pEstimate, Is.GreaterThan(1d), "Test must drive p > 1 to validate the cap.");
@@ -350,7 +351,7 @@ namespace Test
                 Assert.That(File.Exists(writtenTaskToml), Is.True, "Expected task config TOML was not written.");
 
                 // Confirm written TOML preserves tracked values
-                var writtenTask = MetaMorpheusTask.ReadTaskToml<GlycoSearchTask>(writtenTaskToml);
+                var writtenTask = Toml.ReadFile<GlycoSearchTask>(writtenTaskToml, MetaMorpheusTask.tomlConfig);
                 Assert.That(writtenTask.CommonParameters.ProductMassTolerance, Is.TypeOf<PpmTolerance>());
                 Assert.That(writtenTask.CommonParameters.ProductMassTolerance.Value, Is.EqualTo(40).Within(1e-9));
                 Assert.That(writtenTask.CommonParameters.ProductMassTolerance_LowRes, Is.TypeOf<PpmTolerance>());
@@ -397,7 +398,7 @@ namespace Test
                 Assert.That(File.Exists(writtenTaskToml), Is.True, "Expected task config TOML was not written.");
 
                 // Confirm written TOML updated low-Res values
-                var writtenTask = MetaMorpheusTask.ReadTaskToml<GlycoSearchTask>(writtenTaskToml);
+                var writtenTask = Toml.ReadFile<GlycoSearchTask>(writtenTaskToml, MetaMorpheusTask.tomlConfig);
                 Assert.That(writtenTask.CommonParameters.ProductMassTolerance, Is.TypeOf<PpmTolerance>());
                 Assert.That(writtenTask.CommonParameters.ProductMassTolerance.Value, Is.EqualTo(40).Within(1e-9));
                 Assert.That(writtenTask.CommonParameters.ProductMassTolerance_LowRes, Is.TypeOf<AbsoluteTolerance>());

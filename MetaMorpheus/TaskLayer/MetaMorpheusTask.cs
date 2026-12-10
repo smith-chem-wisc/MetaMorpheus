@@ -22,6 +22,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
 using EngineLayer.DatabaseLoading;
@@ -45,7 +46,8 @@ namespace TaskLayer
         XLSearch,
         GlycoSearch,
         Average,
-        Truncation
+        ParallelSearch,
+        DiaLibrarySearch
     }
 
     public abstract class MetaMorpheusTask
@@ -281,10 +283,9 @@ namespace TaskLayer
 
         #endregion
 
-        /// <summary>
-        /// How MetaMorpheus reads and writes its TOML files. Read a task TOML with <see cref="ReadTaskToml{TTask}(string)"/>,
-        /// not Toml.ReadFile: the identification filter and its threshold are set from the whole file once it is read.
-        /// </summary>
+        // The settings every task-TOML read uses. A file written before FilterThreshold existed names its filter and
+        // threshold through the old QValueThreshold/PepQValueThreshold keys; OnTargetPropertyNotFound maps them onto the
+        // resolved properties as the task is bound, so functional code and CommonParameters carry no legacy awareness.
         public static readonly TomlSettings tomlConfig = TomlSettings.Create(cfg => cfg
             .ConfigureType<Tolerance>(type => type
                 .WithConversionFor<TomlString>(convert => convert
@@ -433,40 +434,60 @@ namespace TaskLayer
                 .CreateInstance(() => RnaFragmentationParams.Default))
             .ConfigureType<FragmentationParams>(type => type
                 .CreateInstance(() => new()))
+            .ConfigureType<List<DbForTask>>(type => type
+                .WithConversionFor<TomlString>(convert => convert
+                    .ToToml(dbs => string.Join("\t", dbs.Select(db => db.FilePath)))
+                    .FromToml(tmlString => tmlString.Value
+                        .Split('\t', StringSplitOptions.RemoveEmptyEntries)
+                        .Select(filePath => new DbForTask(filePath, false))
+                        .ToList())))
+            .ConfigurePropertyMapping(mapping => mapping
+                .OnTargetPropertyNotFound(ResolveLegacyCommonParametersKey))
         );
+
+        /// <summary>
+        /// Resolves the released legacy filter keys while Nett binds CommonParameters. Threshold keys select the filter
+        /// when present. In the pre-#2285 files, PepQValueOutputFilter was 1.0 and marked the old notch-at-0.01 behavior;
+        /// in transitional files it copied the active PEP threshold, so that key is ignored when below 1.0.
+        /// </summary>
+        private static void ResolveLegacyCommonParametersKey(string[] path, object target, TomlObject node)
+        {
+            if (target is not CommonParameters commonParameters || path.Length == 0 || node is not TomlFloat value)
+            {
+                return;
+            }
+
+            string key = path[^1];
+            FilterType? filter = null;
+            double threshold = value.Value;
+            if (threshold < 1)
+            {
+                filter = key switch
+                {
+                    "QValueThreshold" => FilterType.QValueNotch,
+                    "PepQValueThreshold" => FilterType.PepQValue,
+                    _ => null
+                };
+            }
+            else if (key == "PepQValueOutputFilter")
+            {
+                filter = FilterType.QValueNotch;
+                threshold = CommonParameters.DefaultFilterThreshold;
+            }
+
+            if (filter is FilterType resolved)
+            {
+                typeof(CommonParameters).GetProperty(nameof(CommonParameters.IdentificationFilter))!.SetValue(commonParameters, resolved);
+                typeof(CommonParameters).GetProperty(nameof(CommonParameters.FilterThreshold))!.SetValue(commonParameters, threshold);
+            }
+        }
+
        
 
         protected readonly StringBuilder ProseCreatedWhileRunning = new StringBuilder();
 
         [TomlIgnore]
         public virtual string OutputFolder { get; private set; }
-
-        /// <summary>
-        /// In-memory hand-off shared across the tasks in a run list (docs/Truncation-Search.md decision #1).
-        /// Assigned by <see cref="EverythingRunnerEngine"/> before each task runs; a finishing task can
-        /// deposit results that a later task retrieves, avoiding a file round-trip. Null for tasks run
-        /// outside the runner (e.g. directly in tests), in which case consumers fall back to disk.
-        /// </summary>
-        [TomlIgnore]
-        public TaskChainContext TaskChainContext { get; set; }
-
-        /// <summary>
-        /// True for tasks that read results out of the <see cref="TaskChainContext"/>. The runner wires the
-        /// context up only when a run list contains at least one such task, and clears it once one has run —
-        /// so a task that deposits into the context does not pin its results through run lists that will
-        /// never read them.
-        /// </summary>
-        [TomlIgnore]
-        public virtual bool ConsumesTaskChainContext => false;
-
-        /// <summary>
-        /// Called at the start of <see cref="RunTask"/>, before the task TOML is written and before file-specific
-        /// parameters are resolved, so a task can settle its <see cref="CommonParameters"/> (e.g. adopt an upstream
-        /// task's from the <see cref="TaskChainContext"/>) and have the written TOML record what actually ran.
-        /// </summary>
-        protected virtual void ResolveParametersBeforeRun()
-        {
-        }
 
         /// <summary>
         /// The spectra files the whole run started from, before a Calibrate or Average task replaced them with
@@ -517,25 +538,6 @@ namespace TaskLayer
 
         public CommonParameters CommonParameters { get; set; }
         public List<(string FileName, CommonParameters Parameters)> FileSpecificParameters { get; set; }
-
-        private CommonParameters _legacyFilterReadWith;
-        private string _legacyFilterSentence;
-
-        /// <summary>
-        /// When this task was read from a task TOML whose old PEP thresholds chose its identification filter
-        /// (<see cref="TaskToml.IdentificationFilterOf"/>), the sentence saying so, which the search warns with and writes
-        /// to results.txt; null otherwise. It belongs to the CommonParameters the task was read with: once they are
-        /// replaced (a task window saved the task, naming its filter), it is null.
-        /// </summary>
-        [TomlIgnore]
-        public string LegacyFilterSentence => ReferenceEquals(CommonParameters, _legacyFilterReadWith) ? _legacyFilterSentence : null;
-
-        /// <summary>Records <see cref="LegacyFilterSentence"/> for the task's current CommonParameters.</summary>
-        internal void SetLegacyFilterSentence(string sentence)
-        {
-            _legacyFilterSentence = sentence;
-            _legacyFilterReadWith = sentence == null ? null : CommonParameters;
-        }
 
         #region Deconvolution
 
@@ -1047,7 +1049,6 @@ namespace TaskLayer
         public MyTaskResults RunTask(string output_folder, List<DbForTask> currentProteinDbFilenameList, List<string> currentRawDataFilepathList, string displayName)
         {
             this.OutputFolder = output_folder;
-            ResolveParametersBeforeRun();
             MetaMorpheusEngine.DetermineAnalyteType(CommonParameters);
             StartingSingleTask(displayName);
 
@@ -2532,6 +2533,7 @@ namespace TaskLayer
             FinishWritingIndexCache();
 
             bool successfullyReadIndices = false;
+            Exception readFailure = null;
             string pathToFolderWithIndices = GetExistingFolderWithIndices(indexEngine, dbFilenameList);
 
             if (pathToFolderWithIndices != null) //if indexes exist
@@ -2549,20 +2551,34 @@ namespace TaskLayer
 
                     successfullyReadIndices = true;
                 }
-                catch
+                catch (Exception e)
                 {
-                    // could put something here... this basically is just to prevent a crash if the index was unable to be read.
-
-                    // if the old index couldn't be read, a new one will be generated.
-
-                    // an old index may not be able to be read because of information required by new versions of MetaMorpheus
-                    // that wasn't written by old versions.
+                    // an old index may not be readable because it lacks information required by newer
+                    // versions of MetaMorpheus, or because the database cannot be indexed at all --
+                    // ReadPeptideIndex rejects duplicate accessions, for one. The index is rebuilt below
+                    // either way; the reason is kept so it can be reported rather than disappearing.
+                    readFailure = e;
                 }
             }
 
             if (!successfullyReadIndices) //if we didn't find indexes with the same params
             {
-                // This is for the second round search, so successfullyReadIndices must be true, otherwise there are problems.
+                if (readFailure != null)
+                {
+                    Warn("Could not read the existing peptide index, so it is being rebuilt. Reason: " + readFailure.Message);
+                }
+
+                // Rebuilt in memory and deliberately not written to disk: a folder holding a peptide
+                // index but no fragment index is never matched by CheckFiles, so writing one would only
+                // leave an unusable directory behind on every run.
+                Status("Running Index Engine...", new List<string> { taskId });
+                var indexResults = (IndexingResults)indexEngine.Run();
+                peptideIndex = indexResults.PeptideIndex.Cast<PeptideWithSetModifications>().ToList();
+
+                if (indexEngine.GeneratePrecursorIndex)
+                {
+                    precursorIndex = indexResults.PrecursorIndex;
+                }
             }
         }
 
@@ -2689,33 +2705,15 @@ namespace TaskLayer
         }
 
         /// <summary>
-        /// Reads a task TOML file. Every task file is read here (the command line, the GUI, MetaDraw and the tests), not with
-        /// Toml.ReadFile, because the identification filter and its threshold are set from the whole file once it is read
-        /// (<see cref="TaskToml.IdentificationFilterOf"/>): the filter an unnamed file gets depends on its digestion
-        /// parameters, and a file saved before FilterThreshold existed is read by its old thresholds, whatever the key order.
+        /// Legacy TOML compatibility when ProductMassTolerance_LowRes is omitted, the helper falls back to ProductMassTolerance to keep constant result.
         /// </summary>
-        public static TTask ReadTaskToml<TTask>(string filePath) where TTask : MetaMorpheusTask =>
-            TaskFromToml<TTask>(Toml.ReadFile(filePath, tomlConfig));
-
-        /// <summary><see cref="ReadTaskToml{TTask}(string)"/> for the text of a task TOML.</summary>
-        public static TTask ReadTaskTomlString<TTask>(string toml) where TTask : MetaMorpheusTask =>
-            TaskFromToml<TTask>(Toml.ReadString(toml, tomlConfig));
-
-        private static TTask TaskFromToml<TTask>(TomlTable raw) where TTask : MetaMorpheusTask
-        {
-            TTask task = raw.Get<TTask>();
-            TaskToml.SetIdentificationFilter(task, raw.ContainsKey(nameof(CommonParameters)) ? raw.Get<TomlTable>(nameof(CommonParameters)) : null);
-            return task;
-        }
-
-        /// <summary>
-        /// <see cref="ReadTaskToml{TTask}(string)"/>, and legacy TOML compatibility when ProductMassTolerance_LowRes is
-        /// omitted: the helper falls back to ProductMassTolerance to keep constant result.
-        /// </summary>
+        /// <typeparam name="TTask"></typeparam>
+        /// <param name="filePath"></param>
+        /// <returns></returns>
         public static TTask ReadTaskTomlWithLowResFallback<TTask>(string filePath) where TTask : MetaMorpheusTask
         {
             TomlTable raw = Toml.ReadFile(filePath, tomlConfig);
-            TTask task = TaskFromToml<TTask>(raw);
+            TTask task = raw.Get<TTask>();
 
             if (raw.ContainsKey(nameof(CommonParameters)))
             {

@@ -381,7 +381,7 @@ namespace Test
 
         /// <summary>
         /// The stopping count must be the number FdrAnalysisEngine reports: target peptides whose PEP q-value
-        /// is below the cutoff, with the PEP-best match per full sequence.
+        /// is below the cutoff, on each full sequence's best-scoring match.
         /// </summary>
         [Test]
         public static void CountAcceptedPeptides_MatchesTheReportedPeptidePepQValues()
@@ -394,8 +394,7 @@ namespace Test
                 new FdrAnalysisEngine(psms, 1, commonParameters, FileSpecificParameters(commonParameters), new List<string>()).Run();
 
                 var peptides = psms
-                    .OrderBy(p => p.FdrInfo.PEP)
-                    .ThenByDescending(p => p)
+                    .OrderByDescending(p => p)
                     .GroupBy(p => p.FullSequence)
                     .Select(g => g.First())
                     .ToList();
@@ -469,7 +468,7 @@ namespace Test
             // A task file written before the setting existed has no such key, and must load with iteration on.
             string oldToml = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\customBY.toml");
             Assert.That(File.ReadAllText(oldToml), Does.Not.Contain(nameof(SearchParameters.IterativePepTraining)));
-            Assert.That(MetaMorpheusTask.ReadTaskToml<SearchTask>(oldToml).SearchParameters.IterativePepTraining, Is.True);
+            Assert.That(Toml.ReadFile<SearchTask>(oldToml, MetaMorpheusTask.tomlConfig).SearchParameters.IterativePepTraining, Is.True);
             // The engine on its own trains once; only a search task's setting turns iteration on.
             Assert.That(new PepAnalysisEngine(SearchHelaSubset(out var commonParameters), "standard", FileSpecificParameters(commonParameters), null).MaxTrainingRounds, Is.EqualTo(1));
         }

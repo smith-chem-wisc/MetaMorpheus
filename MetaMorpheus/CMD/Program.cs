@@ -12,6 +12,7 @@ using System.Text.RegularExpressions;
 using EngineLayer.DatabaseLoading;
 using Omics.Modifications;
 using TaskLayer;
+using TaskLayer.ParallelSearch;
 // Aliased rather than imported: `using Readers` collides with IO.ThermoRawFileReader over
 // ThermoRawFileReaderLicence, which this file uses, and CS0104 is not worth a whole namespace.
 using SdrfQuantAudit = Readers.SdrfQuantAudit;
@@ -242,22 +243,22 @@ namespace MetaMorpheusCommandLine
                 switch (toml.Get<string>("TaskType"))
                 {
                     case "Search":
-                        var searchTask = MetaMorpheusTask.ReadTaskToml<SearchTask>(filePath);
+                        var searchTask = Toml.ReadFile<SearchTask>(filePath, MetaMorpheusTask.tomlConfig);
                         taskList.Add(("Task" + (i + 1) + "SearchTask", searchTask));
                         break;
 
                     case "Calibrate":
-                        var calibrationTask = MetaMorpheusTask.ReadTaskToml<CalibrationTask>(filePath);
+                        var calibrationTask = Toml.ReadFile<CalibrationTask>(filePath, MetaMorpheusTask.tomlConfig);
                         taskList.Add(("Task" + (i + 1) + "CalibrationTask", calibrationTask));
                         break;
 
                     case "Gptmd":
-                        var GptmdTask = MetaMorpheusTask.ReadTaskToml<GptmdTask>(filePath);
+                        var GptmdTask = Toml.ReadFile<GptmdTask>(filePath, MetaMorpheusTask.tomlConfig);
                         taskList.Add(("Task" + (i + 1) + "GptmdTask", GptmdTask));
                         break;
 
                     case "XLSearch":
-                        var XlTask = MetaMorpheusTask.ReadTaskToml<XLSearchTask>(filePath);
+                        var XlTask = Toml.ReadFile<XLSearchTask>(filePath, MetaMorpheusTask.tomlConfig);
                         taskList.Add(("Task" + (i + 1) + "XLSearchTask", XlTask));
                         break;
 
@@ -267,13 +268,18 @@ namespace MetaMorpheusCommandLine
                         break;
 
                     case "Average":
-                        var AveragingTask = MetaMorpheusTask.ReadTaskToml<SpectralAveragingTask>(filePath);
+                        var AveragingTask = Toml.ReadFile<SpectralAveragingTask>(filePath, MetaMorpheusTask.tomlConfig);
                         taskList.Add(("Task" + (i + 1) + "AveragingTask", AveragingTask));
                         break;
 
-                    case "Truncation":
-                        var truncationTask = MetaMorpheusTask.ReadTaskToml<TruncationSearchTask>(filePath);
-                        taskList.Add(("Task" + (i + 1) + "TruncationSearchTask", truncationTask));
+                    case "ParallelSearch":
+                        var parallelSearchTask = Toml.ReadFile<ParallelSearchTask>(filePath, MetaMorpheusTask.tomlConfig);
+                        taskList.Add(("Task" + (i + 1) + "ParallelSearchTask", parallelSearchTask));
+                        break;
+
+                    case "DiaLibrarySearch":
+                        var DiaTask = Toml.ReadFile<DiaLibrarySearchTask>(filePath, MetaMorpheusTask.tomlConfig);
+                        taskList.Add(("Task" + (i + 1) + "DiaLibrarySearchTask", DiaTask));
                         break;
 
                     default:
