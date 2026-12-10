@@ -131,9 +131,35 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             "precursors. A DIA library search needs library retention times as iRT, since it calibrates each run onto them.");
     }
 
-    internal static (bool[]? Searched, int Outside) SearchedByLength(MslLibrary library, IDigestionParams digestion) => (null, 0);
+    /// <summary>
+    /// The library precursors the search's peptide lengths keep, by library index, and how many they leave out: those whose
+    /// base sequence has <see cref="IDigestionParams.MinLength"/> to <see cref="IDigestionParams.MaxLength"/> residues, as
+    /// the search task's digestion keeps a protein database's peptides. An entry with no base sequence is kept, since its
+    /// length is unknown. Null when nothing is left out, so a library within the lengths is searched exactly as before. A
+    /// decoy that reverses or permutes its target has the target's length, so the two are kept or left out together.
+    /// </summary>
+    internal static (bool[]? Searched, int Outside) SearchedByLength(MslLibrary library, IDigestionParams digestion)
+    {
+        var searched = new bool[library.PrecursorCount];
+        int outside = 0;
+        for (int i = 0; i < searched.Length; i++)
+        {
+            string? sequence = library.GetEntry(i, includeFragments: false)?.BaseSequence;
+            searched[i] = string.IsNullOrEmpty(sequence) || sequence.Length >= digestion.MinLength && sequence.Length <= digestion.MaxLength;
+            if (!searched[i])
+                outside++;
+        }
+        return (outside == 0 ? null : searched, outside);
+    }
 
-    internal static string OutsideTheLengths(IDigestionParams digestion, int outside, int precursors) => "";
+    /// <summary>The results.txt line saying how many library precursors the search's peptide lengths left out.</summary>
+    internal static string OutsideTheLengths(IDigestionParams digestion, int outside, int precursors)
+    {
+        string lengths = digestion.MaxLength == int.MaxValue
+            ? $"at least {digestion.MinLength} residues"
+            : $"{digestion.MinLength} to {digestion.MaxLength} residues";
+        return $"Library precursors outside the search's peptide lengths ({lengths}), not searched: {outside} of {precursors}";
+    }
 
     /// <summary>The target precursors at or below the q-value threshold, which the headline counts and the table lists; never a decoy.</summary>
     public static IEnumerable<DiaPrecursorMatch> PassingTargets(IEnumerable<DiaPrecursorMatch> matches, double qValueThreshold) =>
@@ -182,6 +208,10 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         Status("Loading library...", taskId);
         using var library = OpenLibrary(libraryPath);
         var parameters = Parameters.ToEngineParameters();
+        // The search's peptide lengths keep the library's precursors, in calibration and in the search
+        var (searched, outsideTheLengths) = SearchedByLength(library, CommonParameters.DigestionParams);
+        if (searched is not null)
+            parameters = parameters with { SearchedPrecursors = searched };
         // One threshold for every step, the search's identification filter threshold (MetaMorpheus #2982). Every filter
         // reads a DIA q-value: the search computes no PEP.
         double qValueThreshold = CommonParameters.FilterThreshold;
@@ -306,6 +336,8 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             MyTaskResults.AddTaskSummaryText(line);
         foreach (var (fileName, reason) in skipped)
             MyTaskResults.AddTaskSummaryText($"{fileName}: skipped. {reason}");
+        if (outsideTheLengths > 0)
+            MyTaskResults.AddTaskSummaryText(OutsideTheLengths(CommonParameters.DigestionParams, outsideTheLengths, library.PrecursorCount));
         return MyTaskResults;
     }
 
