@@ -102,6 +102,29 @@ jobs:
             exit 1
           fi
 
+  # The GUI-free tests from Test/, linked into a net10.0 project, on Linux and macOS. Non-blocking and not
+  # in the aggregator's needs. No coverage upload: codecov.yml waits for exactly two uploads (the
+  # Windows halves), so extra ones would let Codecov report early on a partial set.
+  cross-platform-tests:
+    name: Cross-platform tests (${{ matrix.os }}, non-blocking)
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Run cross-platform tests
+        run: dotnet test ./MetaMorpheus/Test.CrossPlatform/Test.CrossPlatform.csproj --configuration Release --verbosity normal --filter "Category!=ExternalService" --settings .github/no-empty-test-run.runsettings
+
   # Runs tests that depend on live external web services (UniProt, ...). Kept separate and
   # intentionally NOT a required status check, so a third-party outage never blocks a PR. The tests
   # self-classify: an outage is reported as Skipped (Assert.Ignore) and only a genuine contract
