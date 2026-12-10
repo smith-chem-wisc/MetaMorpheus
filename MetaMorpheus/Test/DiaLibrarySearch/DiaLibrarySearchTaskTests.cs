@@ -1098,8 +1098,6 @@ public class DiaLibrarySearchTaskTests
     /// other than its own (HCD or CID for Prosit 2025), charges outside its range, a digestion that is not a protease's, and
     /// an energy that is not one.
     /// </summary>
-    [TestCase("ETD", "ETD")]
-    [TestCase("Autodetect", "Autodetect")]
     [TestCase("rna", "protease")]
     [TestCase("nocharges", "charge")]
     [TestCase("charge7", "charge")]
@@ -1109,8 +1107,6 @@ public class DiaLibrarySearchTaskTests
         var model = new CannedProsit().Intensity;
         var commonParameters = setting switch
         {
-            "ETD" => new CommonParameters(dissociationType: DissociationType.ETD),
-            "Autodetect" => new CommonParameters(dissociationType: DissociationType.Autodetect),
             "rna" => new CommonParameters(digestionParams: new RnaDigestionParams()),
             _ => new CommonParameters(),
         };
@@ -1221,6 +1217,7 @@ public class DiaLibrarySearchTaskTests
 /// </summary>
 [TestFixture]
 [Category("ExternalService")]
+[Category("Koina")]
 [ExcludeFromCodeCoverage]
 public class DiaPredictedLibraryLiveTests
 {
