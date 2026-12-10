@@ -1019,12 +1019,14 @@ namespace Test
         /// The user's case under TMT: one protein, oxidation on M3 or on M5 explains the spectrum equally well. The
         /// match is unique to the protein's group, so its reporter ions count for that group, as one peptide row
         /// standing for both sites (mzLib's LocalizationAmbiguousPeptide). Before, every match without one full
-        /// sequence was filtered out here, and the group got nothing from it.
+        /// sequence was filtered out here, and the group got nothing from it. It is quantified beside a match of one full
+        /// sequence, as in most searches, and alone, when it is the run's only quantifiable match.
         /// </summary>
-        [Test]
-        public static void MatchAmbiguousOnlyInModificationSite_QuantifiesItsGroup()
+        [TestCase(true)]
+        [TestCase(false)]
+        public static void MatchAmbiguousOnlyInModificationSite_QuantifiesItsGroup(bool besideAMatchOfOneFullSequence)
         {
-            string folder = StageFolder("TmtLocalizationAmbiguous");
+            string folder = StageFolder("TmtLocalizationAmbiguous" + besideAMatchOfOneFullSequence);
             try
             {
                 string rawPath = RawPathIn(folder);
@@ -1039,17 +1041,18 @@ namespace Test
 
                 var group = GroupOf(protein, new[] { at3, at5 }, new[] { psm });
 
-                // A search usually has peptides of one full sequence too, so this match is quantified beside one. With
-                // nothing beside it, see EveryMatchAmbiguousOnlyInModificationSite_StillQuantifiesItsGroup.
+                // A search usually has peptides of one full sequence too. Alone, the run has none, which mzLib before
+                // 1.0.600 refused ("No modified biopolymers (peptides) provided for quantification").
                 var otherPeptide = FirstPeptideOf(new Protein("PEPTIDEKPEPTIDER", "PROTEINC", "ORGANISM"));
                 var other = ReporterIonPsm(rawPath, otherPeptide, scanNumber: 2);
                 var otherGroup = GroupOf((Protein)otherPeptide.Parent, new[] { otherPeptide }, new[] { other });
 
                 var (warnings, parameters) = RunMultiplexAnalysis(
                     new List<string> { rawPath }, StageOutput(folder),
-                    allSpectralMatches: new List<SpectralMatch> { psm, other },
-                    proteinGroups: new List<ProteinGroup> { group, otherGroup });
+                    allSpectralMatches: besideAMatchOfOneFullSequence ? new List<SpectralMatch> { psm, other } : new List<SpectralMatch> { psm },
+                    proteinGroups: besideAMatchOfOneFullSequence ? new List<ProteinGroup> { group, otherGroup } : new List<ProteinGroup> { group });
 
+                Assert.That(warnings, Has.None.Contains("did not run"));
                 var results = parameters.MultiplexQuantificationResults;
                 Assert.That(results, Is.Not.Null, "the match reaches quantification");
                 Assert.That(results.AmbiguousSpectralMatchesExcluded, Is.Zero);
@@ -1059,49 +1062,6 @@ namespace Test
                     "no row of its own for a site seen only in the ambiguous match");
                 Assert.That(row.FullSequence.Split('|'), Is.EquivalentTo(new[] { at3.FullSequence, at5.FullSequence }),
                     "named by both sites, claiming neither");
-                Assert.That(results.ProteinIntensities[group].Values, Has.Some.GreaterThan(0));
-            }
-            finally
-            {
-                Directory.Delete(folder, true);
-            }
-        }
-
-        /// <summary>
-        /// The same match with nothing beside it: every quantifiable match of the run is ambiguous only in where its
-        /// modifications sit, so no peptide of one full sequence is there to quantify. The run still has a labelled,
-        /// reporter-bearing match unique to one group, so it quantifies that group, through the one row standing for
-        /// both sites, and writes no row for either site.
-        /// </summary>
-        [Test]
-        public static void EveryMatchAmbiguousOnlyInModificationSite_StillQuantifiesItsGroup()
-        {
-            string folder = StageFolder("TmtLocalizationAmbiguousOnly");
-            try
-            {
-                string rawPath = RawPathIn(folder);
-                WriteDesign(folder, ValidDesignRows(rawPath));
-
-                var protein = new Protein("ACMDMEKGGGR", "PROTEINA", "ORGANISM");
-                var at3 = OxidizedAt(protein, 3);
-                var at5 = OxidizedAt(protein, 5);
-                var psm = SharedPeptidePsm(rawPath, at3, at5);
-                Assume.That(psm.FullSequence, Is.Null, "two full sequences match the scan");
-
-                var group = GroupOf(protein, new[] { at3, at5 }, new[] { psm });
-
-                var (warnings, parameters) = RunMultiplexAnalysis(
-                    new List<string> { rawPath }, StageOutput(folder),
-                    allSpectralMatches: new List<SpectralMatch> { psm },
-                    proteinGroups: new List<ProteinGroup> { group });
-
-                Assert.That(warnings, Has.None.Contains("did not run"));
-                var results = parameters.MultiplexQuantificationResults;
-                Assert.That(results, Is.Not.Null, "the match reaches quantification");
-                Assert.That(results.AmbiguousSpectralMatchesExcluded, Is.Zero);
-                var row = results.PeptideIntensities.Keys.Single();
-                Assert.That(row, Is.InstanceOf<LocalizationAmbiguousPeptide>(), "the only peptide row is the ambiguous one");
-                Assert.That(row.FullSequence.Split('|'), Is.EquivalentTo(new[] { at3.FullSequence, at5.FullSequence }));
                 Assert.That(results.ProteinIntensities[group].Values, Has.Some.GreaterThan(0));
             }
             finally
