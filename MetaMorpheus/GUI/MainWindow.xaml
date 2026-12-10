@@ -688,8 +688,9 @@
                         Add MetaMorpheus tasks to construct a workflow. Tasks can be saved/loaded as .toml files for repeat use.
                     </TextBlock>
 
-                    <!--Button to add tasks-->
-                    <Grid Grid.Row="2" Background="{StaticResource BackgroundColor}" Margin="0,0,10,0" HorizontalAlignment="Right">
+                    <!--Button to add tasks: seven buttons need 980 px, so a narrower window scales the row down rather than overlap them-->
+                    <Viewbox Grid.Row="2" StretchDirection="DownOnly" Margin="0,0,10,0" HorizontalAlignment="Right">
+                    <Grid Background="{StaticResource BackgroundColor}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="140"/>
                             <ColumnDefinition Width="*"/>
@@ -715,6 +716,7 @@
                         <Button Name="AddDiaLibrarySearchTaskButton" Grid.Column="6" Content="+ADD DIA SEARCH" HorizontalAlignment="Right" Click="AddDiaLibrarySearchTask_Click"
                             Style="{StaticResource ImportantButtonStyleNotForRna}" Margin="0,0,0,0" Width="140"/>
                     </Grid>
+                    </Viewbox>
 
                     <!--List of tasks-->
                     <TreeView x:Name="tasksTreeView" Grid.Row="3" ItemsSource="{Binding}" MouseDoubleClick="TasksTreeView_MouseDoubleClick" 

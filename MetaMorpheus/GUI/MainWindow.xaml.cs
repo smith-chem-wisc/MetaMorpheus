@@ -336,7 +336,7 @@ namespace MetaMorpheusGUI
             {
                 Dispatcher.BeginInvoke(new Action(() => NewoutProgressBar(sender, s)));
             }
-            else
+            else if (InProgressTasks != null && s.NestedIDs?.Count > 0)
             {
                 ForTreeView theEntityOnWhichToUpdateLabel = InProgressTasks.First(b => b.Id.Equals(s.NestedIDs[0]));
 
