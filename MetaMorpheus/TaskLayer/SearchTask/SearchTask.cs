@@ -28,7 +28,7 @@ using Chemistry;
 
 namespace TaskLayer
 {
-    public class SearchTask : MetaMorpheusTask
+    public partial class SearchTask : MetaMorpheusTask
     {
         public SearchTask() : base(MyTask.Search)
         {
@@ -37,7 +37,23 @@ namespace TaskLayer
             SearchParameters = new SearchParameters();
         }
 
-        public SearchParameters SearchParameters { get; set; }
+        /// <summary>
+        /// For tasks that build on the search task and report their own <see cref="MyTask"/> type.
+        /// </summary>
+        protected SearchTask(MyTask task) : base(task)
+        {
+            CommonParameters = new CommonParameters();
+
+            SearchParameters = new SearchParameters();
+        }
+
+        public virtual SearchParameters SearchParameters { get; set; }
+
+        /// <summary>The input SDRF this search reads: the task's own, else the run's (<see cref="SdrfForRun.InputSdrfPathFor"/>).</summary>
+        private string InputSdrfPathForRun => SdrfForRun.InputSdrfPathFor(SearchParameters, RunSdrf);
+
+        /// <summary>Whether this search writes its own SDRF (<see cref="SdrfForRun.WritesSdrfFor"/>).</summary>
+        private bool WritesSdrfForRun => SdrfForRun.WritesSdrfFor(SearchParameters, RunSdrf);
 
         /// <summary>
         /// Builds the precursor search mode for a <see cref="MassDiffAcceptorType"/>.
@@ -157,6 +173,15 @@ namespace TaskLayer
             SearchParameters.MassDiffAcceptorType = LegacyMostAbundantEquivalent;
         }
 
+        /// <summary>
+        /// When the search's identification filter is held to 1 or more, which keeps every match, the sentence saying so;
+        /// null otherwise.
+        /// </summary>
+        internal static string FilterKeepsEveryMatch(CommonParameters commonParameters) =>
+            commonParameters.FilterThreshold >= 1
+                ? $"This search filters by {EngineLayer.SpectrumMatch.FilteredPsms.Describe(commonParameters)}, which keeps every match."
+                : null;
+
         // Compiled optimized from the start. This method runs once per search, so the runtime would otherwise run it as
         // unoptimized code, which keeps every local alive until it is overwritten: each searched file's scans, matches and
         // search engine then stayed reachable through the rest of the run, about 0.6 GB per file on a TMT11 .raw file. It
@@ -173,6 +198,12 @@ namespace TaskLayer
             // a gap named up front can still be fixed cheaply, whereas one named after a three-hour
             // search cannot. This warns; it does not refuse the run.
             WarnAboutSdrfGaps(currentRawFileList);
+
+            // A filter at 1 is allowed, but it keeps every match: say so before the search, and in results.txt
+            if (FilterKeepsEveryMatch(CommonParameters) is string keepsEveryMatch)
+            {
+                Warn(keepsEveryMatch);
+            }
 
             MyFileManager myFileManager = new MyFileManager(SearchParameters.DisposeOfFileWhenDone);
             var fileSpecificCommonParams = fileSettingsList.Select((b, i) => SetAllFileSpecificCommonParams(CommonParameters, b, currentRawFileList[i]));
@@ -252,7 +283,7 @@ namespace TaskLayer
             // write prose settings
             ProseCreatedWhileRunning.Append("The following search settings were used: ");
             ProseCreatedWhileRunning.Append($"{GlobalVariables.AnalyteType.GetDigestionAgentLabel()} = " + CommonParameters.DigestionParams.DigestionAgent + "; ");
-            ProseCreatedWhileRunning.Append($"search for truncated {GlobalVariables.AnalyteType.GetBioPolymerLabel().ToLower()} and proteolysis products = " + CommonParameters.AddTruncations + "; ");
+            ProseCreatedWhileRunning.Append($"truncation search for N- and C-terminally truncated {GlobalVariables.AnalyteType.GetBioPolymerLabel().ToLower()} = " + CommonParameters.AddTruncations + "; ");
             ProseCreatedWhileRunning.Append("maximum missed cleavages = " + CommonParameters.DigestionParams.MaxMissedCleavages + "; ");
             ProseCreatedWhileRunning.Append($"minimum {GlobalVariables.AnalyteType.GetUniqueFormLabel().ToLower()} length = " + CommonParameters.DigestionParams.MinLength + "; ");
             ProseCreatedWhileRunning.Append(CommonParameters.DigestionParams.MaxLength == int.MaxValue ?
@@ -659,6 +690,7 @@ namespace TaskLayer
                 ListOfDigestionParams = [.. fileSpecificCommonParams.Select(p => p.DigestionParams)],
                 CurrentRawFileList = currentRawFileList,
                 AcquiredSpectraFiles = AcquiredSpectraFiles,
+                RunSdrf = RunSdrf,
                 InstrumentModelsByFile = instrumentModelsByFile,
                 MyFileManager = myFileManager,
                 NumNotches = numNotches,
@@ -685,16 +717,13 @@ namespace TaskLayer
             // outlasted the searches of a two-file run: post-search waited 40 s for it on the bottom-up nightly's files.
             FinishWritingIndexCache();
 
-            // Hand the resolved, FDR'd PSM set to a downstream TruncationSearchTask via the shared
-            // in-memory task-chain context (decision #1). The consumer dedups to proteoform level, applies
-            // its own permissive parent filter, and null-filters as it goes — AllSpectralMatches is assembled
-            // from fixed-length per-file arrays that hold null slots for unmatched scans — so deposit the
-            // list as-is rather than allocating a filtered copy of it. The context is null (and this a
-            // no-op) unless the run list actually contains a consumer, and the runner clears it once that
-            // consumer has run.
-            TaskChainContext?.Deposit(taskId, parameters.AllSpectralMatches);
-            // Its CommonParameters ride along so the consumer can warn when its own settings disagree.
-            TaskChainContext?.Deposit(TaskChainContext.CommonParametersKey(taskId), CommonParameters);
+            // AddTruncations runs the truncation search (TruncationSearch.cs) on this search's resolved, FDR'd matches, into
+            // this folder. Nucleic acid searches never had truncations, so for them the flag still does nothing.
+            if (CommonParameters.AddTruncations && GlobalVariables.AnalyteType != AnalyteType.Oligo)
+            {
+                Status("Searching for truncations...", taskId);
+                RunTruncationSearch(parameters.AllSpectralMatches, OutputFolder, currentRawFileList, taskId, fileSettingsList, fixedModifications);
+            }
 
             return postSearchResults;
         }
@@ -715,7 +744,7 @@ namespace TaskLayer
         /// </summary>
         private void WarnAboutSdrfGaps(List<string> currentRawFileList)
         {
-            if (!SearchParameters.WriteSdrf || currentRawFileList is null || currentRawFileList.Count == 0)
+            if (!WritesSdrfForRun || currentRawFileList is null || currentRawFileList.Count == 0)
                 return;
 
             // First, and in its own method, so that no branch below can skip it. A branch that returns
@@ -739,7 +768,7 @@ namespace TaskLayer
 
             // An input SDRF governs label-free and isobaric searches alike (sdrf D50). After the branch, because which of
             // its rows are copied depends on which files get channel rows.
-            if (!string.IsNullOrWhiteSpace(SearchParameters.InputSdrfPath))
+            if (!string.IsNullOrWhiteSpace(InputSdrfPathForRun))
                 WarnAboutInputSdrf(currentRawFileList, channelFiles, tagType);
         }
 
@@ -750,7 +779,7 @@ namespace TaskLayer
         private void WarnAboutLabelFreeSdrfGaps(string designDirectory, List<string> currentRawFileList)
         {
             string designPath = Path.Combine(designDirectory, GlobalVariables.ExperimentalDesignFileName);
-            bool sampleColumnsCopied = !string.IsNullOrWhiteSpace(SearchParameters.InputSdrfPath);
+            bool sampleColumnsCopied = !string.IsNullOrWhiteSpace(InputSdrfPathForRun);
 
             if (!File.Exists(designPath) && sampleColumnsCopied)
             {
@@ -816,7 +845,7 @@ namespace TaskLayer
             // name is scoped to its plex or channel and no made-up name is numbered. And a file described once then
             // takes one input row, so an input written a row per channel is refused (QuantProject 067 R1), which
             // WarnAboutInputSdrf names file by file.
-            bool sourceNamesCopied = !string.IsNullOrWhiteSpace(SearchParameters.InputSdrfPath);
+            bool sourceNamesCopied = !string.IsNullOrWhiteSpace(InputSdrfPathForRun);
             string describedOnce = sourceNamesCopied
                 ? "the SDRF can describe each file only once, by one row of the input SDRF; an input with a row per " +
                   "channel is refused, and no " + PostSearchAnalysisTask.SdrfFileName + " is then written"
@@ -890,7 +919,7 @@ namespace TaskLayer
         private void WarnAboutInputSdrf(List<string> currentRawFileList,
             IReadOnlyDictionary<string, TmtFileInfo> channelFiles, IsobaricMassTagType? tagType)
         {
-            string path = SearchParameters.InputSdrfPath.Trim();
+            string path = InputSdrfPathForRun.Trim();
             string consequence = "so no " + PostSearchAnalysisTask.SdrfFileName + " will be written";
 
             SdrfSearchScoping scope;
