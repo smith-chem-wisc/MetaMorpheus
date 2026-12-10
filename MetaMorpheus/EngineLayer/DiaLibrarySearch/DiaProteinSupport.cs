@@ -19,7 +19,7 @@ namespace EngineLayer.DiaLibrarySearch;
 public static class DiaProteinSupport
 {
     /// <summary>The prefix of a decoy protein's accession.</summary>
-    public const string DecoyPrefix = "DECOY_";
+    private const string DecoyPrefix = "DECOY_";
 
     /// <summary>One precursor as support reads it.</summary>
     /// <param name="Accession">Its protein accessions, '|' or ';' joined; empty or null for none.</param>

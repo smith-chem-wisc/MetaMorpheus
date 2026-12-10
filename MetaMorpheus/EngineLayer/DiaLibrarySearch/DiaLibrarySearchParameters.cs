@@ -230,7 +230,7 @@ namespace EngineLayer.DiaLibrarySearch;
 /// Calibration keeps the half width (<see cref="DiaIrtSelfCalibration.CalibrationParameters"/>).
 /// </param>
 /// <param name="PeptidoformEvidence">
-/// With <see cref="NeighbourEvidence"/>: precursors reading one MS1 signal (same charge, within 3 ppm, apex within a cycle) are compared
+/// With <see cref="NeighbourEvidence"/>: precursors reading one MS1 signal (same charge, within 3 ppm, apexes within 1.2 cycles) are compared
 /// on the ions only each has (<see cref="DiaNeighbourEvidence.UniqueEvidence"/>), and the neighbour trees also see the worst difference,
 /// the number of such rivals and whether one outscores the row. On by default since 2026-11-18, with spacing 2 (see
 /// <see cref="CandidateApexSpacingScans"/>; on top of spacing 2: paired +0.85% / +1.27%, species -0.06% / +0.48%, the 5-min runs

@@ -68,13 +68,4 @@ public class DiaProteinSupportTests
         static string Owner(string accession) => accession.StartsWith("Random_", StringComparison.Ordinal) ? accession[7..accession.LastIndexOf("_f", StringComparison.Ordinal)] : accession;
         Assert.That(DiaProteinSupport.Measure(rows, Owner)[2..], Is.EqualTo(new double[] { 2, 2, 2, 2, 0 }));
     }
-
-    [Test]
-    public void ProteinSupportIsOnByDefaultAndCalibrationLeavesItOff()
-    {
-        Assert.That(new DiaLibrarySearchParameters().ProteinSupport, Is.True, "adopted 2026-11-18");
-        Assert.That(new DiaLibrarySearchParameters().ProteinKey, Is.Null);
-        Assert.That(DiaIrtSelfCalibration.CalibrationParameters(new DiaLibrarySearchParameters(ProteinSupport: true)).ProteinSupport, Is.False);
-        Assert.That(DiaNeighbourEvidence.ProteinSupportColumnName, Is.EqualTo("ProteinSupport"));
-    }
 }

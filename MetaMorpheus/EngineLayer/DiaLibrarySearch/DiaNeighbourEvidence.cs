@@ -218,6 +218,9 @@ public static class DiaNeighbourEvidence
     /// <summary>Precursors read as rivals on one MS1 signal: within this many ppm of each other, at the same charge.</summary>
     public const double PeptidoformPpm = 3;
 
+    /// <summary>Precursors read as rivals on one MS1 signal: apexes within this many of the run's cycles.</summary>
+    public const double PeptidoformRtCycles = 1.2;
+
     /// <summary>Measures every row down to the provisional floor, each in the window holding its apex, against that window's confident targets.</summary>
     /// <param name="matches">One match per precursor, already scored.</param>
     /// <param name="ionsOf">What the library says of a precursor, by index; null when it cannot say.</param>
@@ -229,6 +232,7 @@ public static class DiaNeighbourEvidence
     /// <param name="mostIntensePeak">Take the most intense peak in tolerance rather than the closest, as the search does.</param>
     /// <param name="topFragments">How many of a row's ions are read. Neighbours hold all theirs.</param>
     /// <param name="threads">The most threads to read with.</param>
+    /// <param name="peptidoformRtMinutes">With it, the peptidoform columns too: rivals' apexes within this many minutes.</param>
     /// <returns>Each match's columns; null for a match below the floor; zeros for one with no window or nothing on the library.</returns>
     public static double[]?[] MeasureAll(IReadOnlyList<DiaPrecursorMatch> matches, Func<int, PrecursorIons?> ionsOf, IReadOnlyList<(double Low, double High)> windowBounds,
         IReadOnlyList<MsDataScan[]> windowScans, double rtToleranceMinutes, double tolerancePpm, int apexHalfWidthScans, bool mostIntensePeak, int topFragments, int threads = 1,
@@ -397,6 +401,7 @@ public static class DiaNeighbourEvidence
     /// counting the targets at or under <see cref="ConfidentQValue"/>. It gives a library precursor's accessions and peptide.
     /// </param>
     /// <param name="proteinKey">The protein an accession counts toward (<see cref="DiaLibrarySearchParameters.ProteinKey"/>).</param>
+    /// <param name="peptidoformRtMinutes">With it, each measured row also gets <see cref="PeptidoformColumnNames"/>: rivals' apexes within this many minutes.</param>
     /// <returns>The matches in their input order, with their scores reassigned.</returns>
     public static List<DiaPrecursorMatch> Apply(IReadOnlyList<DiaPrecursorMatch> matches, Func<int, PrecursorIons?> ionsOf, IReadOnlyList<(double Low, double High)> windowBounds,
         IReadOnlyList<MsDataScan[]> windowScans, double rtToleranceMinutes, double tolerancePpm, int apexHalfWidthScans, bool mostIntensePeak, int topFragments, int seed, int threads = 1, Action<string>? report = null,

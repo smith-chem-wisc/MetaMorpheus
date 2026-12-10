@@ -678,6 +678,7 @@ public class DiaNeighbourEvidenceTests
         Assert.That(InTheBandsTop(with, Supported), Is.GreaterThan(35), "decoys of a supported protein climb with its targets");
         Assert.That(lines, Has.One.StartsWith("protein support: 50 of 100 measured decoys and "));
         Assert.That(with.Select(m => m.Score).Order(), Is.EqualTo(matches.Select(m => m.Score).Order()), "the values stay the classifier's own");
+        Assert.That(new DiaLibrarySearchParameters().ProteinSupport, Is.True, "on by default since 2026-11-18");
     }
 
     /// <summary>
@@ -739,6 +740,7 @@ public class DiaNeighbourEvidenceTests
         Assert.That(columns[matches.FindIndex(m => m.PrecursorIndex == 0)], Is.All.EqualTo(0));
         Assert.That(columns[matches.FindIndex(m => m.PrecursorIndex == 1)], Is.All.EqualTo(0));
     }
+
     /// <summary>
     /// Peptidoform resolution: two precursors on one MS1 signal are told apart by the ions each has and the other does not. The row and a
     /// rival share ion 300; the rival's own are 700, 800 and 900. With the row's ions on the peak, the row's unique evidence is full and the
