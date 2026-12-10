@@ -81,53 +81,46 @@ namespace Test.GuiTests
         /// cleavage-blocking and cleavage-promoting boxes show; every other control shows what the loaded task holds.
         /// Mirrors SaveButton_Click in each window.
         /// </summary>
-        private static readonly Dictionary<string, Func<DigestionParams, Boxes, DigestionParams>> WindowSaves = new()
+        private static readonly Dictionary<string, Func<DigestionParams, bool, bool, DigestionParams>> WindowSaves = new()
         {
-            ["Calibrate"] = (loaded, boxes) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
+            ["Calibrate"] = (loaded, blockingBox, promotingBox) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
                 loaded.MaxMissedCleavages, loaded.MinLength, loaded.MaxLength, loaded.MaxModificationIsoforms,
                 maxModsForPeptides: loaded.MaxMods,
                 initiatorMethionineBehavior: loaded.InitiatorMethionineBehavior,
-                respectCleavageBlockingModifications: boxes.Blocking,
-                respectCleavagePromotingModifications: boxes.Promoting),
+                respectCleavageBlockingModifications: blockingBox,
+                respectCleavagePromotingModifications: promotingBox),
 
-            ["GPTMD"] = (loaded, boxes) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
+            ["GPTMD"] = (loaded, blockingBox, promotingBox) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
                 loaded.MaxMissedCleavages, loaded.MinLength, loaded.MaxLength, loaded.MaxModificationIsoforms,
                 maxModsForPeptides: loaded.MaxMods,
                 initiatorMethionineBehavior: loaded.InitiatorMethionineBehavior,
-                respectCleavageBlockingModifications: boxes.Blocking,
-                respectCleavagePromotingModifications: boxes.Promoting),
+                respectCleavageBlockingModifications: blockingBox,
+                respectCleavagePromotingModifications: promotingBox),
 
             // the glyco window has no cleavage-promoting box
-            ["Glyco"] = (loaded, boxes) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
+            ["Glyco"] = (loaded, blockingBox, _) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
                 loaded.MaxMissedCleavages, loaded.MinLength, loaded.MaxLength, loaded.MaxModificationIsoforms,
                 maxModsForPeptides: loaded.MaxMods,
                 initiatorMethionineBehavior: loaded.InitiatorMethionineBehavior,
                 searchMode: TaskWindowSearchMode.ForSemiSpecificChoice(TaskWindowSearchMode.IsSemiSpecific(loaded)),
-                respectCleavageBlockingModifications: boxes.Blocking),
+                respectCleavageBlockingModifications: blockingBox),
 
             // the crosslink window has no control for MaxModsForPeptide
-            ["Crosslink"] = (loaded, boxes) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
+            ["Crosslink"] = (loaded, blockingBox, promotingBox) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
                 loaded.MaxMissedCleavages, loaded.MinLength, loaded.MaxLength, loaded.MaxModificationIsoforms,
                 initiatorMethionineBehavior: loaded.InitiatorMethionineBehavior,
-                respectCleavageBlockingModifications: boxes.Blocking,
-                respectCleavagePromotingModifications: boxes.Promoting),
+                respectCleavageBlockingModifications: blockingBox,
+                respectCleavagePromotingModifications: promotingBox),
 
-            ["Search"] = (loaded, boxes) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
+            ["Search"] = (loaded, blockingBox, promotingBox) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
                 loaded.MaxMissedCleavages, loaded.MinLength, loaded.MaxLength, loaded.MaxModificationIsoforms,
                 maxModsForPeptides: loaded.MaxMods,
                 initiatorMethionineBehavior: loaded.InitiatorMethionineBehavior,
                 searchMode: (loaded.SearchModeType, loaded.FragmentationTerminus),
                 generateUnlabeledProteinsForSilac: loaded.GeneratehUnlabeledProteinsForSilac,
-                respectCleavageBlockingModifications: boxes.Blocking,
-                respectCleavagePromotingModifications: boxes.Promoting),
+                respectCleavageBlockingModifications: blockingBox,
+                respectCleavagePromotingModifications: promotingBox),
         };
-
-        /// <summary>What a window's "Respect cleavage-blocking/-promoting modifications" boxes show.</summary>
-        private readonly record struct Boxes(bool Blocking, bool Promoting)
-        {
-            public static Boxes Showing(DigestionParams loaded) =>
-                new(loaded.RespectCleavageBlockingModifications, loaded.RespectCleavagePromotingModifications);
-        }
 
         private static IEnumerable<string> Windows() => WindowSaves.Keys;
 
@@ -163,9 +156,8 @@ namespace Test.GuiTests
             bool blocking = box == "Blocking";
             var loaded = new DigestionParams("StcE-trypsin", respectCleavageBlockingModifications: blocking && !ticked,
                 respectCleavagePromotingModifications: !blocking && !ticked);
-            Boxes boxes = blocking ? Boxes.Showing(loaded) with { Blocking = ticked } : Boxes.Showing(loaded) with { Promoting = ticked };
             MetaMorpheusTask task = newTask();
-            task.CommonParameters = new CommonParameters(digestionParams: WindowSaves[window](loaded, boxes));
+            task.CommonParameters = new CommonParameters(digestionParams: WindowSaves[window](loaded, blocking && ticked, !blocking && ticked));
 
             string toml = Path.Combine(TestContext.CurrentContext.TestDirectory, $"ACleavageBox_{window}_{box}_{ticked}.toml");
             try
@@ -192,14 +184,14 @@ namespace Test.GuiTests
         [TestCaseSource(nameof(Windows))]
         public static void OpeningAndSavingATask_KeepsEveryDigestionSetting(string window)
         {
-            Func<DigestionParams, Boxes, DigestionParams> save = WindowSaves[window];
+            Func<DigestionParams, bool, bool, DigestionParams> save = WindowSaves[window];
             var loaded = new DigestionParams("trypsin", maxMissedCleavages: 3, minPeptideLength: 8, maxPeptideLength: 40,
                 maxModificationIsoforms: 512, initiatorMethionineBehavior: InitiatorMethionineBehavior.Cleave,
                 maxModsForPeptides: 5, searchModeType: CleavageSpecificity.Semi, fragmentationTerminus: FragmentationTerminus.Both,
                 generateUnlabeledProteinsForSilac: false, keepNGlycopeptide: true, keepOGlycopeptide: true,
                 respectCleavageBlockingModifications: true, respectCleavagePromotingModifications: true);
 
-            AssertSameSettings(save(loaded, Boxes.Showing(loaded)), loaded,
+            AssertSameSettings(save(loaded, loaded.RespectCleavageBlockingModifications, loaded.RespectCleavagePromotingModifications), loaded,
                 $"the {window} window changed a setting the user did not touch");
         }
 
