@@ -320,8 +320,7 @@ public static class DiaIrtSelfCalibration
 
     private static DiaFragmentIntensityModel FitFragmentIntensities(IReadOnlyList<DiaPrecursorMatch> confident, MsDataScan[] scans, MslLibrary library, DiaLibrarySearchParameters parameters)
     {
-        var windows = scans.Where(s => s.MsnOrder == 2 && s.IsolationRange is not null).GroupBy(s => (s.IsolationRange.Minimum, s.IsolationRange.Maximum))
-            .Select(w => (w.Key.Minimum, w.Key.Maximum, Scans: w.OrderBy(s => s.RetentionTime).ToArray())).ToArray();
+        var windows = DiaLibrarySearchEngine.IsolationWindows(scans);
         return DiaFragmentIntensityModel.Fit(confident.Select(m => (Match: m, Entry: library.GetEntry(m.PrecursorIndex))).Where(a => a.Entry is not null).Select(a =>
             (IReadOnlyList<(Omics.SpectralMatch.MslSpectralLibrary.MslFragmentIon Ion, double Observed)>)DiaFragmentIntensityModel.ReadAnchor(a.Entry!, a.Match.ApexRt,
                 windows.Where(w => a.Match.PrecursorMz >= w.Minimum && a.Match.PrecursorMz < w.Maximum).Select(w => w.Scans).ToList(), parameters.FragmentTolerancePpm, parameters.MostIntenseFragmentPeak)));
