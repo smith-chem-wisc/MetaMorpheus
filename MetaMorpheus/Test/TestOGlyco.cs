@@ -636,8 +636,8 @@ namespace Test
             string spectraFile = Path.Combine(TestContext.CurrentContext.TestDirectory, "GlycoTestData", "2019_09_16_StcEmix_35trig_EThcD25_rep1_9906.mgf");
             new EverythingRunnerEngine(new List<(string, MetaMorpheusTask)> { ("Task", glycoSearchTask) }, new List<string> { spectraFile }, new List<DbForTask> { db }, outputFolder).Run();
 
-            var folders = Directory.GetDirectories(outputFolder).Select(b => Path.GetFileName(b)).ToList();
-            var folderContents = Directory.GetFiles(Path.Combine(outputFolder, folders[0])).ToList();
+            var folders = Directory.GetDirectories(outputFolder).Select(b => Path.GetFileName(b)).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
+            var folderContents = Directory.GetFiles(Path.Combine(outputFolder, folders[0])).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
             Assert.That(folderContents[6].Contains("_AllProteinGroups.tsv"));
 
             Directory.Delete(outputFolder, true);
@@ -1003,8 +1003,8 @@ namespace Test
 
             string outputFolderWithTask = Path.Combine(outputFolder, "Task");
             List<string> output = Directory.GetFiles(outputFolderWithTask).Select(f => Path.GetFileName(f)).ToList();
-            List<string> outputFolders = Directory.GetDirectories(outputFolderWithTask).ToList();
-            List<string> individualOutputFolders = Directory.GetDirectories(outputFolders.FirstOrDefault()).ToList();
+            List<string> outputFolders = Directory.GetDirectories(outputFolderWithTask).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
+            List<string> individualOutputFolders = Directory.GetDirectories(outputFolders.FirstOrDefault()).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
             List<string> individualOutputs = Directory.GetFiles(individualOutputFolders.FirstOrDefault()).Select(f => Path.GetFileName(f)).ToList();
 
             CollectionAssert.AreEquivalent(expectedOutput, output);
@@ -1215,8 +1215,8 @@ namespace Test
             };
 
             List<string> output = Directory.GetFiles(outputFolder).Select(f => Path.GetFileName(f)).ToList();
-            List<string> outputFolders = Directory.GetDirectories(outputFolder).ToList();
-            List<string> individualOutputFolders = Directory.GetDirectories(outputFolders.FirstOrDefault()).ToList();
+            List<string> outputFolders = Directory.GetDirectories(outputFolder).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
+            List<string> individualOutputFolders = Directory.GetDirectories(outputFolders.FirstOrDefault()).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
             List<string> individualOutputs = Directory.GetFiles(individualOutputFolders.FirstOrDefault()).Select(f => Path.GetFileName(f)).ToList();
 
             CollectionAssert.IsSubsetOf(expectedOutput, output);
@@ -1355,8 +1355,8 @@ namespace Test
 
 
             List<string> output = Directory.GetFiles(outputFolder).Select(f => Path.GetFileName(f)).ToList();
-            List<string> outputFolders = Directory.GetDirectories(outputFolder).ToList();
-            List<string> individualOutputFolders = Directory.GetDirectories(outputFolders.FirstOrDefault()).ToList();
+            List<string> outputFolders = Directory.GetDirectories(outputFolder).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
+            List<string> individualOutputFolders = Directory.GetDirectories(outputFolders.FirstOrDefault()).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
             List<string> individualOutputs = Directory.GetFiles(individualOutputFolders.FirstOrDefault()).Select(f => Path.GetFileName(f)).ToList();
 
             CollectionAssert.IsSubsetOf(expectedOutput, output);
@@ -1432,8 +1432,8 @@ namespace Test
 
             string outputFolderWithTask = Path.Combine(outputFolder, "Task");
             List<string> output = Directory.GetFiles(outputFolderWithTask).Select(f => Path.GetFileName(f)).ToList();
-            List<string> outputFolders = Directory.GetDirectories(outputFolderWithTask).ToList();
-            List<string> individualOutputFolders = Directory.GetDirectories(outputFolders.FirstOrDefault()).ToList();
+            List<string> outputFolders = Directory.GetDirectories(outputFolderWithTask).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
+            List<string> individualOutputFolders = Directory.GetDirectories(outputFolders.FirstOrDefault()).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
             List<string> individualOutputs = Directory.GetFiles(individualOutputFolders.FirstOrDefault()).Select(f => Path.GetFileName(f)).ToList();
 
             CollectionAssert.AreEquivalent(expectedOutput, output);
@@ -1521,8 +1521,8 @@ namespace Test
 
             string outputFolderWithTask = Path.Combine(outputFolder, "Task");
             List<string> output = Directory.GetFiles(outputFolderWithTask).Select(f => Path.GetFileName(f)).ToList();
-            List<string> outputFolders = Directory.GetDirectories(outputFolderWithTask).ToList();
-            List<string> individualOutputFolders = Directory.GetDirectories(outputFolders.FirstOrDefault()).ToList();
+            List<string> outputFolders = Directory.GetDirectories(outputFolderWithTask).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
+            List<string> individualOutputFolders = Directory.GetDirectories(outputFolders.FirstOrDefault()).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
             List<string> individualOutputs = Directory.GetFiles(individualOutputFolders.FirstOrDefault()).Select(f => Path.GetFileName(f)).ToList();
 
             CollectionAssert.AreEquivalent(expectedOutput, output);
@@ -1601,8 +1601,8 @@ namespace Test
 
             string outputFolderWithTask = Path.Combine(outputFolder, "Task");
             List<string> output = Directory.GetFiles(outputFolderWithTask).Select(f => Path.GetFileName(f)).ToList();
-            List<string> outputFolders = Directory.GetDirectories(outputFolderWithTask).ToList();
-            List<string> individualOutputFolders = Directory.GetDirectories(outputFolders.FirstOrDefault()).ToList();
+            List<string> outputFolders = Directory.GetDirectories(outputFolderWithTask).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
+            List<string> individualOutputFolders = Directory.GetDirectories(outputFolders.FirstOrDefault()).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
             List<string> individualOutputs = Directory.GetFiles(individualOutputFolders.FirstOrDefault()).Select(f => Path.GetFileName(f)).ToList();
 
             CollectionAssert.AreEquivalent(expectedOutput, output);

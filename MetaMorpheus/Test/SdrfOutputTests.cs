@@ -1059,7 +1059,7 @@ namespace Test
             Assert.That(UnnamedSourceName(fraction2), Is.EqualTo(UnnamedSourceName(fraction1)),
                 "Both fractions measure the same channel of the same plex, so it is one sample.");
 
-            var noPlex = new TmtFileInfo(@"C:\data\plexA_F01.raw", "", 1, 1, annotations);
+            var noPlex = new TmtFileInfo(Path.Combine(Path.GetTempPath(), "data", "plexA_F01.raw"), "", 1, 1, annotations);
             Assert.That(UnnamedSourceName(noPlex), Is.EqualTo("plexA_F01 131C"),
                 "With no plex name the file stem is the only scope left, and it is still unique.");
         }

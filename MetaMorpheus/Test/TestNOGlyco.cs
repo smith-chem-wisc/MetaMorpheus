@@ -1,6 +1,5 @@
 ﻿using EngineLayer;
 using EngineLayer.GlycoSearch;
-using iText.StyledXmlParser.Jsoup.Nodes;
 using MassSpectrometry;
 using Nett;
 using NUnit.Framework;
@@ -76,8 +75,8 @@ namespace Test
             };
 
             List<string> output = Directory.GetFiles(outputFolder).Select(f => Path.GetFileName(f)).ToList();
-            List<string> outputFolders = Directory.GetDirectories(outputFolder).ToList();
-            List<string> individualOutputFolders = Directory.GetDirectories(outputFolders.FirstOrDefault()).ToList();
+            List<string> outputFolders = Directory.GetDirectories(outputFolder).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
+            List<string> individualOutputFolders = Directory.GetDirectories(outputFolders.FirstOrDefault()).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
             List<string> individualOutputs = Directory.GetFiles(individualOutputFolders.FirstOrDefault()).Select(f => Path.GetFileName(f)).ToList();
 
             CollectionAssert.IsSubsetOf(expectedOutput, output);
