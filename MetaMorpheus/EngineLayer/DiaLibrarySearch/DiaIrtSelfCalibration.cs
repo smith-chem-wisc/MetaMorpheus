@@ -149,7 +149,7 @@ public static class DiaIrtSelfCalibration
     /// on what it found, and the search then misses the precursors outside it (5% of those at 1% q).
     /// </summary>
     internal static bool RoundReplaces(int anchors, int previousAnchors, int minimumAnchors) =>
-        anchors >= minimumAnchors;
+        anchors >= minimumAnchors && 2 * anchors >= previousAnchors;
 
     /// <summary>
     /// Calibrates the run onto the library's iRT scale from the run alone: a first pass with a provisional line and a wide
