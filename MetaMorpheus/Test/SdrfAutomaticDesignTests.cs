@@ -319,6 +319,7 @@ namespace Test
         /// next run still knows it is MetaMorpheus's, rather than taking it for the user's.
         /// </summary>
         [Test]
+        [Platform("Win", Reason = "A read-only file can still be deleted off Windows")]
         public static void ADesignThatCannotBeWrittenIsRefusedNotThrown()
         {
             string folder = NewFolder("ReadOnlyDesign");
@@ -347,6 +348,7 @@ namespace Test
         /// and quantify with the old conditions (Alexander-Sol's review of #2980). Both ways a design stops fitting: the SDRF
         /// now gives another design (WT became KO), which cannot be written over it, or gives none.
         /// </summary>
+        [Platform("Win", Reason = "A read-only file can still be deleted off Windows")]
         [TestCase(true, true)]
         [TestCase(true, false)]
         [TestCase(false, true)]
@@ -402,6 +404,7 @@ namespace Test
         /// design, so a run that goes on has no design, as the user agreed.
         /// </summary>
         [Test]
+        [Platform("Win", Reason = "A read-only file can still be deleted off Windows")]
         public static void AMarkerLeftWithoutItsDesignDoesNotStopTheRun()
         {
             string folder = NewFolder("ReadOnlyMarker");

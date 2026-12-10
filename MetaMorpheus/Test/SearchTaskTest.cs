@@ -262,6 +262,7 @@ namespace Test
         /// and skips quantification when that file is absent
         /// </summary>
         [Test]
+        [Platform("Win", Reason = "IsoDec ships only a Windows x64 native library")]
         public static void PostSearchNormalizeTest()
         {
             SearchTask searchTask = new SearchTask()
@@ -321,6 +322,7 @@ namespace Test
         // Malformed exp design (Normalize=false) -> quant skipped, protein-groups TSV has no dynamic quant columns.
         // Filename remains AllQuantifiedProteinGroups.tsv because it's driven by DoLabelFreeQuantification, not by quant success.
         [Test]
+        [Platform("Win", Reason = "IsoDec ships only a Windows x64 native library")]
         public static void PostSearchMalformedExperimentalDesignSkipsQuant()
         {
             SearchTask searchTask = new SearchTask()
@@ -451,6 +453,7 @@ namespace Test
         // No exp design + Normalize=false -> defaults built, LFQ runs, dynamic columns appear.
         // Complements PostSearchNormalizeTest (no exp design + Normalize=true -> skip).
         [Test]
+        [Platform("Win", Reason = "IsoDec ships only a Windows x64 native library")]
         public static void PostSearchNoExpDesignNoNormalizeRunsQuant()
         {
             SearchTask searchTask = new SearchTask()
@@ -496,6 +499,7 @@ namespace Test
         // regression where ConstructSubsetProteinGroup left the subset's SampleGroupResults unpopulated,
         // silently dropping every quant column from the individual-file output.
         [Test]
+        [Platform("Win", Reason = "IsoDec ships only a Windows x64 native library")]
         public static void PostSearchIndividualFileProteinGroupsHaveQuantColumns()
         {
             SearchTask searchTask = new SearchTask()
@@ -564,6 +568,7 @@ namespace Test
         /// Peptides" (counted from the same peptides) was filled. So a row could say 5 unique peptides and list none.
         /// </summary>
         [Test]
+        [Platform("Win", Reason = "IsoDec ships only a Windows x64 native library")]
         public static void PostSearchIndividualFileProteinGroupsListTheirPeptides()
         {
             SearchTask searchTask = new SearchTask()

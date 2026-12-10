@@ -175,6 +175,7 @@ public class ParallelSearchResultCacheTests
     }
 
     [Test]
+    [Platform("Win", Reason = "FileShare.None does not block a rename off Windows")]
     public void InitializeCache_WhenFileCannotBeRead_ClearsInMemoryCache()
     {
         string path = GetTempCsvPath();

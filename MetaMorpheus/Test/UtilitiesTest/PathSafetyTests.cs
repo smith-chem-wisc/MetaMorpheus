@@ -31,6 +31,7 @@ namespace Test.UtilitiesTest
         }
 
         [Test]
+        [Platform("Win", Reason = "Path.GetInvalidFileNameChars is only '/' and NUL off Windows")]
         public void ReplacesInvalidChars_InFilename()
         {
             string dir = @"C:\work\out";
@@ -92,6 +93,7 @@ namespace Test.UtilitiesTest
         }
 
         [Test]
+        [Platform("Win", Reason = "Windows drive-letter paths are relative file names off Windows")]
         public void SuppliesDefaultFileName_WhenOnlyDirectoryProvided()
         {
             string dirOnly = @"C:\work\onlydir\";

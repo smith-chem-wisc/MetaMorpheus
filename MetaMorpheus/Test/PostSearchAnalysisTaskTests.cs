@@ -162,6 +162,7 @@ namespace Test
         }
 
         [Test]
+        [Platform("Win", Reason = "Bruker readers need native libraries with no macOS or Linux build")]
         public static void AllResultsAndResultsTxtWorksForTimsTof()
         {
             //First test that AllResults and Results display correct numbers of peptides and psms with q-value filter on
@@ -255,6 +256,8 @@ namespace Test
         [TestCaseSource(nameof(GetTestCases))]
         public static void AllResultTxtContainsCorrectNumberOfResultLines(EverythingRunnerEngineTestCases testCaseIdentifier)
         {
+            if (testCaseIdentifier == EverythingRunnerEngineTestCases.timsTOFRawFileMixed && !OperatingSystem.IsWindows())
+                Assert.Ignore("Bruker readers need native libraries with no macOS or Linux build");
             var testCase = EverythingRunnerEngineTestCase.GetTestCase(testCaseIdentifier);
 
             int expectedIndividualFileLines = testCase.DataFileList.Count == 1 || !testCase.WriteIndividualResults
@@ -300,6 +303,8 @@ namespace Test
         [TestCaseSource(nameof(GetTestCases))]
         public static void CorrectFilesAreWrittenWithCorrectName(EverythingRunnerEngineTestCases testCaseIdentifier)
         {
+            if (testCaseIdentifier == EverythingRunnerEngineTestCases.timsTOFRawFileMixed && !OperatingSystem.IsWindows())
+                Assert.Ignore("Bruker readers need native libraries with no macOS or Linux build");
             var testCase = EverythingRunnerEngineTestCase.GetTestCase(testCaseIdentifier);
             var psmFiles = Directory.GetFiles(testCase.OutputDirectory, "*PSMs.psmtsv", SearchOption.AllDirectories);
             var pepXmlFiles = Directory.GetFiles(testCase.OutputDirectory, "*.pep.xml", SearchOption.AllDirectories);

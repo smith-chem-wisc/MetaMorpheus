@@ -14,6 +14,7 @@ namespace Test;
 public static class FeatureFileMappingTests
 {
     [Test]
+    [Platform("Win", Reason = "Windows drive-letter paths are relative file names off Windows")]
     public static void TryGetFeaturePathForMassSpecFile_MatchesPathIgnoringCase()
     {
         var map = new SearchFeatureFileMap(
@@ -83,6 +84,7 @@ public static class FeatureFileMappingTests
     }
 
     [Test]
+    [Platform("Win", Reason = "Windows drive-letter paths are relative file names off Windows")]
     public static void Clone_CopiesEmbeddedMappings()
     {
         var original = CreateParameters();
@@ -125,6 +127,7 @@ public static class FeatureFileMappingTests
     }
 
     [Test]
+    [Platform("Win", Reason = "Windows drive-letter paths are relative file names off Windows")]
     public static void TaskTomlRoundTrip_PreservesMappingsAndResolvesMzLibParameters()
     {
         var originalTask = new SearchTask
@@ -198,6 +201,7 @@ public static class FeatureFileMappingTests
     }
 
     [Test]
+    [Platform("Win", Reason = "Windows drive-letter paths are relative file names off Windows")]
     public static void SetAllFileSpecificCommonParams_ResolvesMappingForRawFile()
     {
         var commonParameters = new CommonParameters(precursorDeconParams: CreateParameters());

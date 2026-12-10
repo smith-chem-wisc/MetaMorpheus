@@ -185,6 +185,7 @@ namespace Test
         }
 
         [Test]
+        [Platform("Win", Reason = "Windows drive-letter paths are relative file names off Windows")]
         public static void TestCustomFileExtensionGetter()
         {
             string test1 = @"C:\myFile.fasta";

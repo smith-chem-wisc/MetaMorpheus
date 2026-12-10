@@ -25,6 +25,7 @@ namespace Test
         /// centroid and profile acquisitions. MyFileManager always applies peak filtering, so this
         /// also guards against regressions in mzLib's profile-mode filtering path.
         /// </summary>
+        [Platform("Win", Reason = "Bruker readers need native libraries with no macOS or Linux build")]
         [Test]
         [TestCase(@"TestData\centroid_1x_MS1_4x_autoMS2.d", true, 721.86865)]
         [TestCase(@"TestData\profile_1x_MS1_4x_autoMS2.d", false, 716.58715)]
@@ -47,8 +48,8 @@ namespace Test
 
         [Test]
         [TestCase(@"TestData/ok.mgf", @"TestData/okk.xml")]
-        [TestCase(@"TestData\snippet.d", @"TestData\gapdh.fasta")]
-        [TestCase(@"TestData\centroid_1x_MS1_4x_autoMS2.d", @"TestData\gapdh.fasta")]
+        [TestCase(@"TestData\snippet.d", @"TestData\gapdh.fasta", IncludePlatform = "Win")]
+        [TestCase(@"TestData\centroid_1x_MS1_4x_autoMS2.d", @"TestData\gapdh.fasta", IncludePlatform = "Win")]
         [TestCase(@"TopDownTestData/JurkatTopDownRep2Fract1_ms2.msalign", @"TestData/gapdh.fasta")]
         public static void TestQuantificationDoesntCrashOnUnsupportedFiles(string filepath, string dbPath)
         {
@@ -80,8 +81,8 @@ namespace Test
 
         [Test]
         [TestCase(@"TestData/ok.mgf", @"TestData/okk.xml")]
-        [TestCase(@"TestData\snippet.d", @"TestData\gapdh.fasta")]
-        [TestCase(@"TestData\centroid_1x_MS1_4x_autoMS2.d", @"TestData\gapdh.fasta")]
+        [TestCase(@"TestData\snippet.d", @"TestData\gapdh.fasta", IncludePlatform = "Win")]
+        [TestCase(@"TestData\centroid_1x_MS1_4x_autoMS2.d", @"TestData\gapdh.fasta", IncludePlatform = "Win")]
         [TestCase(@"TopDownTestData/JurkatTopDownRep2Fract1_ms2.msalign", @"TestData/gapdh.fasta")]
         public static void TestCalibrationDoesntCrashOnUnsupportedFiles(string filepath, string dbPath)
         {
@@ -115,8 +116,8 @@ namespace Test
 
         [Test]
         [TestCase(@"TestData/ok.mgf", @"TestData/okk.xml")]
-        [TestCase(@"TestData\snippet.d", @"TestData\gapdh.fasta")]
-        [TestCase(@"TestData\centroid_1x_MS1_4x_autoMS2.d", @"TestData\gapdh.fasta")]
+        [TestCase(@"TestData\snippet.d", @"TestData\gapdh.fasta", IncludePlatform = "Win")]
+        [TestCase(@"TestData\centroid_1x_MS1_4x_autoMS2.d", @"TestData\gapdh.fasta", IncludePlatform = "Win")]
         [TestCase(@"TopDownTestData/JurkatTopDownRep2Fract1_ms2.msalign", @"TestData/gapdh.fasta")]
         public static void TestAveragingDoesntCrashOnUnsupportedFiles(string filepath, string dbPath)
         {
@@ -192,6 +193,7 @@ namespace Test
         /// the search runs without crashing.
         /// </summary>
         [Test]
+        [Platform("Win", Reason = "Bruker readers need native libraries with no macOS or Linux build")]
         public static void TestFolderContainingDotDFolderDoesNotCrash()
         {
             // The TestData folder contains snippet.d which is a timsTOF data folder

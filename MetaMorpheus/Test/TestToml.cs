@@ -314,6 +314,7 @@ namespace Test
         }
 
         [Test]
+        [Platform("Win", Reason = "IsoDec ships only a Windows x64 native library")]
         public static void TestFileSpecificDeconvolutionParams()
         {
             string sourceMzml = Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", "PrunedDbSpectra.mzml");

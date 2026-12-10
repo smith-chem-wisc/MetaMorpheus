@@ -136,6 +136,7 @@ namespace Test
         /// Designed to hit the nooks and crannies of ModificationAnalysisEngine
         /// </summary>
         [Test]
+        [Platform("Win", Reason = "Expects the CRLF that Environment.NewLine is on Windows")]
         public static void TestModificationAnalysisEngine()
         {
             var myGptmdTomlPath = Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", "ModificationAnalysis", "GPTMDTaskconfig.toml");
