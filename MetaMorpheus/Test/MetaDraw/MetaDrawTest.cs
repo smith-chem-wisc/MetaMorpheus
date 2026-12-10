@@ -2413,7 +2413,7 @@ namespace Test.MetaDraw
         /// Top-down CZE: each proteoform is plotted at its observed migration time against its predicted mobility (the
         /// model bottom-up CZE PEP uses), counting its modifications. Ubiquitin is unmodified; the N-acetylated proteoform loses one charge.
         /// </summary>
-        [Test]
+        [Test, Category("PlotModelStat")]
         public static void PredictedCzeMobilityPlotsTopDownProteoforms()
         {
             string psmFile = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TopDownTestData\TDGPTMDSearchResults.psmtsv");
@@ -2451,46 +2451,16 @@ namespace Test.MetaDraw
 
         /// <summary>
         /// A match to a sequence variant is drawn in the variant series and flagged in the plot data, as in the
-        /// retention-time plots.
+        /// retention-time plots. An oligo, or a match carrying a modification this installation does not know, is left
+        /// off the plot rather than drawn at a mobility computed without it.
         /// </summary>
-        [Test]
-        public static void PredictedCzeMobilityPlotsAVariantMatchInTheVariantSeries()
-        {
-            string variantFile = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\VariantCrossTest.psmtsv");
-            ObservableCollection<SpectrumMatchFromTsv> psms = new(SpectrumMatchTsvReader.ReadPsmTsv(variantFile, out _));
-            var psmDict = psms.GroupBy(p => p.FileNameWithoutExtension)
-                .ToDictionary(p => p.Key, p => new ObservableCollection<SpectrumMatchFromTsv>(p));
-            var variantPsms = psms.Where(p => !string.IsNullOrEmpty(p.IdentifiedSequenceVariations)).ToList();
-            var nonVariantPsm = psms.Single(p => string.IsNullOrEmpty(p.IdentifiedSequenceVariations));
-
-            var plot = new PlotModelStat("Predicted CZE Mobility vs. Observed Migration Time", psms, psmDict);
-
-            var scatter = plot.Model.Series.OfType<OxyPlot.Series.ScatterSeries>().ToList();
-            var variantPoints = scatter.Where(s => s.MarkerFill == OxyColors.DarkRed).SelectMany(s => s.Points).ToList();
-            var nonVariantPoints = scatter.Where(s => s.MarkerFill != OxyColors.DarkRed).SelectMany(s => s.Points).ToList();
-            Assert.That(variantPoints.Select(p => (string)p.Tag), Is.EquivalentTo(variantPsms.Select(p => p.FullSequence)));
-            Assert.That(nonVariantPoints.Select(p => (string)p.Tag), Is.EqualTo(new[] { nonVariantPsm.FullSequence }));
-
-            var a147t = variantPsms.First(p => p.IdentifiedSequenceVariations == "A147T");
-            var a147tPoint = variantPoints.First(p => (string)p.Tag == a147t.FullSequence);
-            Assert.That(a147tPoint.X, Is.EqualTo(a147t.RetentionTime));
-            var peptide = new PeptideWithSetModifications(a147t.FullSequence, GlobalVariables.AllModsKnownDictionary);
-            Assert.That(a147tPoint.Y, Is.EqualTo(100 * PepAnalysisEngine.GetCifuentesMobility(peptide)).Within(1e-9));
-
-            Assert.That(plot.PlotData.Count(r => r["Is Variant"] == "True"), Is.EqualTo(variantPsms.Count));
-            Assert.That(plot.PlotData.Single(r => r["Is Variant"] == "False")["Full Sequence"], Is.EqualTo(nonVariantPsm.FullSequence));
-        }
-
-        /// <summary>
-        /// The mobility model is for peptides and proteoforms, and counts each modification's charge. An oligo, or a
-        /// match carrying a modification this installation does not know, is left off the plot rather than drawn at a
-        /// mobility computed without it.
-        /// </summary>
-        [Test]
-        public static void PredictedCzeMobilitySkipsOligosAndUnknownModifications()
+        [Test, Category("PlotModelStat")]
+        public static void PredictedCzeMobilityPlotsVariantsAndSkipsOligosAndUnknownModifications()
         {
             string psmFile = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\VariantCrossTest.psmtsv");
             List<PsmFromTsv> peptides = SpectrumMatchTsvReader.ReadPsmTsv(psmFile, out _);
+            var variantPsms = peptides.Where(p => !string.IsNullOrEmpty(p.IdentifiedSequenceVariations)).ToList();
+            var nonVariantPsm = peptides.Single(p => string.IsNullOrEmpty(p.IdentifiedSequenceVariations));
             string osmFile = Path.Combine(TestContext.CurrentContext.TestDirectory, "Transcriptomics", "TestData", "AllOligos.osmtsv");
             OsmFromTsv oligo = SpectrumMatchTsvReader.ReadTsv<OsmFromTsv>(osmFile, out _)[0];
             PsmFromTsv known = peptides.First(p => p.BaseSeq.Contains('K'));
@@ -2503,12 +2473,21 @@ namespace Test.MetaDraw
                 .ToDictionary(p => p.Key, p => new ObservableCollection<SpectrumMatchFromTsv>(p));
 
             var plot = new PlotModelStat("Predicted CZE Mobility vs. Observed Migration Time", matches, matchDict);
-            var tags = plot.Model.Series.OfType<OxyPlot.Series.ScatterSeries>().SelectMany(s => s.Points).Select(p => (string)p.Tag).ToList();
 
-            Assert.That(tags, Has.Count.EqualTo(peptides.Count));
-            Assert.That(plot.PlotData, Has.Count.EqualTo(peptides.Count));
-            Assert.That(tags, Does.Not.Contain(oligo.FullSequence));
-            Assert.That(tags, Does.Not.Contain(unknownModSequence));
+            // each peptide in its series, and nothing else: not the oligo, not the unknown modification
+            var scatter = plot.Model.Series.OfType<OxyPlot.Series.ScatterSeries>().ToList();
+            var variantPoints = scatter.Where(s => s.MarkerFill == OxyColors.DarkRed).SelectMany(s => s.Points).ToList();
+            var nonVariantPoints = scatter.Where(s => s.MarkerFill != OxyColors.DarkRed).SelectMany(s => s.Points).ToList();
+            Assert.That(variantPoints.Select(p => (string)p.Tag), Is.EquivalentTo(variantPsms.Select(p => p.FullSequence)));
+            Assert.That(nonVariantPoints.Select(p => (string)p.Tag), Is.EqualTo(new[] { nonVariantPsm.FullSequence }));
+            Assert.That(plot.PlotData.Count(r => r["Is Variant"] == "True"), Is.EqualTo(variantPsms.Count));
+            Assert.That(plot.PlotData.Single(r => r["Is Variant"] == "False")["Full Sequence"], Is.EqualTo(nonVariantPsm.FullSequence));
+
+            var a147t = variantPsms.First(p => p.IdentifiedSequenceVariations == "A147T");
+            var a147tPoint = variantPoints.First(p => (string)p.Tag == a147t.FullSequence);
+            Assert.That(a147tPoint.X, Is.EqualTo(a147t.RetentionTime));
+            var peptide = new PeptideWithSetModifications(a147t.FullSequence, GlobalVariables.AllModsKnownDictionary);
+            Assert.That(a147tPoint.Y, Is.EqualTo(100 * PepAnalysisEngine.GetCifuentesMobility(peptide)).Within(1e-9));
         }
 
         [Test, Category("PlotModelStat")]
