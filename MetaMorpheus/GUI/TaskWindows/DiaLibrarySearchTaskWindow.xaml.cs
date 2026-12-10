@@ -90,6 +90,7 @@ namespace MetaMorpheusGUI
             LibraryChargesTextBox.Text = shown.LibraryPrecursorCharges;
             LibraryNceTextBox.Text = shown.LibraryNce;
             LibraryDecoysComboBox.SelectedItem = shown.LibraryDecoys;
+            PredictProteinsNotInLibraryCheckBox.IsChecked = shown.PredictProteinsNotInLibrary;
 
             OutputFileNameTextBox.Text = common.TaskDescriptor;
             MaxThreadsTextBox.Text = common.MaxThreadsToUsePerFile.ToString(CultureInfo.InvariantCulture);
@@ -151,7 +152,8 @@ namespace MetaMorpheusGUI
                 return;
             }
             var shown = new TaskWindowDiaLibrarySearch.Fields(FragmentToleranceTextBox.Text, Ms1ToleranceTextBox.Text,
-                ClassifierSeedTextBox.Text, LibraryChargesTextBox.Text, LibraryNceTextBox.Text, (DiaLibraryDecoys)LibraryDecoysComboBox.SelectedItem);
+                ClassifierSeedTextBox.Text, LibraryChargesTextBox.Text, LibraryNceTextBox.Text, (DiaLibraryDecoys)LibraryDecoysComboBox.SelectedItem,
+                PredictProteinsNotInLibraryCheckBox.IsChecked == true);
             if (TaskWindowDiaLibrarySearch.Error(shown) is string error)
             {
                 MessageBox.Show(error, "DIA Library Search Task", MessageBoxButton.OK, MessageBoxImage.Warning);

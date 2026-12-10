@@ -15,9 +15,9 @@ namespace GuiFunctions.Util;
 /// </remarks>
 public static class TaskWindowDiaLibrarySearch
 {
-    /// <summary>The text the window shows for each parameter, and the decoy kind it has chosen.</summary>
+    /// <summary>The text the window shows for each parameter, the decoy kind it has chosen, and whether the proteins a given library lacks are predicted.</summary>
     public sealed record Fields(string FragmentTolerancePpm, string Ms1TolerancePpm, string ClassifierSeed,
-        string LibraryPrecursorCharges, string LibraryNce, DiaLibraryDecoys LibraryDecoys);
+        string LibraryPrecursorCharges, string LibraryNce, DiaLibraryDecoys LibraryDecoys, bool PredictProteinsNotInLibrary = false);
 
     /// <summary>What the window shows for the loaded task's parameters.</summary>
     public static Fields Load(DiaLibrarySearchTaskParameters loaded) =>
@@ -26,7 +26,8 @@ public static class TaskWindowDiaLibrarySearch
             loaded.ClassifierSeed.ToString(CultureInfo.InvariantCulture),
             string.Join(", ", loaded.LibraryPrecursorCharges),
             loaded.LibraryNce.ToString(CultureInfo.InvariantCulture),
-            loaded.LibraryDecoys);
+            loaded.LibraryDecoys,
+            loaded.PredictProteinsNotInLibrary);
 
     /// <summary>Why <paramref name="shown"/> cannot be saved, one line per field that is wrong, or null when it can.</summary>
     public static string Error(Fields shown)
@@ -55,6 +56,7 @@ public static class TaskWindowDiaLibrarySearch
         LibraryPrecursorCharges = Charges(shown.LibraryPrecursorCharges)!,
         LibraryNce = Integer(shown.LibraryNce)!.Value,
         LibraryDecoys = shown.LibraryDecoys,
+        PredictProteinsNotInLibrary = shown.PredictProteinsNotInLibrary,
     };
 
     private static double? Number(string text) =>

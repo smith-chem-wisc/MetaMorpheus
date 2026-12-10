@@ -127,7 +127,7 @@
                     </Grid>
                 </GroupBox>
 
-                <GroupBox Header="Predicted Library (used only when no .msl is given)" DockPanel.Dock="Top">
+                <GroupBox Header="Predicted Library (used when no .msl is given, or for the proteins a given .msl lacks)" DockPanel.Dock="Top">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="1*"/>
@@ -136,7 +136,22 @@
                         <Grid.RowDefinitions>
                             <RowDefinition Height="1*"/>
                             <RowDefinition Height="1*"/>
+                            <RowDefinition Height="1*"/>
                         </Grid.RowDefinitions>
+
+                        <CheckBox x:Name="PredictProteinsNotInLibraryCheckBox" Grid.Column="0" Grid.ColumnSpan="2" Grid.Row="2" Margin="10 8 5 0"
+                                  Content="With an .msl given, also predict the database proteins it lacks (Koina; needs internet)"
+                                  ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
+                            <CheckBox.ToolTip>
+                                <TextBlock>
+                                    Off: a given .msl is searched as it is, and the protein databases only name proteins (no spectra).
+                                    <LineBreak />
+                                    On: the database proteins the .msl names no target of (contaminants, say) are predicted with Prosit 2025
+                                    <LineBreak />
+                                    through Koina, with decoys, and searched together with the .msl.
+                                </TextBlock>
+                            </CheckBox.ToolTip>
+                        </CheckBox>
 
                         <StackPanel Orientation="Horizontal" Margin="5 5 5 0" Grid.Column="0" Grid.Row="0">
                             <Label Content="Precursor Charges:" Width="170" />
