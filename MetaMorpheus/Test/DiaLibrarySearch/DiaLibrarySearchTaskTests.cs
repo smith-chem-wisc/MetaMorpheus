@@ -194,12 +194,15 @@ public class DiaLibrarySearchTaskTests
         run.Library[0].BaseSequence = "PEPTIDEK";
         run.Library[1].BaseSequence = "PEPTIDEPEPTIDEPEPTIK";
         run.Library[2].BaseSequence = "";
+        // Each limit is kept: 9 and 19 residues
+        run.Library[3].BaseSequence = "PEPTIDEKK";
+        run.Library[4].BaseSequence = "PEPTIDEPEPTIDEPEPTI";
         string folder = Path.Combine(_directory, "lengthmask");
         Directory.CreateDirectory(folder);
         using var library = DiaLibrarySearchTask.OpenLibrary(run.WriteLibrary(folder));
 
         var (searched, outside) = DiaLibrarySearchTask.SearchedByLength(library,
-            new Proteomics.ProteolyticDigestion.DigestionParams(minPeptideLength: 9, maxPeptideLength: 15));
+            new Proteomics.ProteolyticDigestion.DigestionParams(minPeptideLength: 9, maxPeptideLength: 19));
         Assert.That(searched, Is.EqualTo(new[] { false, false, true, true, true, true }));
         Assert.That(outside, Is.EqualTo(2));
 
