@@ -434,6 +434,30 @@ public class DiaIrtSelfCalibrationTests
         Assert.That(calibration.FirstPassSearches, Is.EqualTo(1));
     }
 
+    /// <summary>
+    /// The first pass is sized from the targets the search keeps (<see cref="DiaLibrarySearchParameters.SearchedPrecursors"/>),
+    /// not from the whole library: a first pass meant for a third of the library, when the search keeps that third, samples all of
+    /// it and finds its anchors at once. When the search keeps no target, calibration says the peptide lengths left none.
+    /// </summary>
+    [Test]
+    public void TheFirstPassIsSizedFromThePrecursorsSearched()
+    {
+        var run = SyntheticDiaRun.Build(900, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 3) == 1);
+        using var library = MslLibrary.Load(run.WriteLibrary(_directory));
+        DiaLibrarySearchParameters Searching(Func<MslLibraryEntry, bool> kept) =>
+            new() { SearchedPrecursors = Enumerable.Range(0, library.PrecursorCount).Select(i => kept(library.GetEntry(i)!)).ToArray() };
+        // A decoy reverses its target, so the two are in one bucket and are kept together
+        int kept = run.Library.Count(entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 3) == 1);
+
+        var calibration = DiaIrtSelfCalibration.Calibrate(run.Scans, library, Searching(entry => SyntheticDiaRun.Bucket(entry, 3) == 1), new CommonParameters(),
+            firstPassTargetCount: kept, desiredAnchors: kept * 3 / 4);
+
+        Assert.That(calibration.FirstPassSearches, Is.EqualTo(1));
+        var none = Assert.Throws<MetaMorpheusException>(() =>
+            DiaIrtSelfCalibration.Calibrate(run.Scans, library, Searching(entry => entry.IsDecoy), new CommonParameters()));
+        Assert.That(none!.Message, Does.Contain("no target precursors with a library time within the search's peptide lengths"));
+    }
+
     /// <summary>Calibration can be repeated on a disjoint first-pass sample; each sample calibrates the run on its own.</summary>
     [TestCase(1)]
     [TestCase(3)]
