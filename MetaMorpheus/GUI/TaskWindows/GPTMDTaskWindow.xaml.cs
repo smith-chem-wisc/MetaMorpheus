@@ -298,12 +298,7 @@ namespace MetaMorpheusGUI
             FilterOptions.Add(new GptmdFilterViewModel(
                 new FlankingIonCoverageFilter(),
                 "Flanking Ion Coverage",
-                "Requires flanking ions — a fragment from *before* and one from *after* the mod site, regardless of fragmentation direction."
-            ));
-            FilterOptions.Add(new GptmdFilterViewModel(
-                new LastResidueIonFilter(),
-                "Last Residue Ion",
-                "Requires a modification on the peptide's last residue to be placed by a fragment that ends there: y1, or b(n-1) with a y ion that carries the modification. Without either, the modification may be on a residue before the last."
+                "Requires flanking ions — a fragment from *before* and one from *after* the mod site, regardless of fragmentation direction. The peptide's first and last residues have only one flank, so they need only that one."
             ));
 
             if (isRnaMode)

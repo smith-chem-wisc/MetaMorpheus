@@ -335,37 +335,19 @@ public class GptmdFilterTests
         Assert.That(IGptmdFilter.GetFilterTypeName(filter), Is.EqualTo("FlankingIonCoverageFilter"));
     }
 
-    [TestCase(7, FragmentationTerminus.C, 1, "Anywhere.", true, TestName = "LastResidueIonFilter_LastResidue_Y1Seen")]
-    [TestCase(7, FragmentationTerminus.ThreePrime, 1, "Anywhere.", true, TestName = "LastResidueIonFilter_LastResidue_RnaEquivalentSeen")]
-    [TestCase(7, FragmentationTerminus.C, 2, "Anywhere.", false, TestName = "LastResidueIonFilter_LastResidue_OnlyY2Seen")]
-    [TestCase(7, FragmentationTerminus.N, 1, "Anywhere.", false, TestName = "LastResidueIonFilter_LastResidue_OnlyB1Seen")]
-    [TestCase(7, FragmentationTerminus.N, 6, "Anywhere.", false, TestName = "LastResidueIonFilter_LastResidue_OnlyBBeforeLastSeen")]
-    [TestCase(6, FragmentationTerminus.C, 2, "Anywhere.", true, TestName = "LastResidueIonFilter_AnyOtherResidue")]
-    [TestCase(7, FragmentationTerminus.C, 2, "Peptide C-terminal.", true, TestName = "LastResidueIonFilter_TerminalModification")]
-    public void LastResidueIonFilter_NeedsY1ForAModificationOnTheLastResidue(int site, FragmentationTerminus terminus, int fragmentNumber,
-        string locationRestriction, bool passes)
+    // In a 7-residue peptide, b_k breaks bond k and y_k breaks bond 7 - k (its residue position is 8 - k)
+    [TestCase(7, FragmentationTerminus.C, 1, 7, true, TestName = "FlankingIonCoverageFilter_LastResidue_Y1Seen")]
+    [TestCase(7, FragmentationTerminus.N, 6, 6, true, TestName = "FlankingIonCoverageFilter_LastResidue_BBeforeLastSeen")]
+    [TestCase(7, FragmentationTerminus.C, 2, 6, false, TestName = "FlankingIonCoverageFilter_LastResidue_OnlyY2Seen")]
+    [TestCase(1, FragmentationTerminus.N, 1, 1, true, TestName = "FlankingIonCoverageFilter_FirstResidue_B1Seen")]
+    [TestCase(1, FragmentationTerminus.C, 6, 2, true, TestName = "FlankingIonCoverageFilter_FirstResidue_YAfterFirstSeen")]
+    [TestCase(1, FragmentationTerminus.N, 2, 2, false, TestName = "FlankingIonCoverageFilter_FirstResidue_OnlyB2Seen")]
+    public void FlankingIonCoverageFilter_FirstAndLastResidues_NeedOnlyTheFlankTheyHave(int site, FragmentationTerminus terminus,
+        int fragmentNumber, int residuePosition, bool passes)
     {
-        var ions = new List<MatchedFragmentIon> { CreateIon(terminus, fragmentNumber, 1) };
-        var mod = new Modification("a", "a", "a", "a", DummyMotif(), locationRestriction, null, 20);
+        var ions = new List<MatchedFragmentIon> { CreateIon(terminus, fragmentNumber, residuePosition) };
 
-        Assert.That(new LastResidueIonFilter().Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, ions, site, 7, mod), Is.EqualTo(passes));
-    }
-
-    [Test]
-    public void LastResidueIonFilter_BBeforeLastWithAFragmentCarryingTheModification_Passes()
-    {
-        var ions = new List<MatchedFragmentIon> { CreateIon(FragmentationTerminus.N, 6, 6), CreateIon(FragmentationTerminus.C, 3, 5) };
-
-        Assert.That(new LastResidueIonFilter().Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, ions, 7, 7, DummyMod()), Is.True);
-    }
-
-    [Test]
-    public void LastResidueIonFilter_WithoutIons_FailsOnlyTheLastResidue()
-    {
-        var filter = new LastResidueIonFilter();
-
-        Assert.That(filter.Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, null, 7, 7, DummyMod()), Is.False);
-        Assert.That(filter.Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, null, 6, 7, DummyMod()), Is.True);
+        Assert.That(new FlankingIonCoverageFilter().Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, ions, site, 7, DummyMod()), Is.EqualTo(passes));
     }
 
     [Test]

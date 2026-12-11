@@ -121,7 +121,8 @@ public sealed class UniDirectionalIonCoverageFilter : IGptmdFilter
 
 /// <summary>
 /// Requires flanking ions — a fragment from *before* and one from *after* the mod site,
-/// regardless of fragmentation direction.
+/// regardless of fragmentation direction. The peptide's first and last residues have only one flank,
+/// so they need only that one.
 /// </summary>
 public sealed class FlankingIonCoverageFilter : IGptmdFilter
 {
@@ -144,7 +145,7 @@ public sealed class FlankingIonCoverageFilter : IGptmdFilter
 
         bool rightFlank = matchedIons.Any(m => CleavesAt(m, site));
 
-        if (modAttemptingToAdd.LocationRestriction.Contains("terminal", StringComparison.InvariantCultureIgnoreCase))
+        if (site == 1 || site == peptideLength)
             return leftFlank || rightFlank;
 
         return leftFlank && rightFlank;
@@ -162,35 +163,3 @@ public sealed class FlankingIonCoverageFilter : IGptmdFilter
     }
 }
 
-/// <summary>
-/// Requires a modification on the peptide's last residue to be placed by a fragment that ends there: y1, or b(n-1) together with a C-terminal
-/// fragment that carries the modification. b(n-1) alone does not carry its mass, so it cannot show that the mass is real.
-/// Without either, the modification may be on a residue before the last.
-/// </summary>
-public sealed class LastResidueIonFilter : IGptmdFilter
-{
-    public bool Passes(
-        IBioPolymerWithSetMods candidatePeptide,
-        SpectralMatch psm,
-        double newScore,
-        double originalScore,
-        List<MatchedFragmentIon> matchedIons,
-        int peptideOneBasedModSite,
-        int peptideLength,
-        Modification modAttemptingToAdd)
-    {
-        if (peptideOneBasedModSite < peptideLength
-            || modAttemptingToAdd.LocationRestriction.Contains("terminal", StringComparison.InvariantCultureIgnoreCase))
-            return true;
-
-        if (matchedIons == null)
-            return false;
-
-        // Every C-terminal fragment holds the last residue, so it carries the modification
-        var cTerminal = matchedIons.Where(m => m.NeutralTheoreticalProduct.Terminus is FragmentationTerminus.C or FragmentationTerminus.ThreePrime).ToList();
-        bool beforeLast = matchedIons.Any(m => m.NeutralTheoreticalProduct.Terminus is FragmentationTerminus.N or FragmentationTerminus.FivePrime
-            && m.NeutralTheoreticalProduct.FragmentNumber == peptideLength - 1);
-
-        return cTerminal.Any(m => m.NeutralTheoreticalProduct.FragmentNumber == 1) || (beforeLast && cTerminal.Count > 0);
-    }
-}
