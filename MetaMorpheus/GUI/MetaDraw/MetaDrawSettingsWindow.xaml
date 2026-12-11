@@ -342,7 +342,25 @@
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <Expander Header="{Binding DisplayName}" Margin="10 2 0 0">
-                                            <ItemsControl ItemsSource="{Binding Children}">
+                                            <!-- Virtualized, so expanding a large category (Unimod, UniProt: thousands of rows,
+                                                 each with a ComboBox) builds only the visible rows instead of freezing the window.
+                                                 Virtualizing needs a bounded height and its own ScrollViewer, hence MaxHeight and the template. -->
+                                            <ItemsControl ItemsSource="{Binding Children}" MaxHeight="400"
+                                                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Standard"
+                                                          VirtualizingPanel.ScrollUnit="Pixel" ScrollViewer.CanContentScroll="True">
+                                                <ItemsControl.ItemsPanel>
+                                                    <ItemsPanelTemplate>
+                                                        <VirtualizingStackPanel />
+                                                    </ItemsPanelTemplate>
+                                                </ItemsControl.ItemsPanel>
+                                                <ItemsControl.Template>
+                                                    <ControlTemplate TargetType="ItemsControl">
+                                                        <ScrollViewer CanContentScroll="True" Focusable="False"
+                                                                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                                            <ItemsPresenter />
+                                                        </ScrollViewer>
+                                                    </ControlTemplate>
+                                                </ItemsControl.Template>
                                                 <ItemsControl.ItemTemplate>
                                                     <DataTemplate>
                                                         <StackPanel Orientation="Horizontal"
