@@ -286,6 +286,7 @@
                                             </ComboBox.ToolTip>
                                         </ComboBox>
                                     </StackPanel>
+                                    <local:RnaTerminalCapsControl x:Name="RnaTerminalCapsControl" Margin="5" />
                                     <StackPanel Orientation="Horizontal" Margin="5">
                                         <Label x:Name="maxModificationIsoformsLabel" Content="Max Modification Isoforms" />
                                         <local:IntegerTexBoxControl x:Name="MaxModificationIsoformsTextBox" Width="45" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
@@ -315,6 +316,22 @@
                                                 </ToolTip>
                                             </TextBox.ToolTip>
                                         </local:IntegerTexBoxControl>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="5"
+                                                Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
+                                        <CheckBox x:Name="CheckBoxRespectCleavagePromotingModifications" Content="Respect cleavage-promoting modifications" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
+                                            <CheckBox.ToolTip>
+                                                <TextBlock>
+                                                    Some proteases cut only beside a modified residue: StcE, for example, needs an O-glycan two residues before the cut.
+                                                    <LineBreak/>
+                                                    Checked: such a protease cuts only where the search can place that modification (a variable modification, or one annotated in the database).
+                                                    <LineBreak/>
+                                                    Unchecked: it cuts wherever its sequence motif matches, as if the modification were always there.
+                                                    <LineBreak/>
+                                                    No effect on other proteases, or on semi-specific and non-specific searches.
+                                                </TextBlock>
+                                            </CheckBox.ToolTip>
+                                        </CheckBox>
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" Margin="5">
                                         <Label x:Name="ionsToSearchLabel" Content="Dissociation Type" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
@@ -569,6 +586,11 @@
                         </Grid>
                     </Expander>
                 </GroupBox>
+                <GroupBox Header="Identification Filter" DockPanel.Dock="Top">
+                    <local:IdentificationFilterControl x:Name="IdentificationFilterControl" Margin="5"
+                        TaskNote="GPTMD runs FDR without PEP, so under the PEP q-value every match is judged by its q-value notch. The matches GPTMD learns modifications from are chosen by their own q-value notch cutoff (0.05), whatever is chosen here." />
+                </GroupBox>
+
                 <GroupBox Header="Output Options" DockPanel.Dock="Top" ScrollViewer.CanContentScroll="True">
                     <Expander>
                         <CheckBox x:Name="WriteDecoysCheckBox" Margin="20 0 0 0"

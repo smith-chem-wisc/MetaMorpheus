@@ -413,6 +413,10 @@
                                     </StackPanel>
                                 </Grid>
                             </GroupBox>
+                            <!-- Same wording and tooltips as the classic search's criterion; the radio buttons are added in PopulateChoices. -->
+                            <GroupBox Header="Precursor Mass Difference Acceptor Criterion">
+                                <StackPanel x:Name="MassDiffAcceptorPanel" Margin="5" />
+                            </GroupBox>
                         </StackPanel>
                     </Expander>
                 </GroupBox>
@@ -707,6 +711,11 @@
                             </GroupBox>
                         </StackPanel>
                     </Expander>
+                </GroupBox>
+
+                <GroupBox Header="Identification Filter" DockPanel.Dock="Top">
+                    <local:IdentificationFilterControl x:Name="IdentificationFilterControl" Margin="5"
+                        TaskNote="The glyco PSM tables are cut at a pooled q-value of 0.01, whatever is chosen here; the chosen filter decides which matches build the protein groups and the protein FDR." />
                 </GroupBox>
 
                 <!--output options-->
