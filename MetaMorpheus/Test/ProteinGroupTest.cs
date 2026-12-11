@@ -696,7 +696,7 @@ namespace Test
                 Assert.That(sites[0].ModificationIdWithMotif, Is.EqualTo("Oxidation on S"));
                 Assert.That(sites[0].Fraction, Is.EqualTo(0.1957));
                 Assert.That(sites[0].Numerator, Is.EqualTo(1.281E+05).Within(50));
-                Assert.That(sites[0].Denominator, Is.EqualTo(6.543E+05).Within(500));
+                Assert.That(sites[0].Denominator, Is.EqualTo(6.543E+05).Within(50));
             }
 
             Directory.Delete(outputFolder, true);
