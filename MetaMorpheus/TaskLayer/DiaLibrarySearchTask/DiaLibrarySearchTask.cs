@@ -317,7 +317,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         new DiaPeptideFile(peptidePath, peptideRows, contaminantsAssessed).WriteResults(peptidePath);
         FinishedWritingFile(peptidePath, new List<string> { taskId });
 
-        int? proteinGroupCount = proteins is null || firstRun is null ? null
+        int? proteinGroupCount = proteins is null || firstRun is null || !Parameters.DoParsimony ? null
             : WriteProteinGroups(OutputFolder, taskId, peptides, proteins, library, firstRun, fixedModifications, variableModifications);
 
         // Each run's calibration anchors (D12), so a bad retention-time fit can be seen

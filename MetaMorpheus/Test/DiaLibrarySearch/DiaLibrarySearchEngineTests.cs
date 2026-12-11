@@ -1936,27 +1936,46 @@ public class DiaLibrarySearchEngineTests
     }
 
     /// <summary>
-    /// The search runs candidates in parallel; the result must not depend on the thread count, match for match, in
-    /// order, including every feature, score and q-value.
+    /// The search runs candidates in parallel, and iRT self-calibration runs searches of its own. As the task runs them,
+    /// neither may depend on the thread count: calibration, then the search with that calibration applied. Its MS1 offset,
+    /// fragment intensity table and iRT composition fit are all read inside the parallel scoring. Compared exactly: the
+    /// calibration, and every match in order (index, score, q-value, apex and every feature).
     /// </summary>
     [Test]
-    public void ParallelSearchGivesTheSameResultAsOneThread()
+    public void ParallelCalibrationAndSearchGiveTheSameResultAsOneThread()
     {
-        var run = SyntheticDiaRun.Build(200, entry => SyntheticDiaRun.Bucket(entry, 4) != 0, noisePeaksPerScan: 600);
+        var run = SyntheticDiaRun.Build(200, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, noisePeaksPerScan: 600,
+            withMs1: true, ppmOffset: 8);
         using var library = MslLibrary.Load(run.WriteLibrary(_directory));
-        DiaLibrarySearchResults Run(int threads) => (DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, EndpointMap,
-            new DiaLibrarySearchParameters(), new CommonParameters(maxThreadsToUsePerFile: threads), [], []).Run();
-
-        var one = Run(1).Matches;
-        var four = Run(4).Matches;
-
-        Assert.That(four, Has.Count.EqualTo(one.Count));
-        for (int i = 0; i < one.Count; i++)
+        (DiaIrtCalibration Calibration, List<DiaPrecursorMatch> Matches) Run(int threads)
         {
-            Assert.That(four[i].PrecursorIndex, Is.EqualTo(one[i].PrecursorIndex), $"row {i}");
-            Assert.That(four[i].Score, Is.EqualTo(one[i].Score), $"row {i}");
-            Assert.That(four[i].QValue, Is.EqualTo(one[i].QValue), $"row {i}");
-            Assert.That(four[i].Features, Is.EqualTo(one[i].Features), $"row {i}");
+            var common = new CommonParameters(maxThreadsToUsePerFile: threads);
+            var parameters = new DiaLibrarySearchParameters();
+            var calibration = DiaIrtSelfCalibration.Calibrate(run.Scans, library, parameters, common);
+            return (calibration, ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, calibration.Model,
+                calibration.ApplyTo(parameters), common, [], []).Run()).Matches);
+        }
+
+        var one = Run(1);
+        var four = Run(4);
+
+        // Without these, the calibrated scoring is not what runs in parallel
+        Assert.That(one.Calibration.Ms1Offset, Is.Not.Null);
+        Assert.That(one.Calibration.FragmentIntensities, Is.Not.Null);
+        Assert.That(one.Calibration.IrtComposition, Is.Not.Null);
+        Assert.That(four.Calibration.AnchorCount, Is.EqualTo(one.Calibration.AnchorCount));
+        Assert.That(four.Calibration.IrtHalfWindow, Is.EqualTo(one.Calibration.IrtHalfWindow));
+        for (int minute = 0; minute <= 10; minute++)
+            Assert.That(four.Calibration.Model.ToIrt(new RtMinutes(minute)).Value,
+                Is.EqualTo(one.Calibration.Model.ToIrt(new RtMinutes(minute)).Value), $"iRT at {minute} min");
+        Assert.That(four.Matches, Has.Count.EqualTo(one.Matches.Count));
+        for (int i = 0; i < one.Matches.Count; i++)
+        {
+            Assert.That(four.Matches[i].PrecursorIndex, Is.EqualTo(one.Matches[i].PrecursorIndex), $"row {i}");
+            Assert.That(four.Matches[i].Score, Is.EqualTo(one.Matches[i].Score), $"row {i}");
+            Assert.That(four.Matches[i].QValue, Is.EqualTo(one.Matches[i].QValue), $"row {i}");
+            Assert.That(four.Matches[i].ApexRt.Value, Is.EqualTo(one.Matches[i].ApexRt.Value), $"row {i}");
+            Assert.That(four.Matches[i].Features, Is.EqualTo(one.Matches[i].Features), $"row {i}");
         }
     }
 
@@ -2121,6 +2140,41 @@ public class DiaLibrarySearchEngineTests
         Assert.That(plain, Is.Not.Empty);
         Assert.That(withExtra, Is.EqualTo(plain));
         Assert.That(withMs2, Is.Not.EqualTo(plain), "searched, a scan in this window would change the matches");
+    }
+
+    /// <summary>
+    /// mzLib's Thermo reader moved a DIA scan's isolation centre onto any fragment peak within 0.1 m/z of it (before mzLib
+    /// #1637): a third of an Eclipse run's MS2 scans, which then read as 9,254 windows instead of 20. A run whose scans are
+    /// moved like that, a quarter up by 0.09 m/z and a quarter down by 0.06, must calibrate its iRT and masses and search
+    /// exactly as the run itself.
+    /// </summary>
+    [Test]
+    public void ScansAReaderMovedSlightlyStayInTheirWindow()
+    {
+        // Masses 8 ppm off, as in DiaMassCalibrationTests: mass calibration needs errors to fit
+        SyntheticDiaRun Build() => SyntheticDiaRun.Build(300, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, withMs1: true, ppmOffset: 8);
+        var run = Build();
+        // Moved scans are made from the same run built again, so the two pipelines share no scan or spectrum
+        var moved = Build().Scans.Select(scan => scan.MsnOrder != 2 || scan.OneBasedScanNumber % 4 is 0 or 2 ? scan
+            : SyntheticDiaRun.Scan(scan.MassSpectrum, scan.OneBasedScanNumber, scan.RetentionTime,
+                scan.IsolationMz + (scan.OneBasedScanNumber % 4 == 1 ? 0.09 : -0.06))).ToArray();
+        using var library = MslLibrary.Load(run.WriteLibrary(_directory));
+
+        string Pipeline(MsDataScan[] scans)
+        {
+            var parameters = new DiaLibrarySearchParameters();
+            var calibration = DiaIrtSelfCalibration.Calibrate(scans, library, parameters, new CommonParameters());
+            var matches = ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(scans, library, calibration.Model, calibration.ApplyTo(parameters),
+                new CommonParameters(), [], []).Run()).Matches;
+            var mass = DiaMassCalibration.Calibrate(scans, matches, library, new CommonParameters());
+            return $"{calibration.AnchorCount} {calibration.IrtHalfWindow:R} {calibration.Model.ToIrt(new RtMinutes(5)).Value:R}\n" +
+                $"{mass.Ms1Points} {mass.Ms2Points} {mass.Ms1MedianPpmBefore:R} {mass.Ms2MedianPpmBefore:R} {mass.Scans.Sum(s => s.MassSpectrum.XArray.Sum()):R}\n" +
+                string.Join("\n", matches.Select(m => $"{m.PrecursorIndex} {m.Score:R} {m.QValue:R} {m.ApexRt.Value:R}"));
+        }
+
+        Assert.That(moved.Where(s => s.MsnOrder == 2).Select(s => s.IsolationRange.Minimum).Distinct().Count(),
+            Is.EqualTo(3 * SyntheticDiaRun.WindowCount), "each window's scans sit at three centres");
+        Assert.That(Pipeline(moved), Is.EqualTo(Pipeline(run.Scans)));
     }
 
     /// <summary>

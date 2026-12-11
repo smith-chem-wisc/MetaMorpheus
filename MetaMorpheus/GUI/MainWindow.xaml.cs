@@ -606,7 +606,7 @@ namespace MetaMorpheusGUI
         /// </summary>
         private void AddProteinDatabase_Click(object sender, RoutedEventArgs e)
         {
-            var openPicker = StartOpenFileDialog("Database Files|*.xml;*.xml.gz;*.fasta;*.fa;*.msp");
+            var openPicker = StartOpenFileDialog("Database Files|*.xml;*.xml.gz;*.fasta;*.fa;*.msp;*.msl");
 
             if (openPicker.ShowDialog() == true)
             {
@@ -1868,6 +1868,7 @@ namespace MetaMorpheusGUI
                 case ".fasta":
                 case ".fa":
                 case ".msp":
+                case ".msl": // mzLib's binary spectral library (DbForTask.IsSpectralLibrary)
                     ProteinDbForDataGrid uu = new ProteinDbForDataGrid(filePath);
                     if (!DatabaseExists(ProteinDatabases, uu))
                     {
