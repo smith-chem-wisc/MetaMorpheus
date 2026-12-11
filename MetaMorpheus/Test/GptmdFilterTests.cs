@@ -335,6 +335,21 @@ public class GptmdFilterTests
         Assert.That(IGptmdFilter.GetFilterTypeName(filter), Is.EqualTo("FlankingIonCoverageFilter"));
     }
 
+    // In a 7-residue peptide, b_k breaks bond k and y_k breaks bond 7 - k (its residue position is 8 - k)
+    [TestCase(7, FragmentationTerminus.C, 1, 7, true, TestName = "FlankingIonCoverageFilter_LastResidue_Y1Seen")]
+    [TestCase(7, FragmentationTerminus.N, 6, 6, true, TestName = "FlankingIonCoverageFilter_LastResidue_BBeforeLastSeen")]
+    [TestCase(7, FragmentationTerminus.C, 2, 6, false, TestName = "FlankingIonCoverageFilter_LastResidue_OnlyY2Seen")]
+    [TestCase(1, FragmentationTerminus.N, 1, 1, true, TestName = "FlankingIonCoverageFilter_FirstResidue_B1Seen")]
+    [TestCase(1, FragmentationTerminus.C, 6, 2, true, TestName = "FlankingIonCoverageFilter_FirstResidue_YAfterFirstSeen")]
+    [TestCase(1, FragmentationTerminus.N, 2, 2, false, TestName = "FlankingIonCoverageFilter_FirstResidue_OnlyB2Seen")]
+    public void FlankingIonCoverageFilter_FirstAndLastResidues_NeedOnlyTheFlankTheyHave(int site, FragmentationTerminus terminus,
+        int fragmentNumber, int residuePosition, bool passes)
+    {
+        var ions = new List<MatchedFragmentIon> { CreateIon(terminus, fragmentNumber, residuePosition) };
+
+        Assert.That(new FlankingIonCoverageFilter().Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, ions, site, 7, DummyMod()), Is.EqualTo(passes));
+    }
+
     [Test]
     public void UniDirectionalIonCoverageFilter_Passes_ReturnsFalseIfNoMatchedIons()
     {

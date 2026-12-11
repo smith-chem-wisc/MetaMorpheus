@@ -121,7 +121,8 @@ public sealed class UniDirectionalIonCoverageFilter : IGptmdFilter
 
 /// <summary>
 /// Requires flanking ions — a fragment from *before* and one from *after* the mod site,
-/// regardless of fragmentation direction.
+/// regardless of fragmentation direction. The peptide's ends count as flanks, so a mod on the first
+/// or last residue needs only the fragment on its other side.
 /// </summary>
 public sealed class FlankingIonCoverageFilter : IGptmdFilter
 {
@@ -140,12 +141,10 @@ public sealed class FlankingIonCoverageFilter : IGptmdFilter
 
         int site = peptideOneBasedModSite;
 
-        bool leftFlank = matchedIons.Any(m => CleavesAt(m, site - 1));
+        // No fragment breaks a bond outside the peptide, so its ends count as flanks
+        bool leftFlank = site == 1 || matchedIons.Any(m => CleavesAt(m, site - 1));
 
-        bool rightFlank = matchedIons.Any(m => CleavesAt(m, site));
-
-        if (modAttemptingToAdd.LocationRestriction.Contains("terminal", StringComparison.InvariantCultureIgnoreCase))
-            return leftFlank || rightFlank;
+        bool rightFlank = site == peptideLength || matchedIons.Any(m => CleavesAt(m, site));
 
         return leftFlank && rightFlank;
     }
