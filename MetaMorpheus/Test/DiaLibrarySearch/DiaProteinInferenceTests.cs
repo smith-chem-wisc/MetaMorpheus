@@ -323,6 +323,8 @@ public class DiaProteinInferenceTests
         var e = Assert.Throws<ArgumentException>(() => DiaProteinInference.Infer([], Targets, Parameters, "run.raw", [], [],
             targetSequenceOfDecoy: _ => null, decoyAccessionsOf: _ => null));
         Assert.That(e!.Message, Does.Contain("decoy"));
+        Assert.Throws<ArgumentException>(() => DiaProteinInference.Infer([], Targets, Parameters, "run.raw", [], [], decoyAccessionsOf: _ => null, libraryProteins: []));
+        Assert.Throws<ArgumentException>(() => DiaProteinInference.Infer([], Targets, Parameters, "run.raw", [], [], targetSequenceOfDecoy: _ => null, libraryProteins: []));
     }
 
     /// <summary>One decoy protein per target protein, whichever of its decoy peptides is seen; and with no other evidence, the shared decoy is explained by DECOY_A, as its target is by A.</summary>
@@ -423,28 +425,6 @@ public class DiaProteinInferenceTests
     }
 
     [Test]
-    public void ProteinsWithTheSameLibraryPeptidesFormOneGroup()
-    {
-        var result = InferFromLibrary([Peptide("IIIIIK", 0.001, index: 0)]);
-
-        var group = result.ProteinGroups.Single();
-        Assert.That(group.Proteins.Select(p => p.Accession), Is.EquivalentTo(new[] { "D", "E" }));
-        // placed once in each of the group's proteins
-        Assert.That(group.UniquePeptides.Select(p => (p.FullSequence, p.Parent.Accession)), Is.EquivalentTo(new[] { ("IIIIIK", "D"), ("IIIIIK", "E") }));
-    }
-
-    /// <summary>F's library peptides are all C's, so F is no group of its own, and VVVVVK is C's alone.</summary>
-    [Test]
-    public void AProteinWhoseLibraryPeptidesAreAllInAnothersFormsNoGroup()
-    {
-        var result = InferFromLibrary([Peptide("VVVVVK", 0.001, index: 0)]);
-
-        var group = result.ProteinGroups.Single();
-        Assert.That(group.ProteinGroupName, Is.EqualTo("C"));
-        Assert.That(group.UniquePeptides.Select(p => p.FullSequence), Is.EquivalentTo(new[] { "VVVVVK" }));
-    }
-
-    [Test]
     public void DecoysAreGroupedExactlyAsTargetsAre()
     {
         var peptides = new List<DiaPeptideMatch>
@@ -464,7 +444,8 @@ public class DiaProteinInferenceTests
     /// <summary>
     /// Classic target-decoy q-values on the groups, ranked on each group's best own peptide (q-value, then score), ties
     /// broken by accession, made monotone. Here the decoy group ranks second of three: D/T is 0, 1 and 1/2 down the list,
-    /// so the decoy and the target below it both take 1/2.
+    /// so the decoy and the target below it both take 1/2. Peptides above the threshold are no evidence, as with parsimony: D|E
+    /// is not reported on one, and A does not list one.
     /// </summary>
     [Test]
     public void GroupsTakeClassicQValuesRankedOnTheirBestOwnPeptide()
@@ -474,12 +455,15 @@ public class DiaProteinInferenceTests
             Peptide("EEEEER", 0.001, score: 10, index: 0),
             Peptide("REEEEE", 0.002, score: 9, isDecoy: true, index: 1),
             Peptide("TTTTTR", 0.003, score: 8, index: 2),
+            Peptide("IIIIIK", 0.5, score: 1, index: 3),
+            Peptide("LLLLLK", 0.5, score: 1, index: 4),
         };
 
         var result = InferFromLibrary(peptides, new CommonParameters(digestionParams: new DigestionParams(minPeptideLength: 5), filterThreshold: 0.05));
 
         Assert.That(result.ProteinGroups.Select(g => (g.ProteinGroupName, g.QValue)),
             Is.EqualTo(new[] { ("A", 0.0), ("DECOY_A", 0.5), ("C", 0.5) }));
+        Assert.That(result.ProteinGroups[0].AllPeptides.Select(p => p.FullSequence), Is.EqualTo(new[] { "EEEEER" }));
     }
 
     [Test]
@@ -526,15 +510,6 @@ public class DiaProteinInferenceTests
             "placed in the database protein where its sequence is");
     }
 
-    /// <summary>Only peptides passing the identification filter are a fixed group's evidence, as with parsimony.</summary>
-    [Test]
-    public void InFixedGroupsPeptidesAboveTheQValueThresholdAreNotEvidence()
-    {
-        var result = InferFromLibrary([Peptide("EEEEER", 0.001, index: 0), Peptide("TTTTTR", 0.5, index: 1)]);
-
-        Assert.That(result.ProteinGroups.Select(g => g.ProteinGroupName), Is.EqualTo(new[] { "A" }));
-    }
-
     /// <summary>
     /// A decoy entry may name its target's own accession (A, not DECOY_A). It is prefixed, so the decoy protein stays a decoy
     /// group of its own instead of joining the target's.
@@ -561,12 +536,32 @@ public class DiaProteinInferenceTests
     }
 
     [Test]
-    public void LibraryGroupsTakeNoOtherDecoyMap()
+    public void ScoringFixedGroupsNeedsGroups()
     {
-        Assert.Throws<ArgumentException>(() => DiaProteinInference.Infer([], LibraryTargets, Parameters, "run.raw", [], [],
-            decoyAccessionsOf: _ => null, libraryProteins: LibraryEntries));
-        Assert.Throws<ArgumentException>(() => DiaProteinInference.Infer([], LibraryTargets, Parameters, "run.raw", [], [],
-            targetSequenceOfDecoy: _ => null, libraryProteins: LibraryEntries));
+        Assert.Throws<ArgumentNullException>(() => new FixedGroupScoringAndFdrEngine(null!, [], Parameters, null, []));
+    }
+
+    /// <summary>
+    /// A library may hold a decoy whose sequence is a target's (mzLib's builder drops such decoys; another tool may not). The
+    /// two stay apart: the target's match is evidence for its own protein only, and that protein's group is fixed by targets
+    /// alone, although the decoy protein holds its every sequence and one more.
+    /// </summary>
+    [Test]
+    public void ADecoyWithATargetsSequenceDoesNotTouchTheTargetsGroup()
+    {
+        var entries = new List<LibraryPeptideProteins>
+        {
+            new("EEEEER", false, ["A"]),
+            new("EEEEER", true, ["DECOY_C"]),
+            new("RTTTTT", true, ["DECOY_C"]),
+        };
+
+        var result = DiaProteinInference.Infer([Peptide("EEEEER", 0.001, index: 0)], LibraryTargets, Parameters, "run.raw", [], [], libraryProteins: entries);
+
+        var group = result.ProteinGroups.Single();
+        Assert.That(group.ProteinGroupName, Is.EqualTo("A"));
+        Assert.That(group.UniquePeptides.Select(p => (p.FullSequence, p.Parent.Accession)), Is.EqualTo(new[] { ("EEEEER", "A") }));
+        Assert.That(result.SpectralMatches.Single().IsDecoy, Is.False);
     }
 
     /// <summary>

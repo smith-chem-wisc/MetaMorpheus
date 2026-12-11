@@ -10,82 +10,48 @@ namespace EngineLayer;
 /// <summary>
 /// Protein groups fixed before the data, from the peptides the search space records for each protein (The et al., J Am Soc
 /// Mass Spectrom 2016): proteins with the same peptides form one group, and a protein whose peptides are all another's forms
-/// none. A peptide is a group's own when exactly one group holds it. Ranking each group on its own peptides only keeps a
-/// peptide shared by a present and an absent protein from vouching for the absent one, which parsimony over the observed
-/// peptides does not (The et al., J Proteome Res 2018).
+/// none. Ranking each group only on the peptides no other group holds keeps a peptide shared by a present and an absent
+/// protein from vouching for the absent one, which parsimony over the observed peptides does not (The et al., J Proteome Res
+/// 2018).
 /// </summary>
 /// <remarks>
 /// The groups depend on the search space alone, never on which peptides were seen, so they are the same in every run and
 /// for any order of the input. Targets and decoys must be described alike, or decoy groups stop standing for false target
 /// groups.
 /// </remarks>
-public sealed class FixedProteinGroups
+public static class FixedProteinGroups
 {
-    private readonly List<string[]> _members = [];
-    private readonly Dictionary<string, int> _groupOfSequence = new(StringComparer.Ordinal);
-
-    /// <param name="entries">Each peptide of the search space with the accessions of every protein that holds it.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="entries"/> is null.</exception>
-    public FixedProteinGroups(IEnumerable<(string Sequence, IEnumerable<string> Accessions)> entries)
+    /// <summary>Each group's protein accessions in ordinal order, the groups ordered by their first.</summary>
+    /// <param name="proteinsOfPeptides">For each peptide of the search space, the accessions of every protein that holds it.</param>
+    public static List<string[]> Of(IEnumerable<IReadOnlyCollection<string>> proteinsOfPeptides)
     {
-        ArgumentNullException.ThrowIfNull(entries);
-        var peptidesOf = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        foreach (var (sequence, accessions) in entries)
+        var peptidesOf = new Dictionary<string, HashSet<int>>(StringComparer.Ordinal);
+        int peptide = 0;
+        foreach (var accessions in proteinsOfPeptides)
         {
             foreach (string accession in accessions)
             {
-                if (!peptidesOf.TryGetValue(accession, out var set))
+                if (!peptidesOf.TryGetValue(accession, out var peptides))
                 {
-                    peptidesOf[accession] = set = new HashSet<string>(StringComparer.Ordinal);
+                    peptidesOf[accession] = peptides = [];
                 }
-                set.Add(sequence);
+                peptides.Add(peptide);
             }
+            peptide++;
         }
 
         // proteins with the same peptides are one candidate group
-        var candidates = peptidesOf
-            .GroupBy(kv => string.Join("\u0001", kv.Value.Order(StringComparer.Ordinal)), StringComparer.Ordinal)
+        var candidates = peptidesOf.GroupBy(kv => string.Join(',', kv.Value.Order()), StringComparer.Ordinal)
             .Select(g => (Members: g.Select(kv => kv.Key).Order(StringComparer.Ordinal).ToArray(), Peptides: g.First().Value))
             .OrderBy(c => c.Members[0], StringComparer.Ordinal)
             .ToList();
-        var holders = new Dictionary<string, List<int>>(StringComparer.Ordinal);
-        for (int i = 0; i < candidates.Count; i++)
-        {
-            foreach (string sequence in candidates[i].Peptides)
-            {
-                if (!holders.TryGetValue(sequence, out var list))
-                {
-                    holders[sequence] = list = [];
-                }
-                list.Add(i);
-            }
-        }
+        var holders = candidates.SelectMany(c => c.Peptides.Select(p => (Peptide: p, Holder: c.Peptides))).ToLookup(h => h.Peptide, h => h.Holder);
 
         // a candidate whose peptides are all another's is no group: any superset holds its rarest peptide
-        var groupOfCandidate = new int[candidates.Count];
-        for (int i = 0; i < candidates.Count; i++)
-        {
-            var peptides = candidates[i].Peptides;
-            string rarest = peptides.MinBy(s => holders[s].Count)!;
-            bool inAnother = holders[rarest].Any(j => j != i && candidates[j].Peptides.Count > peptides.Count && peptides.IsSubsetOf(candidates[j].Peptides));
-            groupOfCandidate[i] = inAnother ? -1 : _members.Count;
-            if (!inAnother)
-            {
-                _members.Add(candidates[i].Members);
-            }
-        }
-        foreach (var (sequence, list) in holders)
-        {
-            var groups = list.Select(i => groupOfCandidate[i]).Where(g => g >= 0).Distinct().ToList();
-            _groupOfSequence[sequence] = groups.Count == 1 ? groups[0] : -1;
-        }
+        return candidates
+            .Where(c => !holders[c.Peptides.MinBy(p => holders[p].Count())].Any(c.Peptides.IsProperSubsetOf))
+            .Select(c => c.Members).ToList();
     }
-
-    /// <summary>Each group's protein accessions, in ordinal order; a group's index is its place here.</summary>
-    public IReadOnlyList<IReadOnlyList<string>> Members => _members;
-
-    /// <summary>The group a peptide is its own peptide of, or -1 when it is shared or no group holds it.</summary>
-    public int GroupOwning(string sequence) => _groupOfSequence.TryGetValue(sequence, out int group) ? group : -1;
 }
 
 /// <summary>
@@ -106,10 +72,9 @@ public sealed class FixedGroupScoringAndFdrEngine : ProteinScoringAndFdrEngine
     /// <exception cref="ArgumentNullException"><paramref name="proteinGroups"/> or <paramref name="matches"/> is null.</exception>
     public FixedGroupScoringAndFdrEngine(List<ProteinGroup> proteinGroups, IList<SpectralMatch> matches, CommonParameters commonParameters,
         List<(string fileName, CommonParameters fileSpecificParameters)>? fileSpecificParameters, List<string> nestedIds)
-        : base(proteinGroups, matches, noOneHitWonders: false, treatModPeptidesAsDifferentPeptides: true,
+        : base(proteinGroups ?? throw new ArgumentNullException(nameof(proteinGroups)), matches, noOneHitWonders: false, treatModPeptidesAsDifferentPeptides: true,
             mergeIndistinguishableProteinGroups: false, commonParameters, fileSpecificParameters!, nestedIds, labelPeptidesUniqueToOneGroup: false)
     {
-        ArgumentNullException.ThrowIfNull(proteinGroups);
         ArgumentNullException.ThrowIfNull(matches);
         _groups = proteinGroups;
         _matches = matches;
@@ -136,6 +101,9 @@ public sealed class FixedGroupScoringAndFdrEngine : ProteinScoringAndFdrEngine
         var scored = new List<ProteinGroup>();
         foreach (var group in _groups)
         {
+            // as in ScoreProteinGroups, a group lists only peptides a passing match identifies
+            group.AllPeptides.RemoveWhere(peptide => !matchesOf.ContainsKey(peptide));
+            group.UniquePeptides.RemoveWhere(peptide => !matchesOf.ContainsKey(peptide));
             foreach (var peptide in group.UniquePeptides)
             {
                 if (matchesOf.TryGetValue(peptide, out var own))
