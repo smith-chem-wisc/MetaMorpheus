@@ -1019,12 +1019,14 @@ namespace Test
         /// The user's case under TMT: one protein, oxidation on M3 or on M5 explains the spectrum equally well. The
         /// match is unique to the protein's group, so its reporter ions count for that group, as one peptide row
         /// standing for both sites (mzLib's LocalizationAmbiguousPeptide). Before, every match without one full
-        /// sequence was filtered out here, and the group got nothing from it.
+        /// sequence was filtered out here, and the group got nothing from it. It is quantified beside a match of one full
+        /// sequence, as in most searches, and alone, when it is the run's only quantifiable match.
         /// </summary>
-        [Test]
-        public static void MatchAmbiguousOnlyInModificationSite_QuantifiesItsGroup()
+        [TestCase(true)]
+        [TestCase(false)]
+        public static void MatchAmbiguousOnlyInModificationSite_QuantifiesItsGroup(bool besideAMatchOfOneFullSequence)
         {
-            string folder = StageFolder("TmtLocalizationAmbiguous");
+            string folder = StageFolder("TmtLocalizationAmbiguous" + besideAMatchOfOneFullSequence);
             try
             {
                 string rawPath = RawPathIn(folder);
@@ -1039,16 +1041,18 @@ namespace Test
 
                 var group = GroupOf(protein, new[] { at3, at5 }, new[] { psm });
 
-                // A search always has peptides of one full sequence too, and mzLib refuses a run without any.
+                // A search usually has peptides of one full sequence too. Alone, the run has none, which mzLib before
+                // 1.0.600 refused ("No modified biopolymers (peptides) provided for quantification").
                 var otherPeptide = FirstPeptideOf(new Protein("PEPTIDEKPEPTIDER", "PROTEINC", "ORGANISM"));
                 var other = ReporterIonPsm(rawPath, otherPeptide, scanNumber: 2);
                 var otherGroup = GroupOf((Protein)otherPeptide.Parent, new[] { otherPeptide }, new[] { other });
 
                 var (warnings, parameters) = RunMultiplexAnalysis(
                     new List<string> { rawPath }, StageOutput(folder),
-                    allSpectralMatches: new List<SpectralMatch> { psm, other },
-                    proteinGroups: new List<ProteinGroup> { group, otherGroup });
+                    allSpectralMatches: besideAMatchOfOneFullSequence ? new List<SpectralMatch> { psm, other } : new List<SpectralMatch> { psm },
+                    proteinGroups: besideAMatchOfOneFullSequence ? new List<ProteinGroup> { group, otherGroup } : new List<ProteinGroup> { group });
 
+                Assert.That(warnings, Has.None.Contains("did not run"));
                 var results = parameters.MultiplexQuantificationResults;
                 Assert.That(results, Is.Not.Null, "the match reaches quantification");
                 Assert.That(results.AmbiguousSpectralMatchesExcluded, Is.Zero);
@@ -1297,6 +1301,71 @@ namespace Test
                 Assert.That(warnings, Has.None.Contains("No spectral matches carried reporter ion intensities"),
                     "the matches did carry them; the contaminant filter is what removed them");
                 Assert.That(parameters.MultiplexQuantificationResults, Is.Null);
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
+        }
+
+        /// <summary>
+        /// The same guard when the only contaminant match could not be quantified even with contaminants written: it
+        /// carries no reporter ions, its candidates differ in their modifications and not only in where they sit, or it
+        /// carries no multiplex label. The contaminant filter did not empty the set, so the warning must not blame it.
+        /// Each case stops the guard's quantifiability check at a different step.
+        /// </summary>
+        [TestCase("no reporter ions")]
+        [TestCase("ambiguous in its modifications")]
+        [TestCase("no multiplex label")]
+        public static void TheOnlyContaminantMatchIsUnquantifiableAnyway_TheWarningDoesNotBlameTheFilter(string why)
+        {
+            string folder = StageFolder("TmtGuardContaminantAnyway" + why.Replace(" ", ""));
+            try
+            {
+                string rawPath = RawPathIn(folder);
+                WriteDesign(folder, ValidDesignRows(rawPath));
+
+                var contaminant = new Protein("ACMDMEKGGGR", "CONTAMINANTA", "ORGANISM", isContaminant: true);
+                var labelled = FirstPeptideOf(contaminant);
+                SpectralMatch psm;
+                IBioPolymerWithSetMods[] peptides;
+                switch (why)
+                {
+                    case "no reporter ions":
+                        psm = ReporterIonPsm(rawPath, labelled, withReporterIons: false);
+                        peptides = new[] { labelled };
+                        Assert.That(psm.IsobaricMassTagReporterIonIntensities, Is.Null);
+                        break;
+                    case "ambiguous in its modifications":
+                        var oxidized = OxidizedAt(contaminant, 3);
+                        psm = AmbiguousPsm(rawPath, labelled, oxidized);
+                        peptides = new[] { labelled, oxidized };
+                        Assert.That(psm.FullSequence, Is.Null, "two full sequences match the scan");
+                        Assert.That(psm.BaseSequence, Is.EqualTo("ACMDMEK"), "so the filter keeps it");
+                        Assert.That(LocalizationAmbiguousPeptide.SiteFreeIdentityOrNull(psm), Is.Null,
+                            "the candidates differ in their modifications, not only in where they sit");
+                        break;
+                    default:
+                        var unlabelled = contaminant
+                            .Digest(new DigestionParams(), new List<Modification>(), new List<Modification>())
+                            .First();
+                        psm = ReporterIonPsm(rawPath, unlabelled);
+                        peptides = new[] { unlabelled };
+                        Assert.That(unlabelled.AllModsOneIsNterminus, Is.Empty);
+                        break;
+                }
+                Assert.That(psm.IsContaminant, Is.True);
+
+                var (warnings, parameters) = RunMultiplexAnalysis(
+                    new List<string> { rawPath }, StageOutput(folder),
+                    allSpectralMatches: new List<SpectralMatch> { psm },
+                    proteinGroups: new List<ProteinGroup> { GroupOf(contaminant, peptides, new[] { psm }) },
+                    writeContaminants: false);
+
+                Assert.That(parameters.MultiplexQuantificationResults, Is.Null);
+                Assert.That(warnings, Has.Exactly(1).Contains("Skipping multiplex quantification"));
+                Assert.That(warnings, Has.None.Contains("was a contaminant"),
+                    "writing contaminants would not have quantified this match either");
             }
             finally
             {
