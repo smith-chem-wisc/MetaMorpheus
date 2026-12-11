@@ -262,6 +262,46 @@ namespace GuiFunctions
         }
 
         /// <summary>
+        /// The full sequence of the residues <paramref name="start"/> to <paramref name="start"/> + <paramref name="length"/>
+        /// (zero-based, end exclusive) of a match: those residues, each followed by its modification, with the
+        /// N-terminal modification in front when the range starts at the first residue and the C-terminal one
+        /// after it when the range ends at the last.
+        /// </summary>
+        /// <param name="baseSequence">The whole match's base sequence.</param>
+        /// <param name="allModsOneIsNterminus">
+        /// The whole match's modifications, keyed as in <see cref="IBioPolymerWithSetMods.AllModsOneIsNterminus"/>:
+        /// 1 is the N-terminus, residue r (one-based) is r + 1, and the C-terminus is the length + 2.
+        /// </param>
+        /// <remarks>
+        /// Written left to right, never by inserting into a string: inserting at positions counted on the bare
+        /// residues breaks as soon as anything has been written in front of them. That is how an N-terminal
+        /// modification plus any other one put the second inside the first's brackets, which could then not be parsed.
+        /// </remarks>
+        internal static string FullSequenceOfRange(string baseSequence, IDictionary<int, Omics.Modifications.Modification> allModsOneIsNterminus,
+            int start, int length, bool includeCTerminalMod = true)
+        {
+            static string Bracket(Omics.Modifications.Modification mod) => $"[{mod.ModificationType}:{mod.IdWithMotif}]";
+
+            var fullSequence = new System.Text.StringBuilder();
+            if (start == 0 && allModsOneIsNterminus.TryGetValue(1, out var nTermMod))
+                fullSequence.Append(Bracket(nTermMod));
+
+            int end = start + length;
+            for (int residue = start + 1; residue <= end; residue++) // one-based
+            {
+                fullSequence.Append(baseSequence[residue - 1]);
+                if (allModsOneIsNterminus.TryGetValue(residue + 1, out var mod))
+                    fullSequence.Append(Bracket(mod));
+            }
+
+            if (includeCTerminalMod && end == baseSequence.Length
+                && allModsOneIsNterminus.TryGetValue(baseSequence.Length + 2, out var cTermMod))
+                fullSequence.Append('-').Append(Bracket(cTermMod));
+
+            return fullSequence.ToString();
+        }
+
+        /// <summary>
         /// Redraws the Stationary Sequence on the spectrum in reference to the position of the scrollable sequence
         /// </summary>
         /// <param name="lettersOnScreen"></param>
@@ -273,16 +313,10 @@ namespace GuiFunctions
             ClearCanvas(stationarySequence.SequenceDrawingCanvas);
             IBioPolymerWithSetMods peptide = sm.ToBioPolymerWithSetMods();
             string baseSequence = sm.BaseSeq.Substring(MetaDrawSettings.FirstAAonScreenIndex, MetaDrawSettings.NumberOfAAOnScreen);
-            string fullSequence = baseSequence;
 
             // Trim full sequences selectively based upon what is show in scrollable sequence
-            var modDictionary = peptide.AllModsOneIsNterminus.Where(p => p.Key - 1 >= MetaDrawSettings.FirstAAonScreenIndex 
-            && p.Key - 1 < (MetaDrawSettings.FirstAAonScreenIndex + MetaDrawSettings.NumberOfAAOnScreen)).OrderByDescending(p => p.Key);
-            foreach (var mod in modDictionary)
-            {
-                // if modification is within the visible region
-                fullSequence = fullSequence.Insert(mod.Key - 1 - MetaDrawSettings.FirstAAonScreenIndex, "[" + mod.Value.ModificationType + ":" + mod.Value.IdWithMotif + "]");
-            }
+            string fullSequence = FullSequenceOfRange(sm.BaseSeq, peptide.AllModsOneIsNterminus,
+                MetaDrawSettings.FirstAAonScreenIndex, MetaDrawSettings.NumberOfAAOnScreen, includeCTerminalMod: false);
 
             List<MatchedFragmentIon> matchedIons = sm.MatchedIons.Where(p =>
             {
@@ -305,16 +339,6 @@ namespace GuiFunctions
             int segmentsPerRow = MetaDrawSettings.SequenceAnnotationSegmentPerRow;
             int residuesPerSegment = MetaDrawSettings.SequenceAnnotaitonResiduesPerSegment;
             var bioPolymerWithSetMods = sm.ToBioPolymerWithSetMods();
-            var modDictionary = bioPolymerWithSetMods.AllModsOneIsNterminus.OrderByDescending(p => p.Key).ToList();
-            var nTermMod = bioPolymerWithSetMods.AllModsOneIsNterminus
-                .Where(p => p.Key == 1)
-                .Select(p => p.Value)
-                .FirstOrDefault();
-            var cTermMod = 
-                bioPolymerWithSetMods.AllModsOneIsNterminus
-                .Where(p => p.Key == sm.BaseSeq.Length + 2)
-                .Select(p => p.Value)
-                .FirstOrDefault();
 
             int numberOfRows = (int)Math.Ceiling(((double)sm.BaseSeq.Length / residuesPerSegment) / segmentsPerRow);
             int remaining = sm.BaseSeq.Length;
@@ -354,21 +378,7 @@ namespace GuiFunctions
                 }
 
                 // add the mods onto the trimmed full sequence
-                string fullSequence = baseSequence;
-
-                // Apply N-term mod if applicable
-                if (i == 0 && nTermMod != null)
-                    fullSequence = $"[{nTermMod.ModificationType}:{nTermMod.IdWithMotif}]{fullSequence}";
-
-                foreach (var mod in modDictionary
-                    .Where(p => p.Key - 1 > i && p.Key <= i + 1 + baseSequence.Length))
-                {
-                    fullSequence = fullSequence.Insert(mod.Key - i - 1, "[" + mod.Value.ModificationType + ":" + mod.Value.IdWithMotif + "]");
-                }
-
-                // Apply C-term mod if applicable
-                if (i + residuesPerSegment >= sm.BaseSeq.Length && cTermMod != null)
-                    fullSequence += $"-[{cTermMod.ModificationType}:{cTermMod.IdWithMotif}]";
+                string fullSequence = FullSequenceOfRange(sm.BaseSeq, bioPolymerWithSetMods.AllModsOneIsNterminus, i, baseSequence.Length);
 
                 SpectrumMatchFromTsv tempSm = sm.ReplaceFullSequence(fullSequence, baseSequence);
                 segments.Add(tempSm);
