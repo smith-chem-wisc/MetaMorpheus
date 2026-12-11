@@ -406,6 +406,22 @@ public class DiaIrtSelfCalibrationTests
         Assert.That(DiaIrtSelfCalibration.LineIsMisplaced(anchors, line, halfWindow), Is.EqualTo(misplaced));
     }
 
+    /// <summary>
+    /// A later round replaces the calibration only with enough anchors: the fit's minimum (20), and at least half the round
+    /// before's. Real rounds move by up to a fifth (PXD005573 held-out: 612 to 517). One whose classifier found few at 1% q
+    /// (552 to 104) narrowed the window to ±8.9 iRT and cost the search 5% of its identifications at 1% q.
+    /// </summary>
+    [TestCase(517, 612, true)]
+    [TestCase(306, 612, true)]
+    [TestCase(305, 612, false)]
+    [TestCase(104, 552, false)]
+    [TestCase(19, 20, false)]
+    public void ALaterRoundReplacesTheCalibrationOnlyWithEnoughAnchors(int anchors, int previousAnchors, bool replaces)
+    {
+        int minimum = new Chromatography.RetentionTimeCalibration.IrtCalibrationOptions().MinimumAnchors;
+        Assert.That(DiaIrtSelfCalibration.RoundReplaces(anchors, previousAnchors, minimum), Is.EqualTo(replaces));
+    }
+
     /// <summary>A run whose provisional line is right takes its first sample, and is never searched over the whole range.</summary>
     [Test]
     public void ARunThatCalibratesOnItsFirstSampleSearchesOnce()
