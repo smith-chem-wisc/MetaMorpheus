@@ -25,6 +25,9 @@ public partial class MetaDraw
 
     private void InitializeAgentBridge()
     {
+        if (agentPipeServer != null)
+            return;
+
         agentActions = new MetaDrawAgentActions(
             MetaDrawLogic,
             Guid.NewGuid().ToString("D"),
@@ -279,21 +282,39 @@ public partial class MetaDraw
     private void SelectPsmForAgent(SpectrumMatchFromTsv psm)
     {
         suppressAgentGridSelectionEvent = true;
+        var previous = agentRenderedPsm;
+        agentRenderedPsm = psm;
         try
         {
             SelectTabForAgent(AgentTabId.PsmAnnotation);
-            dataGridScanNums.SelectedItem = psm;
-            if (!ReferenceEquals(dataGridScanNums.SelectedItem, psm))
-                throw new InvalidOperationException("The requested PSM could not be selected in the MetaDraw grid.");
+
+            // Row highlighting is best-effort; the requested PSM is already resolved and
+            // must render even when the grid cannot adopt it as SelectedItem.
+            try
+            {
+                int index = MetaDrawLogic.FilteredListOfPsms.IndexOf(psm);
+                if (index >= 0)
+                {
+                    dataGridScanNums.SelectedIndex = index;
+                    dataGridScanNums.ScrollIntoView(psm);
+                }
+            }
+            catch (InvalidOperationException)
+            {
+            }
 
             // The interactive renderer can show modal errors; a pipe caller cannot dismiss them.
-            RenderSelectedPsm(new object(), interactive: false);
+            RenderPsm(psm, new object(), interactive: false);
+        }
+        catch
+        {
+            agentRenderedPsm = previous;
+            throw;
         }
         finally
         {
             suppressAgentGridSelectionEvent = false;
         }
-        agentRenderedPsm = psm;
     }
 
     private bool SelectTabForAgent(AgentTabId tab)

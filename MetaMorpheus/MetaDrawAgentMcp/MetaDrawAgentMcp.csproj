@@ -8,7 +8,7 @@
     <DebugSymbols>true</DebugSymbols>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <RootNamespace>MetaDrawAgentMcp</RootNamespace>
-    <AssemblyName>MetaDrawAgentMcp</AssemblyName>
+    <AssemblyName>metadraw</AssemblyName>
   </PropertyGroup>
 
   <ItemGroup>

@@ -264,9 +264,12 @@ public class AgentSelectionTests
             Assert.That(actions.QueueFile(spectra, "spectra").Status, Is.EqualTo(AgentStatusCode.Ok));
             Assert.That(actions.QueueFile(library, "library").Status, Is.EqualTo(AgentStatusCode.Ok));
             var load = await actions.LoadFilesAsync(new[] { spectra, library });
+            var repeatedLoad = await actions.LoadFilesAsync(new[] { spectra, library });
             var unload = await actions.UnloadFilesAsync(new[] { spectra, library });
 
             Assert.That(load.Status, Is.EqualTo(AgentStatusCode.Ok));
+            Assert.That(repeatedLoad.Status, Is.EqualTo(AgentStatusCode.Ok));
+            Assert.That(repeatedLoad.State.StateRevision, Is.EqualTo(load.State.StateRevision));
             Assert.That(unload.Status, Is.EqualTo(AgentStatusCode.Ok));
             Assert.That(queued, Is.EqualTo(2));
             Assert.That(loaded, Is.EqualTo(1));

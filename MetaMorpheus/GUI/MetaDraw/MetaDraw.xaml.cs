@@ -90,7 +90,7 @@ namespace MetaMorpheusGUI
                 filesToLoad.ForEach(AddFile);
             }
 
-            InitializeAgentBridge();
+            Loaded += (_, _) => InitializeAgentBridge();
         }
 
         private void Window_Drop(object sender, DragEventArgs e)
@@ -227,18 +227,28 @@ namespace MetaMorpheusGUI
 
         private void RenderSelectedPsm(object sender, bool interactive)
         {
-            if (dataGridScanNums.SelectedItem == null || sender == null)
+            if (dataGridScanNums.SelectedItem is not SpectrumMatchFromTsv selectedPsm || sender == null)
             {
                 ClearPresentationArea();
                 return;
             }
 
+            RenderPsm(selectedPsm, sender, interactive);
+        }
+
+        /// <summary>
+        /// Draws one resolved PSM. Agent selections render from the resolved object rather
+        /// than the grid, because a programmatic SelectedItem assignment can be rejected by
+        /// the view while the row is still a valid target.
+        /// </summary>
+        private void RenderPsm(SpectrumMatchFromTsv psm, object sender, bool interactive)
+        {
             var strings = sender.ToString();
 
             MetaDrawLogic.CleanUpCurrentlyDisplayedPlots();
             wholeSequenceCoverageHorizontalScroll.ScrollToLeftEnd();
             plotView.Visibility = Visibility.Visible;
-            SpectrumMatchFromTsv psm = (SpectrumMatchFromTsv)dataGridScanNums.SelectedItem;
+
 
             List<MatchedFragmentIon> oldMatchedIons = null;
             Dictionary<int, List<MatchedFragmentIon>> savedChildIons = null;
@@ -1057,7 +1067,7 @@ namespace MetaMorpheusGUI
         /// <param name="e"></param>
         private void wholeSequenceCoverageHorizontalScroll_Scroll(object sender, ScrollChangedEventArgs e)
         {
-            SpectrumMatchFromTsv psm = (SpectrumMatchFromTsv)dataGridScanNums.SelectedItem;
+            SpectrumMatchFromTsv psm = (SpectrumMatchFromTsv)dataGridScanNums.SelectedItem ?? agentRenderedPsm;
             if (AmbiguousSequenceOptionBox.Items.Count > 1 && AmbiguousSequenceOptionBox.SelectedItem != null)
             {
                 psm = (SpectrumMatchFromTsv)AmbiguousSequenceOptionBox.SelectedItem;
@@ -1073,7 +1083,7 @@ namespace MetaMorpheusGUI
                 }
             }
             SetSequenceDrawingPositionSettings();
-            if (MetaDrawLogic.StationarySequence != null && !psm.FullSequence.Contains('|'))
+            if (psm != null && MetaDrawLogic.StationarySequence != null && !psm.FullSequence.Contains('|'))
             {
                 DrawnSequence.DrawStationarySequence(psm, MetaDrawLogic.StationarySequence, 10);
             }

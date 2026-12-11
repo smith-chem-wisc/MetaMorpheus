@@ -176,11 +176,15 @@ public sealed class MetaDrawAgentActions : IDisposable
                 return BatchFailure(validation, $"Cannot load '{path}'.", canonicals);
         }
 
+        var pending = canonicals.Where(path => !loaded.ContainsKey(path)).ToArray();
+        if (pending.Length == 0)
+            return new() { Status = AgentStatusCode.Ok, Value = canonicals.Select(path => FileSnapshot(path, queued[path], true, true, null)).ToArray(), State = GetState() };
+
         try
         {
             AgentStatusCode status = loadFilesDelegate is null
                 ? AgentStatusCode.Ok
-                : await loadFilesDelegate(canonicals, cancellationToken).ConfigureAwait(false);
+                : await loadFilesDelegate(pending, cancellationToken).ConfigureAwait(false);
             if (status != AgentStatusCode.Ok)
                 return BatchFailure(status, "One or more files could not be loaded.", canonicals);
             foreach (var path in canonicals)
