@@ -368,6 +368,11 @@
                     </StackPanel>
                 </GroupBox>
 
+                <GroupBox Header="Identification Filter" DockPanel.Dock="Top">
+                    <local:IdentificationFilterControl x:Name="IdentificationFilterControl" Margin="5"
+                        TaskNote="Calibration runs FDR without PEP, so under the PEP q-value every match is judged by its q-value notch. The matches calibration learns from are chosen by their own q-value notch cutoff, whatever is chosen here." />
+                </GroupBox>
+
                 <GroupBox Header="Output Options" DockPanel.Dock="Top">
                     <StackPanel>
                         <Grid>
