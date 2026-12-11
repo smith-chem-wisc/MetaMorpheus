@@ -11,6 +11,7 @@ using EngineLayer.DiaLibrarySearch;
 using MassSpectrometry;
 using MzLibUtil;
 using Omics.BioPolymer;
+using Omics.Digestion;
 using Omics.Modifications;
 using Omics.SpectralMatch.MslSpectralLibrary;
 using PredictionClients.Koina.AbstractClasses;
@@ -161,6 +162,36 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             "precursors. A DIA library search needs library retention times as iRT, since it calibrates each run onto them.");
     }
 
+    /// <summary>
+    /// The library precursors the search's peptide lengths keep, by library index, and how many they leave out: those whose
+    /// base sequence has <see cref="IDigestionParams.MinLength"/> to <see cref="IDigestionParams.MaxLength"/> residues, as
+    /// the search task's digestion keeps a protein database's peptides. An entry with no base sequence is kept, since its
+    /// length is unknown. Null when nothing is left out, so a library within the lengths is searched exactly as before. A
+    /// decoy that reverses or permutes its target has the target's length, so the two are kept or left out together.
+    /// </summary>
+    internal static (bool[]? Searched, int Outside) SearchedByLength(MslLibrary library, IDigestionParams digestion)
+    {
+        var searched = new bool[library.PrecursorCount];
+        int outside = 0;
+        for (int i = 0; i < searched.Length; i++)
+        {
+            string? sequence = library.GetEntry(i, includeFragments: false)?.BaseSequence;
+            searched[i] = string.IsNullOrEmpty(sequence) || sequence.Length >= digestion.MinLength && sequence.Length <= digestion.MaxLength;
+            if (!searched[i])
+                outside++;
+        }
+        return (outside == 0 ? null : searched, outside);
+    }
+
+    /// <summary>The results.txt line saying how many library precursors the search's peptide lengths left out.</summary>
+    internal static string OutsideTheLengths(IDigestionParams digestion, int outside, int precursors)
+    {
+        string lengths = digestion.MaxLength == int.MaxValue
+            ? $"at least {digestion.MinLength} residues"
+            : $"{digestion.MinLength} to {digestion.MaxLength} residues";
+        return $"Library precursors outside the search's peptide lengths ({lengths}), not searched: {outside} of {precursors}";
+    }
+
     /// <summary>The target precursors at or below the q-value threshold, which the headline counts and the table lists; never a decoy.</summary>
     public static IEnumerable<DiaPrecursorMatch> PassingTargets(IEnumerable<DiaPrecursorMatch> matches, double qValueThreshold) =>
         matches.Where(m => !m.IsDecoy && m.QValue <= qValueThreshold);
@@ -287,6 +318,10 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         if (library.DecoyCount == 0)
             throw new MetaMorpheusException($"{Path.GetFileName(libraryPath)} holds no decoys, so the search cannot estimate its FDR. Give a library that includes " +
                 "decoy precursors, or give no library and a protein database (FASTA or XML) to predict one from, complete with targets and decoys.");
+        // The search's peptide lengths keep the library's precursors, in calibration and in the search
+        var (searched, outsideTheLengths) = SearchedByLength(library, CommonParameters.DigestionParams);
+        if (searched is not null)
+            parameters = parameters with { SearchedPrecursors = searched };
         // A given library is searched as it is: say so, since a protein database beside it could be taken to add to it
         librarySummary ??= $"Library: {Path.GetFileName(libraryPath)}, as given: {library.PrecursorCount - library.DecoyCount} target and {library.DecoyCount} decoy precursors. " +
             "Only its spectra are searched" + (proteinDatabases.Count > 0 ? "; the protein databases add none." : ".");
@@ -399,6 +434,8 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         foreach (var (fileName, reason) in skipped)
             MyTaskResults.AddTaskSummaryText($"{fileName}: skipped. {reason}");
         MyTaskResults.AddTaskSummaryText(librarySummary);
+        if (outsideTheLengths > 0)
+            MyTaskResults.AddTaskSummaryText(OutsideTheLengths(CommonParameters.DigestionParams, outsideTheLengths, library.PrecursorCount));
         return MyTaskResults;
     }
 

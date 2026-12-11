@@ -116,7 +116,8 @@ public class DiaLibrarySearchTaskTests
             DoParsimony = false,
         })
         {
-            CommonParameters = new CommonParameters(filterThreshold: 0.05),
+            CommonParameters = new CommonParameters(filterThreshold: 0.05,
+                digestionParams: new Proteomics.ProteolyticDigestion.DigestionParams(minPeptideLength: 14, maxPeptideLength: 20)),
         };
         string path = Path.Combine(_directory, "DiaLibrarySearchTask.toml");
         Toml.WriteFile(task, path, MetaMorpheusTask.tomlConfig);
@@ -138,6 +139,8 @@ public class DiaLibrarySearchTaskTests
         Assert.That(read.Parameters.DoParsimony, Is.False);
         Assert.That(new DiaLibrarySearchTaskParameters().DoParsimony, Is.True, "protein inference is on by default, as in the other searches");
         Assert.That(read.CommonParameters.FilterThreshold, Is.EqualTo(0.05), "the search's one threshold");
+        Assert.That((read.CommonParameters.DigestionParams.MinLength, read.CommonParameters.DigestionParams.MaxLength), Is.EqualTo((14, 20)),
+            "the search's peptide lengths, which the library's precursors are kept to");
         Assert.That(new DiaLibrarySearchTask().CommonParameters.FilterThreshold, Is.EqualTo(0.01));
         Assert.That(typeof(DiaLibrarySearchTaskParameters).GetProperty("QValueThreshold"), Is.Null,
             "no second threshold: precursors, peptides, protein evidence and protein groups all use FilterThreshold");
@@ -160,6 +163,83 @@ public class DiaLibrarySearchTaskTests
         Assert.That(engine with { FragmentTolerancePpm = defaults.FragmentTolerancePpm, Ms1TolerancePpm = defaults.Ms1TolerancePpm, ClassifierSeed = 0 },
             Is.EqualTo(defaults));
         Assert.That(new DiaLibrarySearchTaskParameters().ToEngineParameters(), Is.EqualTo(defaults));
+    }
+
+    /// <summary>
+    /// The search's peptide lengths (CommonParameters' DigestionParams; MinPeptideLength and MaxPeptideLength in TOML) apply
+    /// to the library as the search task's digestion applies them to a protein database: a precursor whose base sequence is
+    /// shorter or longer is not searched, and results.txt says how many were left out. Every synthetic peptide has 13
+    /// residues; half the pairs, target and decoy alike, are made 16 and a quarter 22 before the library is written. The run
+    /// is built first, so a renamed planted precursor still elutes.
+    /// </summary>
+    [Test]
+    public void PrecursorsOutsideTheSearchsPeptideLengthsAreNotSearched()
+    {
+        // Lengthens a sequence before its last residue (a target's K, or the first residue of the target a decoy reverses)
+        static string Lengthen(string sequence, int length) => sequence[..^1] + new string('A', length - sequence.Length) + sequence[^1..];
+        var (mzml, library, run) = WriteInputs("lengths", edit: entries =>
+        {
+            // Build adds each target, then its decoy
+            for (int i = 0; i < entries.Count; i += 2)
+            {
+                int length = (i / 2 % 4) switch { 0 or 2 => 16, 1 => 22, _ => 13 };
+                foreach (var entry in new[] { entries[i], entries[i + 1] })
+                    entry.FullSequence = entry.BaseSequence = Lengthen(entry.BaseSequence, length);
+            }
+        });
+        string Search(string name, CommonParameters commonParameters)
+        {
+            string output = Path.Combine(_directory, "lengths", name);
+            Directory.CreateDirectory(output);
+            new DiaLibrarySearchTask { CommonParameters = commonParameters }.RunTask(output, [new DbForTask(library, false)], [mzml], "Task1");
+            return output;
+        }
+        int[] ReportedLengths(string output)
+        {
+            var table = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
+            table.LoadResults();
+            return table.Results.Select(r => r.FullSequence.Length).Distinct().ToArray();
+        }
+
+        string everything = Search("defaults", new CommonParameters());
+        string within = Search("14to20", new CommonParameters(digestionParams: new Proteomics.ProteolyticDigestion.DigestionParams(minPeptideLength: 14, maxPeptideLength: 20)));
+
+        Assert.That(ReportedLengths(everything), Is.SupersetOf(new[] { 13, 16, 22 }), "by default every length here is searched");
+        Assert.That(ReportedLengths(within), Is.EquivalentTo(new[] { 16 }));
+        int outside = run.Library.Count(e => e.BaseSequence.Length is < 14 or > 20);
+        Assert.That(outside, Is.EqualTo(run.Library.Count / 2));
+        Assert.That(File.ReadAllText(Path.Combine(within, "results.txt")),
+            Does.Contain($"Library precursors outside the search's peptide lengths (14 to 20 residues), not searched: {outside} of {run.Library.Count}"));
+        Assert.That(File.ReadAllText(Path.Combine(everything, "results.txt")), Does.Not.Contain("peptide lengths"));
+    }
+
+    /// <summary>
+    /// The precursors the search's peptide lengths keep, by library index, read from each entry's base sequence. An entry
+    /// with no base sequence is searched, since its length is unknown. When the lengths leave nothing out there is no mask,
+    /// so a library within them is searched exactly as before; with no maximum, results.txt names the minimum alone.
+    /// </summary>
+    [Test]
+    public void ThePeptideLengthsKeepPrecursorsByTheirBaseSequence()
+    {
+        var run = SyntheticDiaRun.Build(3, _ => false);
+        run.Library[0].BaseSequence = "PEPTIDEK";
+        run.Library[1].BaseSequence = "PEPTIDEPEPTIDEPEPTIK";
+        run.Library[2].BaseSequence = "";
+        // Each limit is kept: 9 and 19 residues
+        run.Library[3].BaseSequence = "PEPTIDEKK";
+        run.Library[4].BaseSequence = "PEPTIDEPEPTIDEPEPTI";
+        string folder = Path.Combine(_directory, "lengthmask");
+        Directory.CreateDirectory(folder);
+        using var library = DiaLibrarySearchTask.OpenLibrary(run.WriteLibrary(folder));
+
+        var (searched, outside) = DiaLibrarySearchTask.SearchedByLength(library,
+            new Proteomics.ProteolyticDigestion.DigestionParams(minPeptideLength: 9, maxPeptideLength: 19));
+        Assert.That(searched, Is.EqualTo(new[] { false, false, true, true, true, true }));
+        Assert.That(outside, Is.EqualTo(2));
+
+        Assert.That(DiaLibrarySearchTask.SearchedByLength(library, new Proteomics.ProteolyticDigestion.DigestionParams()), Is.EqualTo(((bool[]?)null, 0)));
+        Assert.That(DiaLibrarySearchTask.OutsideTheLengths(new Proteomics.ProteolyticDigestion.DigestionParams(minPeptideLength: 9), 2, 6),
+            Is.EqualTo("Library precursors outside the search's peptide lengths (at least 9 residues), not searched: 2 of 6"));
     }
 
     /// <summary>

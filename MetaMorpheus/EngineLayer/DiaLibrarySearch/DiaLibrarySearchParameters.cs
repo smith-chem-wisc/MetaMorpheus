@@ -367,6 +367,14 @@ public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20
             : throw new ArgumentOutOfRangeException(nameof(PrecursorSampleOffset), value, "The sample offset must be at least 0 and less than the stride.");
     }
 
+    /// <summary>
+    /// Which library precursors the search may score, by library index (the precursor's position in the file, as
+    /// <see cref="DiaPrecursorMatch.PrecursorIndex"/>): one whose entry is false is never scored, in calibration or in the
+    /// search, and keeps its index, so the sample stride still picks the same precursors among the rest. Null, the default,
+    /// searches every precursor. The DIA task sets it from the search's peptide lengths.
+    /// </summary>
+    public IReadOnlyList<bool>? SearchedPrecursors { get; init; }
+
     private static int Positive(int stride) => stride >= 1 ? stride
         : throw new ArgumentOutOfRangeException(nameof(PrecursorSampleStride), stride, "The precursor sample stride must be at least 1.");
 
