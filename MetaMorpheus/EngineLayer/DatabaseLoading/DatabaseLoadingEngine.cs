@@ -164,7 +164,13 @@ public class DatabaseLoadingEngine(
             GlobalVariables.AddMods(ProteinDbLoader.GetPtmListFromProteinXml(fileName), true, true);
             // TODO: Add in variant params when fixed in MzLib. 
             List<string> modTypesToExclude = GlobalVariables.AllRnaModTypesKnown.Where(b => !localizeableModificationTypes.Contains(b)).ToList();
-            rnaList = RnaDbLoader.LoadRnaXML(fileName, generateTargets, decoyType, isContaminant, GlobalVariables.AllRnaModsKnown, modTypesToExclude, out unknownMods, commonParameters.MaxThreadsToUsePerFile, fivePrimeTerm: fivePrimeTerm, threePrimeTerm: threePrimeTerm, decoyIdentifier: decoyIdentifier);
+            // Named: LoadRnaXML orders (maxHeterozygousVariants, minAlleleDepth, maxThreads), unlike
+            // LoadProteinXML, so a positional thread count bound to maxHeterozygousVariants. See #2762.
+            rnaList = RnaDbLoader.LoadRnaXML(fileName, generateTargets, decoyType, isContaminant,
+                GlobalVariables.AllRnaModsKnown, modTypesToExclude, out unknownMods,
+                maxThreads: commonParameters.MaxThreadsToUsePerFile,
+                fivePrimeTerm: fivePrimeTerm, threePrimeTerm: threePrimeTerm,
+                decoyIdentifier: decoyIdentifier);
 
             // The XML loader accepts the termini but does not apply them (it passes null to the entry parser), so apply a requested cap explicitly.
             foreach (var rna in rnaList)
