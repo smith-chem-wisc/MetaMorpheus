@@ -56,8 +56,8 @@ public class DiaIrtSelfCalibrationTests
                 CandidateApexSpacingScans = search.CandidateApexSpacingScans, PeptidoformEvidence = search.PeptidoformEvidence, ProteinSupport = search.ProteinSupport,
                 InterferenceExplainedFragments = search.InterferenceExplainedFragments, ClassifierNetworkLayers = search.ClassifierNetworkLayers,
                 ClassifierTreeBlend = search.ClassifierTreeBlend, CandidatePeaksFromSummedCore = search.CandidatePeaksFromSummedCore, NeighbourEvidence = search.NeighbourEvidence, FragmentIntensities = search.FragmentIntensities, IrtComposition = search.IrtComposition,
-                MaxToleranceCoElution = search.MaxToleranceCoElution, Ms1TightCorrelation = search.Ms1TightCorrelation, SqrtCoElution = search.SqrtCoElution, Ms1PeakEnvelopeTight = search.Ms1PeakEnvelopeTight, Ms1PeakSignalFraction = search.Ms1PeakSignalFraction, Ms1PeakPoints = search.Ms1PeakPoints, Ms1PeakFeatures = search.Ms1PeakFeatures, Ms1InterpolatedTraces = search.Ms1InterpolatedTraces },
-            Is.EqualTo(search), "nothing else changes but calibration's own MS1 tolerance, the signal share, the interference rule, the network, the tree blend, the summed core and the MS1 features it was benchmarked without");
+                MaxToleranceCoElution = search.MaxToleranceCoElution, Ms1TightCorrelation = search.Ms1TightCorrelation, SqrtCoElution = search.SqrtCoElution, Ms1PeakEnvelopeTight = search.Ms1PeakEnvelopeTight, Ms1PeakSignalFraction = search.Ms1PeakSignalFraction, Ms1PeakPoints = search.Ms1PeakPoints, Ms1PeakFeatures = search.Ms1PeakFeatures, Ms1InterpolatedTraces = search.Ms1InterpolatedTraces, QuantifyPrecursors = search.QuantifyPrecursors },
+            Is.EqualTo(search), "nothing else changes but calibration's own MS1 tolerance, the signal share, the interference rule, the network, the tree blend, the summed core, the MS1 features it was benchmarked without and the quantities");
 
         var run = SyntheticDiaRun.Build(300, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0);
         using var library = MslLibrary.Load(run.WriteLibrary(_directory));
@@ -412,6 +412,22 @@ public class DiaIrtSelfCalibrationTests
             .ToList();
 
         Assert.That(DiaIrtSelfCalibration.LineIsMisplaced(anchors, line, halfWindow), Is.EqualTo(misplaced));
+    }
+
+    /// <summary>
+    /// A later round replaces the calibration only with enough anchors: the fit's minimum (20), and at least half the round
+    /// before's. Real rounds move by up to a fifth (PXD005573 held-out: 612 to 517). One whose classifier found few at 1% q
+    /// (552 to 104) narrowed the window to ±8.9 iRT and cost the search 5% of its identifications at 1% q.
+    /// </summary>
+    [TestCase(517, 612, true)]
+    [TestCase(306, 612, true)]
+    [TestCase(305, 612, false)]
+    [TestCase(104, 552, false)]
+    [TestCase(19, 20, false)]
+    public void ALaterRoundReplacesTheCalibrationOnlyWithEnoughAnchors(int anchors, int previousAnchors, bool replaces)
+    {
+        int minimum = new Chromatography.RetentionTimeCalibration.IrtCalibrationOptions().MinimumAnchors;
+        Assert.That(DiaIrtSelfCalibration.RoundReplaces(anchors, previousAnchors, minimum), Is.EqualTo(replaces));
     }
 
     /// <summary>A run whose provisional line is right takes its first sample, and is never searched over the whole range.</summary>

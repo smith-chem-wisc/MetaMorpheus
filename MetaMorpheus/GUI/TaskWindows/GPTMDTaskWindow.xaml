@@ -586,6 +586,11 @@
                         </Grid>
                     </Expander>
                 </GroupBox>
+                <GroupBox Header="Identification Filter" DockPanel.Dock="Top">
+                    <local:IdentificationFilterControl x:Name="IdentificationFilterControl" Margin="5"
+                        TaskNote="GPTMD runs FDR without PEP, so under the PEP q-value every match is judged by its q-value notch. The matches GPTMD learns modifications from are chosen by their own q-value notch cutoff (0.05), whatever is chosen here." />
+                </GroupBox>
+
                 <GroupBox Header="Output Options" DockPanel.Dock="Top" ScrollViewer.CanContentScroll="True">
                     <Expander>
                         <CheckBox x:Name="WriteDecoysCheckBox" Margin="20 0 0 0"

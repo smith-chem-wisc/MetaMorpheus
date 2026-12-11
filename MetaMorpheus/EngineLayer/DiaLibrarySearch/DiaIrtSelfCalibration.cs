@@ -127,7 +127,7 @@ public static class DiaIrtSelfCalibration
             InterferenceExplainedFragments = CalibrationInterferenceExplainedFragments, ClassifierNetworkLayers = [.. CalibrationNetworkLayers],
             ClassifierTreeBlend = false, CandidatePeaksFromSummedCore = false, NeighbourEvidence = false, FragmentIntensities = null, IrtComposition = null,
             MaxToleranceCoElution = false, Ms1TightCorrelation = false, SqrtCoElution = false, Ms1PeakEnvelopeTight = false, Ms1PeakSignalFraction = false, Ms1PeakPoints = false, Ms1PeakFeatures = false,
-            Ms1InterpolatedTraces = false, CandidateApexSpacingScans = null, PeptidoformEvidence = false, ProteinSupport = false };
+            Ms1InterpolatedTraces = false, CandidateApexSpacingScans = null, PeptidoformEvidence = false, ProteinSupport = false, QuantifyPrecursors = false };
 
     /// <summary>
     /// MS1 tolerance during calibration, before the run's offset is known: wide enough for an error that drifts up to 3 ppm off
@@ -143,6 +143,15 @@ public static class DiaIrtSelfCalibration
     /// </summary>
     internal static bool LineIsMisplaced(IReadOnlyList<(RtMinutes ApexRt, Irt LibraryIrt)> anchors, IrtCalibrationModel provisional, double halfWindow) =>
         anchors.Count > 0 && anchors.Count(a => Math.Abs(provisional.ToIrt(a.ApexRt).Value - a.LibraryIrt.Value) > halfWindow) > anchors.Count / 2.0;
+
+    /// <summary>
+    /// Whether a later round's confident anchors may replace the calibration: at least the fit's minimum, and at least half
+    /// as many as the round before had. Rounds search the same sample, so their anchor counts move little (PXD005573
+    /// held-out: 505, 612, 517). A round whose linear discriminant finds far fewer at 1% q (552 to 104) fits a narrow window
+    /// on what it found, and the search then misses the precursors outside it (5% of those at 1% q).
+    /// </summary>
+    internal static bool RoundReplaces(int anchors, int previousAnchors, int minimumAnchors) =>
+        anchors >= minimumAnchors && 2 * anchors >= previousAnchors;
 
     /// <summary>
     /// Calibrates the run onto the library's iRT scale from the run alone: a first pass with a provisional line and a wide
@@ -261,7 +270,8 @@ public static class DiaIrtSelfCalibration
     /// <summary>
     /// Iterative calibration, as DIA-NN calibrates in rounds: the same sample searched again with the previous round's fit and
     /// window, so anchors come from the whole gradient rather than where the provisional straight line happened to be right.
-    /// A round that cannot fit keeps the previous calibration.
+    /// A round that cannot fit, or finds under half the previous round's anchors (<see cref="RoundReplaces"/>), keeps the
+    /// previous calibration.
     /// </summary>
     private static DiaIrtCalibration LaterRounds(DiaIrtCalibration calibration, MsDataScan[] scans, MslLibrary library,
         DiaLibrarySearchParameters parameters, CommonParameters commonParameters, IrtCalibrationOptions options, int stride, int offset, int rounds, double windowSds)
@@ -278,7 +288,7 @@ public static class DiaIrtSelfCalibration
                 .Take(MaximumAnchors)
                 .ToList();
             var anchors = confident.Select(m => (m.ApexRt, m.LibraryIrt)).ToList();
-            if (anchors.Count < options.MinimumAnchors)
+            if (!RoundReplaces(anchors.Count, calibration.AnchorCount, options.MinimumAnchors))
                 break;
             // The same confident targets give the run's MS1 offset (calibration searches without one, so the errors are raw)
             var fitted = Fit(anchors, options, windowSds);
@@ -322,8 +332,7 @@ public static class DiaIrtSelfCalibration
 
     private static DiaFragmentIntensityModel FitFragmentIntensities(IReadOnlyList<DiaPrecursorMatch> confident, MsDataScan[] scans, MslLibrary library, DiaLibrarySearchParameters parameters)
     {
-        var windows = scans.Where(s => s.MsnOrder == 2 && s.IsolationRange is not null).GroupBy(s => (s.IsolationRange.Minimum, s.IsolationRange.Maximum))
-            .Select(w => (w.Key.Minimum, w.Key.Maximum, Scans: w.OrderBy(s => s.RetentionTime).ToArray())).ToArray();
+        var windows = DiaLibrarySearchEngine.IsolationWindows(scans);
         return DiaFragmentIntensityModel.Fit(confident.Select(m => (Match: m, Entry: library.GetEntry(m.PrecursorIndex))).Where(a => a.Entry is not null).Select(a =>
             (IReadOnlyList<(Omics.SpectralMatch.MslSpectralLibrary.MslFragmentIon Ion, double Observed)>)DiaFragmentIntensityModel.ReadAnchor(a.Entry!, a.Match.ApexRt,
                 windows.Where(w => a.Match.PrecursorMz >= w.Minimum && a.Match.PrecursorMz < w.Maximum).Select(w => w.Scans).ToList(), parameters.FragmentTolerancePpm, parameters.MostIntenseFragmentPeak)));
