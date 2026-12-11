@@ -422,7 +422,7 @@ public class DiaLibrarySearchTaskTests
     /// format (read back by mzLib's protein-group reader): the target groups at the threshold that MetaMorpheus's parsimony
     /// and picked protein FDR infer from the peptides, decoys placed on the decoy proteins the library names. Precursors,
     /// peptides and groups whose proteins are all in the contaminant database are labelled C, and the tables say
-    /// contaminants were assessed.
+    /// contaminants were assessed. With WriteDecoys off, the tables list targets only.
     /// </summary>
     [Test]
     public void GivenAProteinDatabaseTheTaskWritesProteinGroups()
@@ -439,7 +439,7 @@ public class DiaLibrarySearchTaskTests
         Directory.CreateDirectory(output);
         var commonParameters = new CommonParameters(listOfModsFixed: new List<(string, string)>());
 
-        new DiaLibrarySearchTask { CommonParameters = commonParameters }.RunTask(output,
+        new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { WriteDecoys = false }) { CommonParameters = commonParameters }.RunTask(output,
             [new DbForTask(library, false), new DbForTask(fasta, false), new DbForTask(contaminants, true)], [mzml], "Task1");
 
         // The same inference by hand, on the hand-run engine's peptides
@@ -514,6 +514,67 @@ public class DiaLibrarySearchTaskTests
         peptideTable.LoadResults();
         Assert.That(peptideTable.ContaminantsAssessed);
         Assert.That(peptideTable.Results.Count(r => r.Label == "C"), Is.GreaterThan(0), "the databases still load, so contaminants are labelled");
+    }
+
+    /// <summary>
+    /// The tables list decoys and contaminants as the search task does (SearchParameters.WriteDecoys and WriteContaminants,
+    /// both on by default). A decoy that passes the threshold is a D row with its run and global q-values. A contaminant is a
+    /// C row, or no row with WriteContaminants off. results.txt counts targets, contaminants among them, either way. The
+    /// threshold is wide, so that decoys pass it in this clean run.
+    /// </summary>
+    [Test]
+    public void TheTablesListDecoysAndContaminantsAsTheSearchTaskDoes()
+    {
+        var (mzml, library, run) = WriteInputs("decoyrows", noisePeaksPerScan: 1500, accessions: true);
+        string folder = Path.GetDirectoryName(mzml)!;
+        var targets = run.Library.Where(e => !e.IsDecoy).ToList();
+        bool IsContaminant(Omics.SpectralMatch.MslSpectralLibrary.MslLibraryEntry e) => SyntheticDiaRun.Bucket(e, 5) == 0;
+        string fasta = WriteFasta(Path.Combine(folder, "proteins.fasta"), targets.Where(e => !IsContaminant(e)));
+        string contaminants = WriteFasta(Path.Combine(folder, "contaminants.fasta"), targets.Where(IsContaminant));
+        const double threshold = 0.2;
+        string Search(bool writeContaminants)
+        {
+            string output = Path.Combine(folder, $"contaminants{writeContaminants}", "Task1");
+            Directory.CreateDirectory(output);
+            new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { WriteContaminants = writeContaminants })
+            {
+                CommonParameters = new CommonParameters(listOfModsFixed: new List<(string, string)>(), filterThreshold: threshold)
+            }.RunTask(output, [new DbForTask(library, false), new DbForTask(fasta, false), new DbForTask(contaminants, true)], [mzml], "Task1");
+            return output;
+        }
+        string all = Search(writeContaminants: true), noContaminants = Search(writeContaminants: false);
+        var precursors = new DiaPrecursorFile(Path.Combine(all, "AllDiaPrecursors.tsv"));
+        precursors.LoadResults();
+        var peptides = new DiaPeptideFile(Path.Combine(all, "AllDiaPeptides.tsv"));
+        peptides.LoadResults();
+        var groups = FileReader.ReadFile<ProteinGroupFromTsvFile>(Path.Combine(all, "AllDiaProteinGroups.tsv")).Results;
+
+        var decoys = precursors.Results.Where(r => r.Label == "D").ToList();
+        Assert.That(decoys, Is.Not.Empty);
+        Assert.That(decoys.All(r => r.QValuePrecursorRun <= threshold && r.QValuePrecursorGlobal <= threshold));
+        Assert.That(peptides.Results.Count(r => r.Label == "D"), Is.GreaterThan(0));
+        Assert.That(groups.Count(g => g.DecoyContaminantTarget == "D"), Is.GreaterThan(0));
+        Assert.That(precursors.Results.Count(r => r.Label == "C"), Is.GreaterThan(0));
+        int targetPrecursors = precursors.Results.Where(r => r.Label is "T" or "C").Select(r => (r.FullSequence, r.PrecursorCharge)).Distinct().Count();
+        int targetPeptides = peptides.Results.Count(r => r.Label is "T" or "C");
+        int targetGroups = groups.Count(g => g.DecoyContaminantTarget is "T" or "C");
+
+        var precursorsWithout = new DiaPrecursorFile(Path.Combine(noContaminants, "AllDiaPrecursors.tsv"));
+        precursorsWithout.LoadResults();
+        var peptidesWithout = new DiaPeptideFile(Path.Combine(noContaminants, "AllDiaPeptides.tsv"));
+        peptidesWithout.LoadResults();
+        var groupsWithout = FileReader.ReadFile<ProteinGroupFromTsvFile>(Path.Combine(noContaminants, "AllDiaProteinGroups.tsv")).Results;
+        Assert.That(precursorsWithout.Results.Select(r => r.Label).Concat(peptidesWithout.Results.Select(r => r.Label))
+            .Concat(groupsWithout.Select(g => g.DecoyContaminantTarget)), Has.None.EqualTo("C"));
+        Assert.That(precursorsWithout.Results.Count(r => r.Label == "D"), Is.EqualTo(decoys.Count));
+
+        foreach (string output in new[] { all, noContaminants })
+        {
+            string results = File.ReadAllText(Path.Combine(output, "results.txt"));
+            Assert.That(results, Does.Contain($"All target precursors with q-value <= {threshold}: {targetPrecursors}"));
+            Assert.That(results, Does.Contain($"All target peptides with q-value <= {threshold}: {targetPeptides}"));
+            Assert.That(results, Does.Contain($"All target protein groups with q-value <= {threshold}: {targetGroups}"));
+        }
     }
 
     /// <summary>

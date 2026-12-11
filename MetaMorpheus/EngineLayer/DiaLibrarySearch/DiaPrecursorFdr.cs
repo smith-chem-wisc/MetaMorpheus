@@ -46,5 +46,17 @@ public static class DiaPrecursorFdr
                 System.Array.Fill(q, 1.0 / targets.Count);
             return targets.Select((p, i) => (p.Key, Q: q[i])).ToDictionary(t => t.Key, t => t.Q);
         }
+
+        /// <summary>
+        /// The global q-value of every decoy precursor added, by library precursor index: mzLib's
+        /// <see cref="StatisticalModels.TargetDecoyQValues"/> at its rank among every best score, as each peptide's is
+        /// (<see cref="DiaPeptideFdr.Assign(IReadOnlyList{DiaPrecursorMatch})"/>). The targets keep <see cref="GlobalQValues"/>.
+        /// </summary>
+        public Dictionary<int, double> GlobalDecoyQValues()
+        {
+            var scored = _best.Where(p => double.IsFinite(p.Value.Score)).ToList();
+            double[] q = StatisticalModels.TargetDecoyQValues.Compute(scored.Select(p => p.Value.Score).ToArray(), scored.Select(p => p.Value.IsDecoy).ToArray());
+            return scored.Select((p, i) => (p, Q: q[i])).Where(t => t.p.Value.IsDecoy).ToDictionary(t => t.p.Key, t => t.Q);
+        }
     }
 }
