@@ -1766,6 +1766,22 @@ namespace Test.MetaDraw
         }
 
         [Test]
+        public static void SequenceAnnotationDrawsTerminalAndInternalModificationsInTheSameSegment()
+        {
+            var logic = new MetaDrawLogic();
+            logic.SpectralMatchResultFilePaths.Add(Path.Combine(TestContext.CurrentContext.TestDirectory,
+                "TestData", "SequenceCoverageTestPSM.psmtsv"));
+            logic.LoadFiles(false, true);
+            var psm = logic.AllSpectralMatches.First(match => match.Ms2ScanNumber == 1);
+            var canvas = new Canvas();
+            var sequence = new DrawnSequence(canvas, psm, false);
+
+            DrawnSequence.DrawSequenceAnnotation(psm, sequence);
+
+            Assert.That(canvas.Children, Is.Not.Empty);
+        }
+
+        [Test]
         public static void IonsWithNoTerminusTest() //if internal fragments are selected using TerminusType == None, then "M" and "D" ions get lumped in and cause a crash
         {
             // load results into metadraw
