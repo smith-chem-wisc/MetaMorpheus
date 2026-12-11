@@ -683,8 +683,21 @@ namespace Test
             // Tests intensity-based PTM occupancy: pos{residue}[{modName},info:fraction={intensity-fraction}({mod intensity}/{total intensity})]
             // Intensities are FlashLFQ peak areas counted once per peptidoform, so a form observed by
             // several spectra contributes its area once rather than once per spectrum.
-            Assert.That(intensityOccupancy, Is.EqualTo(
-                "pos71[Oxidation on S,info:fraction=0.1957(1.281E+05/6.543E+05)]|pos71[Oxidation on S,info:fraction=0.1957(1.281E+05/6.543E+05)]"));
+            // The intensity pair is compared as numbers, not text: mzLib 1.0.601 prints it to four significant
+            // digits (1.281E+05/6.543E+05) and mzLib from #1639 on prints it exactly (128053.79.../654315.97...).
+            // Each number must still round to the four digits below, which is what the old literal pinned.
+            var intensityCell = Omics.BioPolymerGroup.ModificationOccupancyCell.Parse(intensityOccupancy);
+            Assert.That(intensityCell.IsTruncated, Is.False);
+            Assert.That(intensityCell.Entities, Has.Count.EqualTo(2));
+            foreach (var sites in intensityCell.Entities)
+            {
+                Assert.That(sites, Has.Count.EqualTo(1));
+                Assert.That(sites[0].Position, Is.EqualTo(71));
+                Assert.That(sites[0].ModificationIdWithMotif, Is.EqualTo("Oxidation on S"));
+                Assert.That(sites[0].Fraction, Is.EqualTo(0.1957));
+                Assert.That(sites[0].Numerator, Is.EqualTo(1.281E+05).Within(50));
+                Assert.That(sites[0].Denominator, Is.EqualTo(6.543E+05).Within(50));
+            }
 
             Directory.Delete(outputFolder, true);
         }
