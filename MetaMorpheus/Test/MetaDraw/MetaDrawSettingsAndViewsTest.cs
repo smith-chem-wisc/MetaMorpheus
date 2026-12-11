@@ -461,6 +461,96 @@ namespace Test.MetaDraw
         }
 
         [Test]
+        public static void TestModColorGroupsGatherEveryResidueOfAModification()
+        {
+            MetaDrawSettingsViewModel view = new MetaDrawSettingsViewModel(false);
+
+            // Phosphorylation is defined on S, T and Y as separate entries sharing one name.
+            var phospho = view.ModColorGroups.Single(g => g.Name == "Phosphorylation");
+            var expectedRows = view.Modifications.SelectMany(t => t.Children)
+                .Where(m => m.ModName.StartsWith("Phosphorylation on ")).ToList();
+            Assert.That(phospho.Members, Is.EquivalentTo(expectedRows));
+            Assert.That(phospho.Members.Select(m => m.Motif), Is.SupersetOf(new[] { "S", "T", "Y" }));
+            Assert.That(phospho.DisplayName, Does.StartWith("Phosphorylation (").And.Contain("S, T").And.Contain("Y"));
+
+            // One group per name, in name order.
+            Assert.That(view.ModColorGroups.Select(g => g.Name), Is.Unique);
+            Assert.That(view.ModColorGroups.Select(g => g.Name), Is.Ordered.Using((System.Collections.Generic.IComparer<string>)StringComparer.OrdinalIgnoreCase));
+            Assert.That(view.SelectedModColorGroup, Is.Null);
+        }
+
+        [Test]
+        public static void TestModColorGroupColoursEveryResidueAndSaves()
+        {
+            var original = new Dictionary<string, OxyColor>(MetaDrawSettings.ModificationTypeToColor);
+            try
+            {
+                MetaDrawSettingsViewModel view = new MetaDrawSettingsViewModel(false);
+                var phospho = view.ModColorGroups.Single(g => g.Name == "Phosphorylation");
+                var untouched = view.ModColorGroups.First(g => g.Name != "Phosphorylation").Members.First();
+                var untouchedColor = untouched.SelectedColor;
+
+                var raised = new List<string>();
+                phospho.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+
+                phospho.SelectedColor = "Red";
+
+                Assert.That(phospho.Members.All(m => m.SelectedColor == "Red"));
+                Assert.That(phospho.Members.All(m => m.HasChanged));
+                Assert.That(phospho.SelectedColor, Is.EqualTo("Red"));
+                Assert.That(phospho.ColorBrush.Color, Is.EqualTo(DrawnSequence.ParseColorBrushFromName("Red").Color));
+                Assert.That(raised, Does.Contain(nameof(ModColorGroupViewModel.SelectedColor)));
+                Assert.That(untouched.HasChanged, Is.False);
+                Assert.That(untouched.SelectedColor, Is.EqualTo(untouchedColor));
+
+                view.Save();
+                foreach (var member in phospho.Members)
+                    Assert.That(MetaDrawSettings.ModificationTypeToColor[member.ModName], Is.EqualTo(OxyColors.Red));
+            }
+            finally
+            {
+                MetaDrawSettings.ModificationTypeToColor = original;
+            }
+        }
+
+        [Test]
+        public static void TestModColorGroupShowsMixedWhenOneResidueDiffers()
+        {
+            MetaDrawSettingsViewModel view = new MetaDrawSettingsViewModel(false);
+            var phospho = view.ModColorGroups.Single(g => g.Name == "Phosphorylation");
+            phospho.SelectedColor = "Red";
+
+            var raised = new List<string>();
+            phospho.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+
+            // A colour picked on one residue's own row: the group no longer has a single colour.
+            phospho.Members.First().SelectionChanged("Blue");
+            Assert.That(phospho.SelectedColor, Is.Null);
+            Assert.That(phospho.ColorBrush.Color, Is.EqualTo(System.Windows.Media.Colors.Transparent));
+            Assert.That(raised, Does.Contain(nameof(ModColorGroupViewModel.SelectedColor)));
+
+            // The picker clearing itself sends null; that must not recolour anything.
+            phospho.SelectedColor = null;
+            Assert.That(phospho.Members.First().SelectedColor, Is.EqualTo("Blue"));
+            Assert.That(phospho.Members.Skip(1).All(m => m.SelectedColor == "Red"));
+        }
+
+        [Test]
+        public static void TestModColorGroupsSkipRowsWithoutOriginalId()
+        {
+            var modType = new ModTypeForTreeViewModel("Custom", false);
+            modType.Children.Add(new ModForTreeViewModel("tooltip", false, "Thing on K", false, modType));
+            modType.Children.Add(new ModForTreeViewModel("tooltip", false, "Thing on R", false, modType) { OriginalId = "Thing", Motif = "R" });
+
+            var groups = ModColorGroupViewModel.FromModifications(new[] { modType });
+
+            Assert.That(groups, Has.Count.EqualTo(1));
+            Assert.That(groups[0].Members.Single().ModName, Is.EqualTo("Thing on R"));
+            Assert.That(groups[0].DisplayName, Is.EqualTo("Thing (R)"));
+            Assert.That(groups[0].ToString(), Is.EqualTo("Thing (R)"));
+        }
+
+        [Test]
         public static void TestCoverageTypeForTreeView()
         {
             CoverageTypeForTreeViewModel coverageTypeForTreeView = new("N-Terminal Color");

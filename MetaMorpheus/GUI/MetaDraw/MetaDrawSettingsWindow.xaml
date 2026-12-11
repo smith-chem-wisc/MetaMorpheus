@@ -337,6 +337,39 @@
                         <!-- ptm color selection -->
                         <GroupBox Name="PTMColorSelection" Header="PTM Colors" Grid.Column="2" Grid.Row="0" Grid.RowSpan="2"
                                       DockPanel.Dock="Left" Margin="10 5 5 5" Visibility="Visible">
+                            <DockPanel>
+                            <!-- colour one modification on all of its residues at once -->
+                            <StackPanel DockPanel.Dock="Top" Margin="10 2 0 8"
+                                        ToolTip="Pick a modification, then a colour: every residue it is defined on (e.g. Phosphorylation on S, T and Y) takes that colour. Type to search.">
+                                <TextBlock Text="All residues of a modification:" Margin="0 0 0 3" />
+                                <StackPanel Orientation="Horizontal">
+                                    <ComboBox x:Name="ModColorGroupComboBox" Width="180" IsEditable="True" IsTextSearchEnabled="True"
+                                              ItemsSource="{Binding ModColorGroups}" SelectedItem="{Binding SelectedModColorGroup}"
+                                              TextSearch.TextPath="DisplayName" DisplayMemberPath="DisplayName">
+                                        <ComboBox.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <VirtualizingStackPanel />
+                                            </ItemsPanelTemplate>
+                                        </ComboBox.ItemsPanel>
+                                    </ComboBox>
+                                    <Ellipse Width="12" Height="12" Margin="5 5 0 5" StrokeThickness="1"
+                                             Stroke="{Binding SelectedModColorGroup.ColorBrush, FallbackValue={StaticResource AccentColor}}"
+                                             Fill="{Binding SelectedModColorGroup.ColorBrush}" />
+                                    <ComboBox Width="80" Margin="5 0 5 0" HorizontalContentAlignment="Center"
+                                              ItemsSource="{Binding PossibleColors}"
+                                              SelectedItem="{Binding SelectedModColorGroup.SelectedColor}">
+                                        <ComboBox.Style>
+                                            <Style TargetType="ComboBox">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding SelectedModColorGroup}" Value="{x:Null}">
+                                                        <Setter Property="IsEnabled" Value="False" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </ComboBox.Style>
+                                    </ComboBox>
+                                </StackPanel>
+                            </StackPanel>
                             <ItemsControl x:Name="PTMColorExpander" ItemsSource="{Binding}"
                                                   DataContext="{Binding Modifications}">
                                 <ItemsControl.ItemTemplate>
@@ -373,6 +406,7 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
+                            </DockPanel>
                         </GroupBox>
 
                         <!-- Sequence coverage colors -->
