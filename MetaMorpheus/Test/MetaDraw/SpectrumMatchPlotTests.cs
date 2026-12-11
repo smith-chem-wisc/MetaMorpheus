@@ -79,7 +79,13 @@ namespace Test.MetaDraw
         public void ResetSettings()
         {
             MetaDrawSettings.AnnotateIsotopicEnvelopes = false;
+            MetaDrawSettings.DrawMatchedIons = true;
+            MetaDrawSettings.DisplayInternalIons = true;
+            MetaDrawSettings.DisplayInternalIonAnnotations = true;
         }
+
+        [TearDown]
+        public void RestoreSettings() => ResetSettings();
 
         [OneTimeTearDown]
         public void TearDown()
@@ -218,9 +224,11 @@ namespace Test.MetaDraw
         [Test]
         public void MirrorPlotRelativeIntensity_PreservesInternalIonClassification()
         {
+            // Spectrum annotations of internal ions are governed by DisplayInternalIonAnnotations;
+            // DisplayInternalIons only affects the sequence coverage map.
             MetaDrawSettings.DisplayIonAnnotations = true;
             MetaDrawSettings.DisplayInternalIons = false;
-            MetaDrawSettings.DisplayInternalIonAnnotations = true;
+            MetaDrawSettings.DisplayInternalIonAnnotations = false;
 
             var mirrorPlotViewModel = new GuiFunctions.MetaDraw.MirrorPlotTabViewModel
             {
