@@ -101,6 +101,7 @@ namespace MetaMorpheusGUI
             MaxModificationIsoformsTextBox.Text = task.CommonParameters.DigestionParams.MaxModificationIsoforms.ToString(CultureInfo.InvariantCulture);
             DissociationTypeComboBox.SelectedItem = task.CommonParameters.DissociationType.ToString();
             MaxThreadsTextBox.Text = task.CommonParameters.MaxThreadsToUsePerFile.ToString(CultureInfo.InvariantCulture);
+            IdentificationFilterControl.Load(task.CommonParameters, GuiGlobalParamsViewModel.Instance.IsRnaMode);
             MinVariantDepthTextBox.Text = task.CommonParameters.MinVariantDepth.ToString(CultureInfo.InvariantCulture);
             MaxHeterozygousVariantsTextBox.Text = task.CommonParameters.MaxHeterozygousVariants.ToString(CultureInfo.InvariantCulture);
 
@@ -271,7 +272,7 @@ namespace MetaMorpheusGUI
             if (!TaskValidator.CheckTaskSettingsValidity(PrecursorMassToleranceTextBox.Text, ProductMassToleranceTextBox.Text, null, MissedCleavagesTextBox.Text,
                  MaxModificationIsoformsTextBox.Text, MinPeptideLengthTextBox.Text, MaxPeptideLengthTextBox.Text, MaxThreadsTextBox.Text, MinScoreAllowed.Text,
                  fieldNotUsed, fieldNotUsed, fieldNotUsed, fieldNotUsed, fieldNotUsed, fieldNotUsed, null, null, fieldNotUsed, MaxModsPerPeptideTextBox.Text, fieldNotUsed,
-                 null, null))
+                 IdentificationFilterControl.ThresholdText, null))
             {
                 return;
             }
@@ -356,6 +357,7 @@ namespace MetaMorpheusGUI
             DeconvolutionParameters productDeconvolutionParameters = DeconHostViewModel.ProductDeconvolutionParameters.Parameters;
             bool useProvidedPrecursorInfo = DeconHostViewModel.UseProvidedPrecursors;
             bool doPrecursorDeconvolution = DeconHostViewModel.DoPrecursorDeconvolution;
+            var savedFilter = IdentificationFilterControl.ForSave();
 
             //the below parameters are optimized for top-down but do not exist in the GUI as of Nov. 13, 2019
             if (((DigestionAgent)ProteaseComboBox.SelectedItem).Name.Contains("top-down"))
@@ -364,6 +366,8 @@ namespace MetaMorpheusGUI
                     taskDescriptor: OutputFileNameTextBox.Text != "" ? OutputFileNameTextBox.Text : "CalibrateTask",
                     maxThreadsToUsePerFile: parseMaxThreadsPerFile ? int.Parse(MaxThreadsTextBox.Text, CultureInfo.InvariantCulture) : new CommonParameters().MaxThreadsToUsePerFile,
                     digestionParams: digestionParamsToSave,
+                    identificationFilter: savedFilter.IdentificationFilter,
+                    filterThreshold: savedFilter.FilterThreshold,
                     fivePrimeTerminus: _rnaTerminalCapsViewModel.FivePrimeTerminus,
                     threePrimeTerminus: _rnaTerminalCapsViewModel.ThreePrimeTerminus,
                     dissociationType: dissociationType,
@@ -390,6 +394,8 @@ namespace MetaMorpheusGUI
                     taskDescriptor: OutputFileNameTextBox.Text != "" ? OutputFileNameTextBox.Text : "CalibrateTask",
                     maxThreadsToUsePerFile: parseMaxThreadsPerFile ? int.Parse(MaxThreadsTextBox.Text, CultureInfo.InvariantCulture) : new CommonParameters().MaxThreadsToUsePerFile,
                     digestionParams: digestionParamsToSave,
+                    identificationFilter: savedFilter.IdentificationFilter,
+                    filterThreshold: savedFilter.FilterThreshold,
                     fivePrimeTerminus: _rnaTerminalCapsViewModel.FivePrimeTerminus,
                     threePrimeTerminus: _rnaTerminalCapsViewModel.ThreePrimeTerminus,
                     dissociationType: dissociationType,
@@ -515,6 +521,7 @@ namespace MetaMorpheusGUI
                         if (UpdateGUISettings.UseTopDownRecommendedSettings())
                         {
                             //many variables are not present in the calibrate task gui, but we modify them when saving
+                            IdentificationFilterControl.UseTopDownRecommended(isRnaMode);
                             //uncheck all variable mods
                             DeconHostViewModel.UseProvidedPrecursors = false;
                             DeconHostViewModel.DoPrecursorDeconvolution = true;
