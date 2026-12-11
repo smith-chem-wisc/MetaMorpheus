@@ -1125,7 +1125,9 @@ public class DiaLibrarySearchTaskTests
     /// <summary>
     /// With a library given, PredictProteinsNotInLibrary predicts the database proteins the library names no target of,
     /// complete with decoys, merges them into the library (written as DiaLibraryWithPredictedProteins.msl) and searches both,
-    /// so those proteins' peptides are found. Off, its default, the library is searched as given and Koina is never asked.
+    /// so those proteins' peptides are found. A protein named in a |-joined accession is in the library, one named only by a
+    /// decoy is not, and where both libraries hold an entry the given one is kept. Off, its default, the library is searched
+    /// as given and Koina is never asked.
     /// </summary>
     [Test]
     public void PredictProteinsNotInLibraryAddsTheProteinsTheLibraryLacks()
@@ -1133,14 +1135,21 @@ public class DiaLibrarySearchTaskTests
         string folder = Path.Combine(_directory, "notinlibrary");
         Directory.CreateDirectory(folder);
         var proteins = Proteins(150);
+        // P00100 also holds P00000's first peptide, so that peptide is predicted again
+        string sharedPeptide = proteins[0].BaseSequence[..12];
+        proteins[100] = new Protein(sharedPeptide + proteins[100].BaseSequence[12..], proteins[100].Accession);
         string fasta = WriteProteins(folder, proteins);
         var everything = PredictFrom(proteins, new CannedProsit(), out _);
         var run = SyntheticDiaRun.Plant(everything, e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0, withMs1: true);
         string mzml = WriteRunMzml(folder, run);
-        // The library holds the first 100 proteins; the other 50 are only in the FASTA
-        var lacked = proteins.Skip(100).Select(p => p.Accession).ToHashSet();
+        // The library holds the first 100 proteins. One of its targets also names P00101, as a shared peptide does, and one
+        // of its decoys names P00102 with no prefix, so the 49 others are only in the FASTA
+        var lacked = proteins.Skip(100).Select(p => p.Accession).Where(a => a != "P00101").ToHashSet();
         string given = Path.Combine(folder, "given.msl");
-        MslLibrary.Save(given, PredictFrom(proteins.Take(100).ToList(), new CannedProsit(), out var givenResult));
+        var givenEntries = PredictFrom(proteins.Take(100).ToList(), new CannedProsit(), out var givenResult);
+        givenEntries.First(e => !e.IsDecoy && e.ProteinAccession == "P00001").ProteinAccession += "|P00101";
+        givenEntries.First(e => e.IsDecoy).ProteinAccession = "P00102";
+        MslLibrary.Save(given, givenEntries);
         string Search(bool predict, CannedProsit models)
         {
             string output = Path.Combine(folder, $"predict{predict}", "Task1");
@@ -1164,11 +1173,13 @@ public class DiaLibrarySearchTaskTests
         {
             var targets = Enumerable.Range(0, library.PrecursorCount).Select(i => library.GetEntry(i, includeFragments: false)!).Where(e => !e.IsDecoy).ToList();
             Assert.That(targets.SelectMany(e => e.ProteinAccession.Split('|')).Distinct(), Is.EquivalentTo(proteins.Select(p => p.Accession)),
-                "the given library's proteins and the 50 it lacked");
+                "the given library's proteins and the 49 it lacked");
             Assert.That(library.DecoyCount, Is.GreaterThan(givenResult.DecoyPrecursors), "the lacked proteins came with their decoys");
+            Assert.That(targets.Where(e => e.FullSequence == sharedPeptide).Select(e => e.ProteinAccession), Is.Not.Empty.And.All.EqualTo("P00000"),
+                "where both libraries hold an entry, the given one is kept");
         }
         Assert.That(Accessions(withLacked).Count(lacked.Contains), Is.GreaterThan(0), "the lacked proteins' peptides are found");
-        Assert.That(File.ReadAllText(Path.Combine(withLacked, "results.txt")), Does.Contain("given.msl, as given, with the 50 protein-database proteins it names no target of predicted"));
+        Assert.That(File.ReadAllText(Path.Combine(withLacked, "results.txt")), Does.Contain("given.msl, as given, with the 49 protein-database proteins it names no target of predicted"));
 
         var off = new CannedProsit();
         string asGiven = Search(predict: false, off);
