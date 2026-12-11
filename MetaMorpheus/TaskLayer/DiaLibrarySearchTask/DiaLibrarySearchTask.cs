@@ -529,6 +529,9 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// placed on the decoy proteins their library entries name. Returns the groups written, or null, writing nothing, when
     /// no decoy peptide names a decoy protein: the groups' q-values would rest on no decoy evidence.
     /// </summary>
+    /// <remarks>
+    /// With <see cref="DiaLibrarySearchTaskParameters.ProteinGroupsFromLibrary"/> the groups are fixed from the library instead.
+    /// </remarks>
     /// <param name="runPath">
     /// The path given to the stand-in spectral matches. The groups pool every run and nothing is read per run, so any run
     /// searched will do; the first is used.
@@ -539,10 +542,19 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         Status("Inferring protein groups...", taskId);
         var decoyAccessions = peptides.Where(p => p.Peptide.IsDecoy).ToDictionary(p => p.Peptide.FullSequence,
             p => (IReadOnlyList<string>)(library.GetEntry(p.Precursor.PrecursorIndex, includeFragments: false)?.ProteinAccession ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries));
+        // Every entry, seen or not: the groups are fixed by what the library records, before the data
+        var libraryProteins = !Parameters.ProteinGroupsFromLibrary ? null : Enumerable.Range(0, library.PrecursorCount)
+            .Select(i => library.GetEntry(i, includeFragments: false)!)
+            .Select(e => new LibraryPeptideProteins(e.FullSequence, e.IsDecoy, e.ProteinAccession.Split('|', StringSplitOptions.RemoveEmptyEntries))).ToList();
         var inference = DiaProteinInference.Infer(peptides.Select(p => p.Peptide).ToList(), proteins, CommonParameters, runPath,
-            fixedModifications, variableModifications, decoyAccessionsOf: sequence => decoyAccessions.GetValueOrDefault(sequence) is { Count: > 0 } a ? a : null);
+            fixedModifications, variableModifications, decoyAccessionsOf: libraryProteins is not null ? null : sequence => decoyAccessions.GetValueOrDefault(sequence) is { Count: > 0 } a ? a : null,
+            libraryProteins: libraryProteins);
         int targetPeptides = peptides.Count(p => !p.Peptide.IsDecoy);
-        if (inference.UnmappedTargets > 0)
+        if (inference.UnmappedTargets > 0 && libraryProteins is not null)
+        {
+            Warn($"{inference.UnmappedTargets} of {targetPeptides} target peptides' library entries name no protein. They are not protein evidence.");
+        }
+        else if (inference.UnmappedTargets > 0)
         {
             // Their decoys still map by the library's accessions, so a library/database mismatch shrinks the target side alone
             Warn($"{inference.UnmappedTargets} of {targetPeptides} target peptides map to no protein in the protein database (a modification " +
