@@ -659,6 +659,8 @@ public class DiaNeighbourEvidenceTests
         var lines = new List<string>();
         var without = DiaNeighbourEvidence.Apply(matches, Of, [(490, 510)], [window], RtTolerance, Ppm, ApexHalfWidth, true, 12, 0);
         var with = DiaNeighbourEvidence.Apply(matches, Of, [(490, 510)], [window], RtTolerance, Ppm, ApexHalfWidth, true, 12, 0, report: lines.Add, proteinOf: ProteinOf);
+        var unlogged = DiaNeighbourEvidence.Apply(matches, Of, [(490, 510)], [window], RtTolerance, Ppm, ApexHalfWidth, true, 12, 0, proteinOf: ProteinOf);
+        Assert.That(unlogged.Select(m => m.Score), Is.EqualTo(with.Select(m => m.Score)), "the report only says what was done: without it the scores are the same");
         return (matches, without, with, lines);
     }
 
