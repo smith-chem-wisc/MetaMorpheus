@@ -602,6 +602,44 @@ namespace MetaMorpheusGUI
         }
 
         /// <summary>
+        /// SDRF GROUPING: how the condition of the design made from the SDRF beside the checked spectra files is built
+        /// (<see cref="SdrfGroupingViewModel"/>). The design is made again with it at once, and its marker keeps it for Run and
+        /// later sessions, as it keeps a grouping the command line's switches state.
+        /// </summary>
+        private void SdrfGrouping_Click(object sender, RoutedEventArgs e)
+        {
+            string designDirectory = CheckedSpectraFiles().DesignDirectory;
+            if (designDirectory == null)
+            {
+                MessageBoxHelper.Show("Add and check the spectra files the SDRF describes first.");
+                return;
+            }
+
+            var viewModel = SdrfGroupingViewModel.ForSpectraFolder(designDirectory, out string whyNot);
+            if (viewModel == null)
+            {
+                MessageBoxHelper.Show(whyNot);
+                return;
+            }
+
+            if (new SdrfGroupingWindow(viewModel) { Owner = this }.ShowDialog() != true)
+            {
+                return;
+            }
+
+            var outcome = MakeDesignFromSdrf(viewModel.Statements);
+            if (outcome?.Refusal != null)
+            {
+                MessageBoxHelper.Warn(outcome.Refusal + "\nThe notifications panel says why.");
+            }
+            else if (outcome != null && outcome.DesignPath == null)
+            {
+                // no design written (a kit that cannot be told from the SDRF), so the grouping was not kept either
+                MessageBoxHelper.Show(string.Join("\n", outcome.Messages));
+            }
+        }
+
+        /// <summary>
         /// Event fires when the "Add Protein Database" button is clicked.
         /// </summary>
         private void AddProteinDatabase_Click(object sender, RoutedEventArgs e)
@@ -957,6 +995,33 @@ namespace MetaMorpheusGUI
                 .Where(p => p.metaMorpheusTask.TaskType == MyTask.Search)
                 .Select(p => (SearchTask)p.metaMorpheusTask);
 
+            // An SDRF beside the spectra files makes the design first, as on the command line (TaskLayer.SdrfAutomaticDesign),
+            // with the search tasks' own label and the grouping kept with the design; the runner hands the SDRF to the search
+            // tasks for this run only. A design that cannot be made is handled as a design file that cannot be read.
+            var sdrfOutcome = SdrfAutomaticDesign.Resolve(Directory.GetParent(spectraFilePathsToUse.First()).FullName,
+                spectraFilePathsToUse,
+                PreRunTasks.Where(p => p.metaMorpheusTask.TaskType == MyTask.Search)
+                    .Select(p => (p.DisplayName, (SearchTask)p.metaMorpheusTask)).ToList(),
+                null, SdrfGroupingViewModel.Wording);
+            ShowSdrfOutcome(sdrfOutcome, spectraFilePathsToUse);
+            switch (sdrfOutcome.VerdictFor(searchTasks.Any(p => p.SearchParameters.Normalize)))
+            {
+                case ExperimentalDesignVerdict.Refuse:
+                    MessageBox.Show(sdrfOutcome.Refusal + "\n" + (sdrfOutcome.StopsTheRun
+                        ? "The design MetaMorpheus wrote from the SDRF before could not be removed, and a run that went on would "
+                            + "quantify with it, so the run does not start."
+                        : "Normalization needs an experimental design, so the run does not start.")
+                        + "\nThe notifications panel says why.");
+                    return;
+                case ExperimentalDesignVerdict.AskToContinueWithoutDesign:
+                    if (MessageBox.Show(sdrfOutcome.Refusal + "\nThe notifications panel says why.\nContinue without an experimental design?",
+                            "Experimental design", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
+                    {
+                        return;
+                    }
+                    break;
+            }
+
             var designCheck = ExperimentalDesignCheck.Check(Directory.GetParent(spectraFilePathsToUse.First()).FullName,
                 spectraFilePathsToUse, searchTasks.Any(p => p.SearchParameters.Normalize));
 
@@ -995,6 +1060,12 @@ namespace MetaMorpheusGUI
             taskSummary.DataContext = InProgressTasks;
 
             notificationsTextBox.Document.Blocks.Clear();
+
+            // what the SDRF beside the spectra files did, written again into the panel cleared for the run
+            foreach (string message in sdrfOutcome.Messages.Append(sdrfOutcome.Refusal).Where(m => m != null))
+            {
+                NotificationHandler(null, new StringEventArgs(message, null));
+            }
 
             // set up output folder
             if (string.IsNullOrEmpty(OutputFolderTextBox.Text))
@@ -1041,7 +1112,7 @@ namespace MetaMorpheusGUI
             EverythingRunnerEngine a = new EverythingRunnerEngine(InProgressTasks.Select(b => (b.DisplayName, b.Task)).ToList(),
                 spectraFilePathsToUse,
                 ProteinDatabases.Where(b => b.Use).Select(b => new DbForTask(b.FilePath, b.Contaminant, b.DecoyIdentifier)).ToList(),
-                outputFolder);
+                outputFolder, sdrfOutcome.RunSdrf);
 
             var t = new Task(a.Run);
             t.ContinueWith(EverythingRunnerExceptionHandler, TaskContinuationOptions.OnlyOnFaulted);
@@ -1707,8 +1778,87 @@ namespace MetaMorpheusGUI
                 AddPreRunFileRecursiveHelper(path);
             }
 
+            NoteDroppedDesignFiles();
+            MakeDesignFromSdrf(null);
             SeedTmtExperimentalDesign();
             UpdateGuiOnPreRunChange();
+        }
+
+        /// <summary>SDRF and design files added this time, noted once the files are all added and the spectra folder is known.</summary>
+        private readonly List<string> _droppedDesignFiles = new();
+
+        /// <summary>The checked spectra files, and the folder of the first, where a run reads its design (null with none).</summary>
+        private (List<string> Files, string DesignDirectory) CheckedSpectraFiles()
+        {
+            var files = SpectraFiles.Where(sf => sf.Use)
+                .Select(sf => sf.FilePath)
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .ToList();
+            return (files, files.Any() ? Directory.GetParent(files.First()).FullName : null);
+        }
+
+        /// <summary>
+        /// A dropped SDRF or design file is recognised rather than called an unrecognized file type; one that is not in the
+        /// spectra files' folder is not used, and a line says so (QuantProject, ruled 2026-11-13).
+        /// </summary>
+        private void NoteDroppedDesignFiles()
+        {
+            string designDirectory = CheckedSpectraFiles().DesignDirectory;
+            foreach (string dropped in _droppedDesignFiles.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                string note = SdrfAutomaticDesign.NoteForDroppedFile(dropped, designDirectory);
+                if (note != null)
+                {
+                    NotificationHandler(null, new StringEventArgs(note, null));
+                }
+            }
+            _droppedDesignFiles.Clear();
+        }
+
+        /// <summary>
+        /// Makes the experimental design from the SDRF beside the checked spectra files, when there is one, and writes it there
+        /// with its marker, as if saved in the design window, so SET EXPERIMENTAL DESIGN and SET TMT EXPERIMENTAL DESIGN open
+        /// filled in (QuantProject, ruled 2026-11-13). Run makes it again with the search tasks' own label. A design the user
+        /// wrote or edited is never touched. Null when it could not be tried; the notifications panel then says why.
+        /// </summary>
+        /// <param name="stated">A grouping the user states now (SDRF GROUPING); null keeps the one kept with the design.</param>
+        private SdrfDesignOutcome MakeDesignFromSdrf(SdrfDesignStatements stated)
+        {
+            var (files, designDirectory) = CheckedSpectraFiles();
+            if (designDirectory == null)
+            {
+                return null;
+            }
+
+            SdrfDesignOutcome outcome;
+            try
+            {
+                outcome = SdrfAutomaticDesign.ResolveOnAddingFiles(designDirectory, files, stated, SdrfGroupingViewModel.Wording);
+            }
+            catch (Exception e)
+            {
+                NotificationHandler(null, new StringEventArgs("The experimental design could not be made from the SDRF: " + e.Message, null));
+                return null;
+            }
+            ShowSdrfOutcome(outcome, files);
+            return outcome;
+        }
+
+        /// <summary>
+        /// Writes what the automatic design did to the notifications panel, and, when it wrote or removed a design, has the TMT
+        /// design window read the files' design from disk again.
+        /// </summary>
+        private void ShowSdrfOutcome(SdrfDesignOutcome outcome, List<string> files)
+        {
+            foreach (string message in outcome.Messages.Append(outcome.Refusal).Where(m => m != null))
+            {
+                NotificationHandler(null, new StringEventArgs(message, null));
+            }
+            if (outcome.DesignPath != null || outcome.Refusal != null)
+            {
+                TmtExperimentalDesignWindow.ForgetFiles(files);
+                SeedTmtExperimentalDesign();
+            }
         }
 
         /// <summary>
@@ -1792,6 +1942,14 @@ namespace MetaMorpheusGUI
             var theExtension = Path.GetExtension(filename).ToLowerInvariant();
             bool compressed = theExtension.EndsWith("gz"); // allows for .bgz and .tgz, too which are used on occasion
             theExtension = compressed ? Path.GetExtension(Path.GetFileNameWithoutExtension(filename)).ToLowerInvariant() : theExtension;
+
+            // An SDRF or a design file adds nothing to the run itself: each is read from the spectra files' folder. Noted once
+            // the files are all added, when that folder is known (AddPreRunFiles).
+            if (SdrfAutomaticDesign.IsDesignOrSdrfFile(filePath))
+            {
+                _droppedDesignFiles.Add(filePath);
+                return;
+            }
 
             switch (theExtension)
             {
@@ -2294,6 +2452,7 @@ namespace MetaMorpheusGUI
             SetFileSpecificSettingsButton.IsEnabled = enable;
             SetTmtExperimentalDesignButton.IsEnabled = enable;
             SetExperimentalDesignButton.IsEnabled = enable;
+            SdrfGroupingButton.IsEnabled = enable;
             AddSearchTaskButton.IsEnabled = enable;
             AddCalibTaskButton.IsEnabled = enable;
             AddGptmdTaskButton.IsEnabled = enable;
