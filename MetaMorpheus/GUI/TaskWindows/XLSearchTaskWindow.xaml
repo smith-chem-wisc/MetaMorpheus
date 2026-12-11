@@ -383,6 +383,11 @@
                         </StackPanel>
                     </Expander>
                 </GroupBox>
+                <GroupBox Header="Identification Filter" DockPanel.Dock="Top">
+                    <local:IdentificationFilterControl x:Name="IdentificationFilterControl" Margin="5"
+                        TaskNote="The crosslink tables and counts keep their own pooled q-value cutoffs, whatever is chosen here." />
+                </GroupBox>
+
                 <GroupBox Header="Output Options" DockPanel.Dock="Top">
                     <Expander x:Name="OutputExpander">
                         <StackPanel Orientation="Vertical">

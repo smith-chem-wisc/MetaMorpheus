@@ -364,10 +364,7 @@ namespace MetaMorpheusGUI
 
             // The identification filter and its threshold; a task at the bottom-up default with a top-down protease, or in RNA
             // mode, shows the default for its search type
-            IdentificationFilterComboBox.ItemsSource = TaskWindowIdentificationFilter.Choices;
-            var (identificationFilter, filterThresholdText) = TaskWindowIdentificationFilter.Load(task.CommonParameters, GuiGlobalParamsViewModel.Instance.IsRnaMode);
-            IdentificationFilterComboBox.SelectedValue = identificationFilter;
-            FilterThresholdTextBox.Text = filterThresholdText;
+            IdentificationFilterControl.Load(task.CommonParameters, GuiGlobalParamsViewModel.Instance.IsRnaMode);
 
             OutputFileNameTextBox.Text = task.CommonParameters.TaskDescriptor;
             CkbMzId.IsChecked = task.SearchParameters.WriteMzId;
@@ -500,7 +497,7 @@ namespace MetaMorpheusGUI
                 NumberOfDatabaseSearchesTextBox.Text, 
                 MaxModNumTextBox.Text,
                 _fragmentationParamsViewModel.MaxFragmentMassDa.ToString(),
-                FilterThresholdTextBox.Text,
+                IdentificationFilterControl.ThresholdText,
                 _fragmentationParamsViewModel.GenerateInternalIons ? _fragmentationParamsViewModel.MinInternalIonLength.ToString() : null))
             {
                 return;
@@ -656,7 +653,7 @@ namespace MetaMorpheusGUI
             else if (Prosit2020iRTTMTRadioButton.IsChecked == true) rtPredictorModelName = RTPredictorNames.Prosit2020iRTTMT;
             else rtPredictorModelName = RTPredictorNames.Chronologer; // default
 
-            var savedFilter = TaskWindowIdentificationFilter.ForSave((FilterType)IdentificationFilterComboBox.SelectedValue, FilterThresholdTextBox.Text);
+            var savedFilter = IdentificationFilterControl.ForSave();
 
             CommonParameters commonParamsToSave = new CommonParameters(
                 taskDescriptor: OutputFileNameTextBox.Text != "" ? OutputFileNameTextBox.Text : "SearchTask",
@@ -961,9 +958,7 @@ namespace MetaMorpheusGUI
                         {
                             PepTrainingQValueTextBox.Text = PepAnalysisEngine.DefaultQValueCutoffForPepCalculation(isRnaMode, true)
                                 .ToString(CultureInfo.InvariantCulture);
-                            var (topDownFilter, topDownThreshold) = TaskWindowIdentificationFilter.TopDownRecommended(isRnaMode);
-                            IdentificationFilterComboBox.SelectedValue = topDownFilter;
-                            FilterThresholdTextBox.Text = topDownThreshold;
+                            IdentificationFilterControl.UseTopDownRecommended(isRnaMode);
                             DeconHostViewModel.DoPrecursorDeconvolution = true;
                             DeconHostViewModel.UseProvidedPrecursors = false;
                             if (isRnaMode)
