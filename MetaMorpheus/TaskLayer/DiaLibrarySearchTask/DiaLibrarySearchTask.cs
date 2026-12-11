@@ -292,7 +292,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             "Only its spectra are searched" + (proteinDatabases.Count > 0 ? "; the protein databases add none." : ".");
 
         // Each run's targets passing its own q-value, kept until every run is in and the global q-values are known
-        var passing = new List<(string FileName, List<DiaPrecursorMatch> Matches)>();
+        var passing = new List<(string FileName, List<DiaPrecursorMatch> Matches, double Ms1ErrorLimitPpm)>();
         var bestScores = new DiaPrecursorFdr.BestScores();
         var bestPeptides = new DiaPeptideFdr.BestPrecursors();
         string? firstRun = null;
@@ -337,7 +337,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             bestScores.Add(results.Matches);
             bestPeptides.Add(fileName, results.Matches);
             firstRun ??= rawFile;
-            passing.Add((fileName, PassingTargets(results.Matches, qValueThreshold).ToList()));
+            passing.Add((fileName, PassingTargets(results.Matches, qValueThreshold).ToList(), DiaCoElutingModifiedForms.Ms1ErrorLimitPpm(calibration.Ms1Offset)));
             FinishedDataFile(rawFile, ids);
         }
         if (passing.Count == 0 && skipped.Count > 0)
@@ -351,15 +351,20 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         // Each passing target's quantity, from one set of fragments chosen over the runs it passed in
         var quantified = QuantifyAcrossRuns(passing.Select(run => (IReadOnlyList<DiaPrecursorMatch>)run.Matches).ToList(), parameters);
         for (int i = 0; i < passing.Count; i++)
-            passing[i] = (passing[i].FileName, quantified[i]);
+            passing[i] = (passing[i].FileName, quantified[i], passing[i].Ms1ErrorLimitPpm);
         var rows = new List<DiaPrecursorFromTsv>();
         var reported = new HashSet<int>();
         var perRun = new List<string>();
-        foreach (var (fileName, matches) in passing)
+        // Modified forms that are their unmodified form's signal, among the rows reported: flagged, not removed
+        var coElutingLines = new List<string> { DiaCoElutingModifiedForms.Header };
+        foreach (var (fileName, matches, ms1ErrorLimitPpm) in passing)
         {
             var kept = Reported(matches, global, qValueThreshold);
             rows.AddRange(kept.Select(m => PrecursorRow(m, fileName, library, global[m.PrecursorIndex], contaminantAccessions)));
-            reported.UnionWith(kept.Select(m => m.PrecursorIndex));
+            var keptIndices = kept.Select(m => m.PrecursorIndex).ToHashSet();
+            coElutingLines.AddRange(DiaCoElutingModifiedForms.Find(matches, CommonParameters.ListOfModsFixed, ms1ErrorLimitPpm)
+                .Where(f => keptIndices.Contains(f.Form.PrecursorIndex)).Select(f => DiaCoElutingModifiedForms.Row(fileName, f, ms1ErrorLimitPpm)));
+            reported.UnionWith(keptIndices);
             perRun.Add($"{fileName}: {kept.Count} target precursors with q-value <= {threshold}");
         }
         int total = reported.Count;
@@ -390,8 +395,13 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         File.WriteAllLines(summaryPath, summaryLines);
         FinishedWritingFile(summaryPath, new List<string> { taskId });
 
+        string coElutingPath = Path.Combine(OutputFolder, "AllDiaCoElutingModifiedForms.tsv");
+        File.WriteAllLines(coElutingPath, coElutingLines);
+        FinishedWritingFile(coElutingPath, new List<string> { taskId });
+
         MyTaskResults.AddTaskSummaryText($"All target precursors with q-value <= {threshold}: {total}");
         MyTaskResults.AddTaskSummaryText($"All target peptides with q-value <= {threshold}: {peptideRows.Count}");
+        MyTaskResults.AddTaskSummaryText($"Modified target precursors flagged as their unmodified form's signal (AllDiaCoElutingModifiedForms.tsv): {coElutingLines.Count - 1} of {rows.Count} precursor rows");
         if (proteinGroupCount is int groups)
             MyTaskResults.AddTaskSummaryText($"All target protein groups with q-value <= {threshold}: {groups}");
         foreach (string line in perRun)
