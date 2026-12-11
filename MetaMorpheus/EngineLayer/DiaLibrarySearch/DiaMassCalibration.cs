@@ -43,10 +43,7 @@ public static class DiaMassCalibration
 
         var ms1 = scans.Where(s => s.MsnOrder == 1).OrderBy(s => s.RetentionTime).ToArray();
         double[] ms1Rts = ms1.Select(s => s.RetentionTime).ToArray();
-        var ms2ByWindow = scans.Where(s => s.MsnOrder == 2 && s.IsolationRange is not null)
-            .GroupBy(s => (s.IsolationRange.Minimum, s.IsolationRange.Maximum))
-            .Select(g => (Low: g.Key.Minimum, High: g.Key.Maximum, Scans: g.OrderBy(s => s.RetentionTime).ToArray()))
-            .ToArray();
+        var ms2ByWindow = DiaLibrarySearchEngine.IsolationWindows(scans);
 
         var ms1Points = new List<LabeledDataPoint>();
         var ms2Points = new List<LabeledDataPoint>();
@@ -55,7 +52,7 @@ public static class DiaMassCalibration
             var entry = library.GetEntry(match.PrecursorIndex);
             if (entry is null)
                 continue;
-            var window = ms2ByWindow.FirstOrDefault(w => match.PrecursorMz >= w.Low && match.PrecursorMz < w.High);
+            var window = ms2ByWindow.FirstOrDefault(w => match.PrecursorMz >= w.Minimum && match.PrecursorMz < w.Maximum);
             if (window.Scans is { Length: > 0 })
             {
                 var apex = Nearest(window.Scans, s => s.RetentionTime, match.ApexRt.Value);

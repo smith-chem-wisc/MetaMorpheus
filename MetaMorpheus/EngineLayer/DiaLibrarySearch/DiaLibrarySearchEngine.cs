@@ -70,6 +70,31 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         return false;
     }
 
+    /// <summary>
+    /// How far apart, in m/z, two scans' isolation centres may be and still be one window: twice the 0.1 m/z by which mzLib's
+    /// Thermo reader moved a DIA scan's centre onto a nearby fragment peak (before mzLib #1637), so two scans moved opposite
+    /// ways still meet.
+    /// </summary>
+    public const double WindowCentreTolerance = 0.2;
+
+    /// <summary>
+    /// A run's DIA isolation windows, lowest first, each with its MS2 scans in time order. Scans are grouped on their
+    /// centres by <see cref="DIA.DIAEngine.ConstructMs2Groups"/>, within <see cref="WindowCentreTolerance"/>, and then by
+    /// isolation width, so a reader that moved some scans' windows slightly does not split a window. A window's range is
+    /// the one most of its scans report: moved scans each report their own, and the rest the instrument's.
+    /// </summary>
+    internal static List<(double Minimum, double Maximum, MsDataScan[] Scans)> IsolationWindows(IEnumerable<MsDataScan> scans) =>
+        DIA.DIAEngine.ConstructMs2Groups(scans.Where(scan => scan.MsnOrder == 2 && scan.IsolationRange is not null).ToArray(),
+                binSize: 100, tolerance: WindowCentreTolerance * 100).Values
+            .SelectMany(sameCentre => sameCentre.GroupBy(scan => Math.Round(scan.IsolationRange.Width, 2)))
+            .Select(window =>
+            {
+                var range = window.GroupBy(scan => (scan.IsolationRange.Minimum, scan.IsolationRange.Maximum)).MaxBy(r => r.Count())!.Key;
+                return (range.Minimum, range.Maximum, window.OrderBy(scan => scan.RetentionTime).ToArray());
+            })
+            .OrderBy(window => window.Minimum)
+            .ToList();
+
     /// <param name="scans">The run's scans. Only MS2 scans with an isolation range are searched.</param>
     /// <param name="library">A loaded library holding targets and decoys. The engine does not dispose it.</param>
     /// <param name="irtMap">This run's calibration from minutes to library iRT (mzLib <see cref="IrtCalibrationModel"/>).</param>
@@ -107,23 +132,17 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         var ms1Scans = _scans.Where(scan => scan.MsnOrder == 1).OrderBy(scan => scan.RetentionTime).ToArray();
         _ms1Index = ms1Scans.Length > 0 ? FlashLFQ.PeakIndexingEngine.InitializeIndexingEngine(ms1Scans) : null;
         _ms1Rts = ms1Scans.Select(scan => scan.RetentionTime).ToArray();
-        var windows = _scans
-            .Where(scan => scan.MsnOrder == 2 && scan.IsolationRange is not null)
-            .GroupBy(scan => (scan.IsolationRange.Minimum, scan.IsolationRange.Maximum))
-            .OrderBy(window => window.Key.Minimum)
-            .ToList();
-
         // One work item per (window, candidate), scored in parallel; results are gathered in work-item order, so the
         // output does not depend on the thread count
+        var windows = IsolationWindows(_scans);
         var work = new List<(MsDataScan[] Scans, double[] ScanIrts, MslPrecursorIndexEntry Candidate)>();
-        foreach (var window in windows)
+        foreach (var (minimum, maximum, scans) in windows)
         {
-            var scans = window.OrderBy(scan => scan.RetentionTime).ToArray();
             double[] scanIrts = scans.Select(scan => _irtMap.ToIrt(new RtMinutes(scan.RetentionTime)).Value).ToArray();
             double margin = _parameters.IrtComposition is null ? 0 : DiaIrtCompositionModel.QueryMargin;
             double irtLow = scanIrts.Min() - _parameters.IrtHalfWindow - margin;
             double irtHigh = scanIrts.Max() + _parameters.IrtHalfWindow + margin;
-            using var hits = _library.QueryWindow((float)window.Key.Minimum, (float)window.Key.Maximum, (float)irtLow, (float)irtHigh, includeDecoys: true);
+            using var hits = _library.QueryWindow((float)minimum, (float)maximum, (float)irtLow, (float)irtHigh, includeDecoys: true);
             foreach (var candidate in hits.Entries.ToArray())
                 // A precursor without a library time (NaN, as mzLib reads a missing one) has no window to search
                 if (float.IsFinite(candidate.Irt)
@@ -161,11 +180,11 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         work.TrimExcess();
         Status($"timing: extraction and features for {rows.Count} candidate peaks  [{stage.Elapsed:mm\\:ss\\.f}]");
 
-        var windowBounds = windows.Select(w => (Low: w.Key.Minimum, High: w.Key.Maximum)).ToArray();
-        double cycleMinutes = windows.Select(w => w.Select(s => s.RetentionTime).Order().ToArray())
+        var windowBounds = windows.Select(w => (Low: w.Minimum, High: w.Maximum)).ToArray();
+        double cycleMinutes = windows.Select(w => w.Scans.Select(s => s.RetentionTime).ToArray())
             .Where(rts => rts.Length > 1).Select(rts => rts[rts.Length / 2] - rts[rts.Length / 2 - 1]).DefaultIfEmpty(0).Average();
         AddSiblingFeatures(rows, (_parameters.ApexHalfWidthScans + 1) * cycleMinutes, _parameters.SiblingTopCandidateOnly);
-        MsDataScan[][] windowScans = _parameters.InterferenceOwnIonFloor > 0 || _parameters.NeighbourEvidence ? windows.Select(w => w.OrderBy(s => s.RetentionTime).ToArray()).ToArray() : [];
+        MsDataScan[][] windowScans = _parameters.InterferenceOwnIonFloor > 0 || _parameters.NeighbourEvidence ? windows.Select(w => w.Scans).ToArray() : [];
         var matches = AssignQValues(rows, windowBounds, windowScans, cycleMinutes, out var removed, out var losing);
         var peptides = DiaPeptideFdr.Assign(matches);
         Status($"timing: search done  [{stage.Elapsed:mm\\:ss\\.f}]");
