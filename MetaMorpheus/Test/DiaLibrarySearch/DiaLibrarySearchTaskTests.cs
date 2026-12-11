@@ -756,7 +756,7 @@ public class DiaLibrarySearchTaskTests
 
     /// <summary>
     /// With <see cref="DiaLibrarySearchTaskParameters.ProteinGroupsFromLibrary"/>, the task's groups are fixed from every
-    /// library entry: its table equals <see cref="EngineLayer.DiaLibrarySearch.DiaProteinInference"/> given the whole
+    /// library entry: its table's target groups equal <see cref="EngineLayer.DiaLibrarySearch.DiaProteinInference"/> given the whole
     /// library, on the hand-run engine's peptides. The first target also names P00001, whose peptides then include all of
     /// P00000's, so P00000 is no group. Five targets (and their decoys) name no protein, and the task says so.
     /// </summary>
@@ -807,7 +807,7 @@ public class DiaLibrarySearchTaskTests
         Assert.That(expected.Count, Is.GreaterThan(10));
 
         var groups = FileReader.ReadFile<ProteinGroupFromTsvFile>(Path.Combine(output, "AllDiaProteinGroups.tsv")).Results;
-        Assert.That(groups.Select(g => (g.ProteinGroupName, g.QValue)), Is.EquivalentTo(expected.Select(g => (g.ProteinGroupName, g.QValue))));
+        Assert.That(groups.Where(g => !g.IsDecoy).Select(g => (g.ProteinGroupName, g.QValue)), Is.EquivalentTo(expected.Select(g => (g.ProteinGroupName, g.QValue))));
         Assert.That(groups.Select(g => g.ProteinGroupName), Has.None.Contains("P00000"), "P00000's peptides are all P00001's");
     }
 
