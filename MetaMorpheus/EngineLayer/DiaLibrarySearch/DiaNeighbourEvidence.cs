@@ -414,7 +414,11 @@ public static class DiaNeighbourEvidence
             return applied;
         double[] q = TargetDecoyQValues.Compute(matches.Select(m => m.Score).ToArray(), matches.Select(m => m.IsDecoy).ToArray());
         if (proteinOf is not null)
-            report?.Invoke(AppendProteinSupport(matches, columns, measured, q, proteinOf, proteinKey));
+        {
+            // Appended before the report: ?. skips its argument, and the column with it, when there is no report
+            string proteinSupport = AppendProteinSupport(matches, columns, measured, q, proteinOf, proteinKey);
+            report?.Invoke(proteinSupport);
+        }
         double keepAtOrAbove = matches.Where((_, i) => q[i] <= KeptQValue).Select(m => m.Score).DefaultIfEmpty(double.PositiveInfinity).Min();
         double[] stacked = Stack(measured.Select(i => matches[i].Score).ToList(), measured.Select(i => columns[i]!).ToList(), measured.Select(i => matches[i].IsDecoy).ToList(),
             measured.Select(i => matches[i].FullSequence).ToList(), seed, threads, keepAtOrAbove);
