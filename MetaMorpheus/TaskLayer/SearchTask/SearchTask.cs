@@ -690,6 +690,7 @@ namespace TaskLayer
                 ListOfDigestionParams = [.. fileSpecificCommonParams.Select(p => p.DigestionParams)],
                 CurrentRawFileList = currentRawFileList,
                 AcquiredSpectraFiles = AcquiredSpectraFiles,
+                UnaveragedSpectraFiles = UnaveragedSpectraFiles,
                 RunSdrf = RunSdrf,
                 InstrumentModelsByFile = instrumentModelsByFile,
                 MyFileManager = myFileManager,
