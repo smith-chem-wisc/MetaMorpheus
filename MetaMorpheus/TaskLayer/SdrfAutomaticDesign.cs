@@ -112,6 +112,16 @@ namespace TaskLayer
         /// (or several). Given even when no design was made from it, so the search's own SDRF still copies its samples.
         /// </summary>
         public SdrfForRun RunSdrf { get; }
+
+        /// <summary>
+        /// Whether a run may start, in the words of <see cref="ExperimentalDesignCheck"/>, so the GUI's Run button handles
+        /// a refusal as it handles a design file it cannot read: with no <see cref="Refusal"/>, go on; with
+        /// <see cref="StopsTheRun"/> or normalization asked for, stop; otherwise ask whether to continue without a design.
+        /// </summary>
+        public ExperimentalDesignVerdict VerdictFor(bool normalizationRequested) =>
+            Refusal == null ? ExperimentalDesignVerdict.Proceed
+            : StopsTheRun || normalizationRequested ? ExperimentalDesignVerdict.Refuse
+            : ExperimentalDesignVerdict.AskToContinueWithoutDesign;
     }
 
     /// <summary>
@@ -175,20 +185,8 @@ namespace TaskLayer
         /// The SDRF's own spelling of <see cref="DefaultPlexColumn"/> (case ignored), or null when it has no such column or
         /// cannot be read (the SDRF reader then says why).
         /// </summary>
-        public static string DefaultPlexColumnIn(string sdrfPath)
-        {
-            string header;
-            try
-            {
-                header = File.ReadLines(sdrfPath).FirstOrDefault() ?? string.Empty;
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-            {
-                return null;
-            }
-            return header.TrimStart('\uFEFF').Split('\t').Select(c => c.Trim())
-                .FirstOrDefault(c => string.Equals(c, DefaultPlexColumn, StringComparison.OrdinalIgnoreCase));
-        }
+        public static string DefaultPlexColumnIn(string sdrfPath) =>
+            HeaderOf(sdrfPath).FirstOrDefault(c => string.Equals(c, DefaultPlexColumn, StringComparison.OrdinalIgnoreCase));
 
         /// <summary>
         /// Where a TMT design's plex is read: the stated column, pattern or single plex when one is stated, otherwise the
@@ -238,6 +236,129 @@ namespace TaskLayer
         }
 
         /// <summary>
+        /// True for a file the GUI recognises when it is dropped, though it adds nothing to the run itself: an SDRF, an
+        /// experimental design file, or the marker. Each is read from the spectra files' folder, never from where it was
+        /// dropped (QuantProject, ruled 2026-11-13).
+        /// </summary>
+        public static bool IsDesignOrSdrfFile(string path)
+        {
+            string name = Path.GetFileName(path);
+            return IsSdrfFileName(path)
+                || string.Equals(name, GlobalVariables.ExperimentalDesignFileName, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, GlobalVariables.TmtExperimentalDesignFileName, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, SdrfDesignMarker.FileName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// The line to show for a dropped SDRF or design file that is not in <paramref name="designDirectory"/>, and so is
+        /// not used; null when it is there.
+        /// </summary>
+        /// <param name="path">The dropped file.</param>
+        /// <param name="designDirectory">The first checked spectra file's folder; null when no spectra file is checked.</param>
+        public static string NoteForDroppedFile(string path, string designDirectory)
+        {
+            string folder = Path.GetDirectoryName(Path.GetFullPath(path));
+            if (designDirectory != null && string.Equals(folder, Path.TrimEndingDirectorySeparator(Path.GetFullPath(designDirectory)),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            return $"{Path.GetFileName(path)} is not used: SDRF and experimental design files are read from the folder of the first "
+                + "spectra file" + (designDirectory != null ? $" ({designDirectory}), and it is in {folder}." : ", and no spectra file is checked.");
+        }
+
+        /// <summary>
+        /// The SDRF's factor value columns, each by the name inside its brackets (<c>genotype</c> for
+        /// <c>factor value[genotype]</c>), in the SDRF's order: the names a grouping states, as the command line's
+        /// --sdrfCondition does (mzLib's SdrfSearchDesign reads <c>genotype</c> as <c>factor value[genotype]</c>). Empty when
+        /// the SDRF has none or cannot be read.
+        /// </summary>
+        public static IReadOnlyList<string> FactorValueColumnsIn(string sdrfPath)
+        {
+            const string prefix = Readers.SdrfLabelFreeDesign.FactorValuePrefix;
+            return HeaderOf(sdrfPath)
+                .Where(c => c.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && c.EndsWith(']') && c.Length > prefix.Length + 1)
+                .Select(c => c.Substring(prefix.Length, c.Length - prefix.Length - 1))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+        }
+
+        /// <summary>
+        /// The kit an SDRF's channel labels name, for the GUI when spectra files are added and no search task need be loaded
+        /// yet (QuantProject, ruled 2026-11-13): every <c>comment[label]</c> cell a label-free sample is label-free (true,
+        /// <paramref name="tag"/> null); otherwise the kit with the fewest channels that holds every label, as mzLib's label
+        /// table reads them (TMT10's <c>TMT131</c> and TMT11's <c>TMT131N</c> are told apart there). False, with the reason,
+        /// when the SDRF has no label column, mixes label-free and labelled rows, or names labels no one kit holds. A run
+        /// makes the design again with its search task's own label.
+        /// </summary>
+        public static bool GuessIsobaricKit(string sdrfPath, out MzLibIsobaricMassTag tag, out string undecided)
+        {
+            tag = null;
+            undecided = null;
+            const string labelColumn = Readers.SdrfLabelFreeDesign.LabelColumn;
+            const string labelFree = "label free sample"; // the SDRF-Proteomics term, as mzLib's label-free reader reads it
+
+            List<string> labels;
+            try
+            {
+                var lines = File.ReadLines(sdrfPath).Where(l => l.Length > 0).ToList();
+                var header = lines.Count == 0 ? Array.Empty<string>() : lines[0].TrimStart((char)0xFEFF).Split('\t');
+                int column = Array.FindIndex(header, h => string.Equals(h.Trim(), labelColumn, StringComparison.OrdinalIgnoreCase));
+                if (column < 0)
+                {
+                    undecided = $"The SDRF {sdrfPath} has no {labelColumn} column, so its kit cannot be told.";
+                    return false;
+                }
+                labels = lines.Skip(1).Select(l => l.Split('\t')).Where(cells => cells.Length > column)
+                    .Select(cells => cells[column].Trim()).Where(c => c.Length > 0)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                undecided = $"The SDRF {sdrfPath} cannot be read: {e.Message}";
+                return false;
+            }
+
+            int labelFreeCount = labels.Count(l => l.IndexOf(labelFree, StringComparison.OrdinalIgnoreCase) >= 0);
+            if (labels.Count > 0 && labelFreeCount == labels.Count)
+            {
+                return true;
+            }
+            if (labelFreeCount > 0 || labels.Count == 0)
+            {
+                undecided = $"The SDRF {sdrfPath} " + (labels.Count == 0 ? "names no labels" : "mixes label-free and labelled rows")
+                    + ", so its kit cannot be told.";
+                return false;
+            }
+
+            var kit = Enum.GetValues<Omics.Modifications.IsobaricMassTagType>()
+                .OrderBy(k => MzLibIsobaricMassTag.GetReporterIonLabels(k).Count)
+                .Cast<Omics.Modifications.IsobaricMassTagType?>()
+                .FirstOrDefault(k => labels.All(l => Readers.SdrfIsobaricLabels.TryGetChannel(k.Value, l, out _)));
+            if (kit == null || !MzLibIsobaricMassTag.TryGetIsobaricMassTag(kit.Value, out tag))
+            {
+                undecided = $"No isobaric kit holds every label the SDRF {sdrfPath} names ({string.Join(", ", labels)}), so its kit cannot be told.";
+                tag = null;
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>The SDRF's header cells, trimmed; empty when it cannot be read (the SDRF reader then says why).</summary>
+        private static string[] HeaderOf(string sdrfPath)
+        {
+            try
+            {
+                return (File.ReadLines(sdrfPath).FirstOrDefault() ?? string.Empty).TrimStart((char)0xFEFF).Split('\t')
+                    .Select(c => c.Trim()).ToArray();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return Array.Empty<string>();
+            }
+        }
+
+        /// <summary>
         /// Makes the run's design from the SDRF beside the spectra files, when there is one (see the class summary), and says
         /// what it did. Changes only the design files beside the spectra; never the search tasks or the SDRF.
         /// </summary>
@@ -258,10 +379,7 @@ namespace TaskLayer
                 return new SdrfDesignOutcome(messages, null, null, null);
             }
 
-            var sdrfs = Directory.GetFiles(designDirectory)
-                .Where(IsSdrfFileName)
-                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            var sdrfs = SdrfFilesIn(designDirectory);
             if (sdrfs.Count == 0)
             {
                 return new SdrfDesignOutcome(messages, null, null, null);
@@ -271,10 +389,7 @@ namespace TaskLayer
             // files. So none is guessed, and none goes to the search; they are refused below only where a design would be
             // made from one (pcruzparri's review of #2980).
             string sdrf = sdrfs.Count == 1 ? Path.GetFullPath(sdrfs[0]) : null;
-            string several = sdrf == null
-                ? $"{sdrfs.Count} SDRF files are beside the spectra files ({string.Join(", ", sdrfs.Select(Path.GetFileName))}), "
-                    + "and MetaMorpheus does not choose between them"
-                : null;
+            string several = Several(sdrfs);
             if (sdrf != null)
             {
                 NoteSdrfForSearchTasks(sdrf, searchTasks, messages);
@@ -293,39 +408,15 @@ namespace TaskLayer
                 return new SdrfDesignOutcome(messages, null, sdrf, null);
             }
 
-            string labelFreePath = Path.Combine(designDirectory, GlobalVariables.ExperimentalDesignFileName);
-            string isobaricPath = Path.Combine(designDirectory, GlobalVariables.TmtExperimentalDesignFileName);
-            string existing = new[] { labelFreePath, isobaricPath }.Where(File.Exists).ToList() switch
-            {
-                { Count: 0 } => null,
-                { Count: 1 } one => one[0],
-                // both kinds: the design check stops the run, and neither is ours to choose between
-                _ => string.Empty,
-            };
-            if (existing == string.Empty)
+            if (!TryFindOurDesign(designDirectory, sdrf, sdrfs.Count, messages, out string existing, out var ourMarker))
             {
                 return new SdrfDesignOutcome(messages, null, sdrf, null);
             }
-
-            var marker = SdrfDesignMarker.ReadFrom(designDirectory);
-            bool ours = existing != null && marker != null
-                && string.Equals(marker.DesignFileName, Path.GetFileName(existing), StringComparison.Ordinal)
-                && marker.DescribesUneditedDesignIn(designDirectory);
-            if (existing != null && !ours)
-            {
-                messages.Add($"{Path.GetFileName(existing)} is beside the spectra files and was not written by MetaMorpheus from an SDRF, "
-                    + "or was edited since, so it is the design; "
-                    + (sdrf != null ? $"the SDRF beside it ({sdrf}) is not read for the design." : $"the {sdrfs.Count} SDRF files beside it are not read."));
-                return new SdrfDesignOutcome(messages, null, sdrf, null);
-            }
-
-            string removeOurs = ours ? existing : null;
-            var ourMarker = ours ? marker : null;
+            string removeOurs = ourMarker != null ? existing : null;
 
             if (several != null)
             {
-                return Refuse(messages, several + ", so no experimental design was made from an SDRF. Keep beside the spectra files "
-                    + "only the SDRF that describes them.", null, null, removeOurs, designDirectory, ourMarker);
+                return RefuseSeveral(messages, several, removeOurs, designDirectory, ourMarker);
             }
 
             var grouping = ReadGrouping(stated, ourMarker, wording, messages);
@@ -351,6 +442,153 @@ namespace TaskLayer
                     null, sdrf, removeOurs, designDirectory, ourMarker);
             }
 
+            return MakeDesign(designDirectory, spectraFilePaths, sdrf, tag, grouping, stated, wording, existing, ourMarker, messages);
+        }
+
+        /// <summary>
+        /// The GUI's automatic design (QuantProject, ruled 2026-11-13): when spectra files are added, before any search task
+        /// need be loaded, and when the user states a grouping for it (the GUI's SDRF GROUPING). The SDRF, design and marker
+        /// rules are <see cref="Resolve"/>'s; the kit is guessed from the SDRF's channel labels (<see cref="GuessIsobaricKit"/>),
+        /// and Run makes the design again with the search tasks' own label. A design that cannot be made is a
+        /// <see cref="SdrfDesignOutcome.Refusal"/> for the GUI to show; a kit that cannot be guessed leaves the design to Run.
+        /// </summary>
+        /// <param name="designDirectory">The folder of the first checked spectra file, where a run reads its design.</param>
+        /// <param name="spectraFilePaths">Full paths of the checked spectra files.</param>
+        /// <param name="stated">The grouping the user states now; empty or null keeps the one kept with the design, if any.</param>
+        /// <param name="wording">How the front end names the ways to state a grouping.</param>
+        public static SdrfDesignOutcome ResolveOnAddingFiles(string designDirectory, List<string> spectraFilePaths,
+            SdrfDesignStatements stated, SdrfDesignWording wording)
+        {
+            stated ??= new SdrfDesignStatements();
+            wording ??= new SdrfDesignWording();
+            var messages = new List<string>();
+
+            var sdrfs = spectraFilePaths.Count == 0 ? new List<string>() : SdrfFilesIn(designDirectory);
+            if (sdrfs.Count == 0)
+            {
+                return new SdrfDesignOutcome(messages, null, null, null);
+            }
+
+            string sdrf = sdrfs.Count == 1 ? Path.GetFullPath(sdrfs[0]) : null;
+            if (!TryFindOurDesign(designDirectory, sdrf, sdrfs.Count, messages, out string existing, out var ourMarker))
+            {
+                return new SdrfDesignOutcome(messages, null, sdrf, null);
+            }
+
+            string several = Several(sdrfs);
+            if (several != null)
+            {
+                return RefuseSeveral(messages, several, ourMarker != null ? existing : null, designDirectory, ourMarker);
+            }
+
+            if (!GuessIsobaricKit(sdrf, out var tag, out string undecided))
+            {
+                messages.Add(undecided + " The experimental design is made from the SDRF at Run, with the search tasks' multiplex label."
+                    + (stated.StatesGrouping ? " The grouping stated now is not kept: it is kept with a design, and none was written." : string.Empty));
+                return new SdrfDesignOutcome(messages, null, sdrf, null);
+            }
+
+            var grouping = ReadGrouping(stated, ourMarker, wording, messages);
+            return MakeDesign(designDirectory, spectraFilePaths, sdrf, tag, grouping, stated, wording, existing, ourMarker, messages);
+        }
+
+        /// <summary>
+        /// The SDRF whose design the user can group (the GUI's SDRF GROUPING): the one SDRF beside the spectra files, with the
+        /// grouping kept with the design MetaMorpheus last wrote from it, unedited (<paramref name="kept"/>, null when none).
+        /// False, saying why, when there is no SDRF there, there are several, or the design there is the user's, so the SDRF
+        /// is not read for it.
+        /// </summary>
+        public static bool TryFindSdrfToGroup(string designDirectory, out string sdrf, out SdrfDesignMarker kept, out string whyNot)
+        {
+            sdrf = null;
+            kept = null;
+            var sdrfs = SdrfFilesIn(designDirectory);
+            if (sdrfs.Count != 1)
+            {
+                whyNot = sdrfs.Count == 0
+                    ? $"No SDRF is beside the first checked spectra file (in {designDirectory}), so no experimental design is made from one."
+                    : Several(sdrfs) + ", so no experimental design is made from one. Keep beside the spectra files only the SDRF that describes them.";
+                return false;
+            }
+
+            var messages = new List<string>();
+            if (!TryFindOurDesign(designDirectory, Path.GetFullPath(sdrfs[0]), 1, messages, out _, out kept))
+            {
+                whyNot = messages.Count > 0
+                    ? messages[0] + " Delete it to make the design from the SDRF."
+                    : $"Both {GlobalVariables.ExperimentalDesignFileName} and {GlobalVariables.TmtExperimentalDesignFileName} are beside "
+                        + "the spectra files, and a run refuses both; delete the one that does not describe them.";
+                return false;
+            }
+            sdrf = Path.GetFullPath(sdrfs[0]);
+            whyNot = null;
+            return true;
+        }
+
+        /// <summary>The SDRFs in <paramref name="designDirectory"/> (<see cref="IsSdrfFileName"/>), by name.</summary>
+        private static List<string> SdrfFilesIn(string designDirectory) =>
+            Directory.GetFiles(designDirectory).Where(IsSdrfFileName).OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
+
+        /// <summary>The start of the line saying the folder holds several SDRFs; null with one.</summary>
+        private static string Several(List<string> sdrfs) => sdrfs.Count < 2
+            ? null
+            : $"{sdrfs.Count} SDRF files are beside the spectra files ({string.Join(", ", sdrfs.Select(Path.GetFileName))}), "
+                + "and MetaMorpheus does not choose between them";
+
+        /// <summary>Several SDRFs where a design would be made from one: refused, never chosen between.</summary>
+        private static SdrfDesignOutcome RefuseSeveral(List<string> messages, string several, string removeOurs, string designDirectory,
+            SdrfDesignMarker ourMarker) =>
+            Refuse(messages, several + ", so no experimental design was made from an SDRF. Keep beside the spectra files "
+                + "only the SDRF that describes them.", null, null, removeOurs, designDirectory, ourMarker);
+
+        /// <summary>
+        /// The design already beside the spectra files. True when one may be made from the SDRF: none is there, or the one
+        /// there is MetaMorpheus's and unedited (<paramref name="ourMarker"/> is then its marker). False when both kinds are
+        /// there (the design check stops the run, and neither is ours to choose between), or when the design is the user's,
+        /// which is used as is: a line says the SDRF is not read for it.
+        /// </summary>
+        private static bool TryFindOurDesign(string designDirectory, string sdrf, int sdrfCount, List<string> messages,
+            out string existing, out SdrfDesignMarker ourMarker)
+        {
+            var present = new[] { GlobalVariables.ExperimentalDesignFileName, GlobalVariables.TmtExperimentalDesignFileName }
+                .Select(name => Path.Combine(designDirectory, name))
+                .Where(File.Exists)
+                .ToList();
+            existing = present.Count == 1 ? present[0] : null;
+            ourMarker = null;
+            if (present.Count > 1)
+            {
+                return false;
+            }
+
+            var marker = SdrfDesignMarker.ReadFrom(designDirectory);
+            bool ours = existing != null && marker != null
+                && string.Equals(marker.DesignFileName, Path.GetFileName(existing), StringComparison.Ordinal)
+                && marker.DescribesUneditedDesignIn(designDirectory);
+            if (existing != null && !ours)
+            {
+                messages.Add($"{Path.GetFileName(existing)} is beside the spectra files and was not written by MetaMorpheus from an SDRF, "
+                    + "or was edited since, so it is the design; "
+                    + (sdrf != null ? $"the SDRF beside it ({sdrf}) is not read for the design." : $"the {sdrfCount} SDRF files beside it are not read."));
+                return false;
+            }
+            ourMarker = ours ? marker : null;
+            return true;
+        }
+
+        /// <summary>
+        /// Reads the design from the SDRF for <paramref name="spectraFilePaths"/>, with <paramref name="tag"/>'s channels and
+        /// <paramref name="grouping"/>'s condition, and writes it beside the spectra with its marker, or refuses (see the class
+        /// summary). Shared by <see cref="Resolve"/> and <see cref="ResolveOnAddingFiles"/>.
+        /// </summary>
+        /// <param name="existing">The design already beside the spectra files, or null.</param>
+        /// <param name="ourMarker">Its marker when MetaMorpheus wrote it and nobody edited it since; null otherwise.</param>
+        private static SdrfDesignOutcome MakeDesign(string designDirectory, List<string> spectraFilePaths, string sdrf,
+            MzLibIsobaricMassTag tag, SdrfGrouping grouping, SdrfDesignStatements stated, SdrfDesignWording wording, string existing,
+            SdrfDesignMarker ourMarker, List<string> messages)
+        {
+            bool ours = ourMarker != null;
+            string removeOurs = ours ? existing : null;
             var plex = tag != null
                 ? PlexSource(sdrf, stated.PlexColumn, stated.PlexPattern, stated.SinglePlex)
                 : (stated.PlexColumn, stated.PlexPattern, stated.SinglePlex);
@@ -376,7 +614,8 @@ namespace TaskLayer
                     report, sdrf, removeOurs, designDirectory, ourMarker);
             }
 
-            string designPath = tag != null ? isobaricPath : labelFreePath;
+            string designPath = Path.Combine(designDirectory,
+                tag != null ? GlobalVariables.TmtExperimentalDesignFileName : GlobalVariables.ExperimentalDesignFileName);
             SdrfDesignMarker newMarker;
             try
             {

@@ -635,6 +635,10 @@
                     <Button x:Name="SetTmtExperimentalDesignButton" Grid.Row="2" Content="SET TMT EXPERIMENTAL DESIGN" Click="SetTmtExperimentalDesign_Click"
                             HorizontalAlignment="Right" Style="{StaticResource ImportantButtonStyle}" Margin="0,0,613,0"/>
 
+                    <Button x:Name="SdrfGroupingButton" Grid.Row="2" Content="SDRF GROUPING" Click="SdrfGrouping_Click"
+                            HorizontalAlignment="Right" Style="{StaticResource ImportantButtonStyle}" Margin="0,0,814,0"
+                            ToolTip="How the condition of the experimental design made from the SDRF beside the spectra files is built"/>
+
                     <Button Name="SetExperimentalDesignButton" Grid.Row="2" Content="SET EXPERIMENTAL DESIGN" Click="SetExperimentalDesign_Click" 
                             HorizontalAlignment="Right" Style="{StaticResource ImportantButtonStyle}"
                         Margin="0,0,412,0"/>
