@@ -22,6 +22,13 @@ public class DiaLibrarySearchTaskParameters
     /// <summary>Seed for the classifier, so a search can be repeated exactly.</summary>
     public int ClassifierSeed { get; set; } = new DiaLibrarySearchParameters().ClassifierSeed;
 
+    /// <summary>
+    /// Infer protein groups (parsimony and protein FDR) and write AllDiaProteinGroups.tsv when a protein database is given,
+    /// as the other searches' DoParsimony. Off, no groups are inferred or written; the databases still load, so contaminants
+    /// keep their labels, and the precursor and peptide tables are unchanged.
+    /// </summary>
+    public bool DoParsimony { get; set; } = true;
+
     /// <summary>The engine's parameters for these settings, before a run's calibration is applied.</summary>
     public DiaLibrarySearchParameters ToEngineParameters() => new()
     {

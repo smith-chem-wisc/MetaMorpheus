@@ -93,7 +93,7 @@ public class DiaLibrarySearchTaskTests
     [Test]
     public void TheTaskRoundTripsThroughToml()
     {
-        var task = new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { FragmentTolerancePpm = 15, Ms1TolerancePpm = 4, ClassifierSeed = 3 })
+        var task = new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { FragmentTolerancePpm = 15, Ms1TolerancePpm = 4, ClassifierSeed = 3, DoParsimony = false })
         {
             CommonParameters = new CommonParameters(filterThreshold: 0.05),
         };
@@ -106,6 +106,8 @@ public class DiaLibrarySearchTaskTests
         Assert.That(read.Parameters.FragmentTolerancePpm, Is.EqualTo(15));
         Assert.That(read.Parameters.Ms1TolerancePpm, Is.EqualTo(4));
         Assert.That(read.Parameters.ClassifierSeed, Is.EqualTo(3));
+        Assert.That(read.Parameters.DoParsimony, Is.False);
+        Assert.That(new DiaLibrarySearchTaskParameters().DoParsimony, Is.True, "protein inference is on by default, as in the other searches");
         Assert.That(read.CommonParameters.FilterThreshold, Is.EqualTo(0.05), "the search's one threshold");
         Assert.That(new DiaLibrarySearchTask().CommonParameters.FilterThreshold, Is.EqualTo(0.01));
         Assert.That(typeof(DiaLibrarySearchTaskParameters).GetProperty("QValueThreshold"), Is.Null,
@@ -438,6 +440,42 @@ public class DiaLibrarySearchTaskTests
         foreach (var (accession, label) in precursorTable.Results.Select(r => (r.ProteinAccession, r.Label)).Concat(peptideTable.Results.Select(r => (r.ProteinAccession, r.Label))))
             Assert.That(label, Is.EqualTo(contaminantAccessions.Contains(accession) ? "C" : "T"), accession);
         Assert.That(peptideTable.Results.Count(r => r.Label == "C"), Is.GreaterThan(0));
+    }
+
+    /// <summary>
+    /// With DoParsimony off the task infers no protein groups: it writes no AllDiaProteinGroups.tsv and no protein-group
+    /// line in results.txt. The protein databases still load, so contaminants keep their C labels, and the precursor and
+    /// peptide tables are the same as with it on.
+    /// </summary>
+    [Test]
+    public void WithParsimonyOffTheTaskWritesNoProteinGroupsAndTheSameTables()
+    {
+        var (mzml, library, run) = WriteInputs("noparsimony", noisePeaksPerScan: 1500, accessions: true);
+        string folder = Path.GetDirectoryName(mzml)!;
+        var targets = run.Library.Where(e => !e.IsDecoy).ToList();
+        bool IsContaminant(Omics.SpectralMatch.MslSpectralLibrary.MslLibraryEntry e) => SyntheticDiaRun.Bucket(e, 5) == 0;
+        string fasta = WriteFasta(Path.Combine(folder, "proteins.fasta"), targets.Where(e => !IsContaminant(e)));
+        string contaminants = WriteFasta(Path.Combine(folder, "contaminants.fasta"), targets.Where(IsContaminant));
+        string Search(string name, bool doParsimony)
+        {
+            string output = Path.Combine(folder, name, "Task1");
+            Directory.CreateDirectory(output);
+            new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { DoParsimony = doParsimony }) { CommonParameters = new CommonParameters(listOfModsFixed: new List<(string, string)>()) }
+                .RunTask(output, [new DbForTask(library, false), new DbForTask(fasta, false), new DbForTask(contaminants, true)], [mzml], "Task1");
+            return output;
+        }
+
+        string on = Search("on", true), off = Search("off", false);
+
+        Assert.That(File.Exists(Path.Combine(on, "AllDiaProteinGroups.tsv")), "with it on, the same inputs give groups");
+        Assert.That(File.Exists(Path.Combine(off, "AllDiaProteinGroups.tsv")), Is.False);
+        Assert.That(File.ReadAllText(Path.Combine(off, "results.txt")), Does.Not.Contain("protein groups"));
+        foreach (string table in new[] { "AllDiaPrecursors.tsv", "AllDiaPeptides.tsv" })
+            Assert.That(File.ReadAllText(Path.Combine(off, table)), Is.EqualTo(File.ReadAllText(Path.Combine(on, table))), table);
+        var peptideTable = new DiaPeptideFile(Path.Combine(off, "AllDiaPeptides.tsv"));
+        peptideTable.LoadResults();
+        Assert.That(peptideTable.ContaminantsAssessed);
+        Assert.That(peptideTable.Results.Count(r => r.Label == "C"), Is.GreaterThan(0), "the databases still load, so contaminants are labelled");
     }
 
     /// <summary>
