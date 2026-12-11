@@ -281,6 +281,8 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         string? librarySummary = null;
         string libraryPath = predict ? PredictLibrary(OutputFolder, taskId, proteins!, fixedModifications, variableModifications, out librarySummary)
             : libraries[0].FilePath;
+        if (!predict && Parameters.PredictProteinsNotInLibrary && proteins is { Count: > 0 })
+            libraryPath = AddProteinsNotInLibrary(OutputFolder, taskId, libraryPath, proteins, fixedModifications, variableModifications, out librarySummary);
         Status("Loading library...", taskId);
         using var library = OpenLibrary(libraryPath);
         // Refused once here, rather than by every run's calibration in turn
@@ -406,6 +408,46 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     internal const string PredictedLibraryFileName = "DiaPredictedLibrary.msl";
 
     /// <summary>
+    /// With <see cref="DiaLibrarySearchTaskParameters.PredictProteinsNotInLibrary"/>, the given library and the proteins it
+    /// lacks, merged, in the task's output folder.
+    /// </summary>
+    internal const string LibraryWithPredictedProteinsFileName = "DiaLibraryWithPredictedProteins.msl";
+
+    /// <summary>The notice given before the proteins a library lacks are predicted.</summary>
+    internal const string PredictedProteinsNotice = "PredictProteinsNotInLibrary is on, so the protein-database proteins the library names no target of " +
+        "are predicted, complete with decoys: Prosit 2025 spectra and retention times through Koina (network access required). They are searched with the library.";
+
+    /// <summary>
+    /// <see cref="DiaLibrarySearchTaskParameters.PredictProteinsNotInLibrary"/>: the proteins no target of the given library
+    /// names, predicted as <see cref="PredictLibrary"/> predicts a library (written as DiaPredictedProteinsNotInLibrary.msl),
+    /// then merged after the given library by mzLib's <see cref="MslMerger"/>, which keeps the given entry where both hold
+    /// one, as <see cref="LibraryWithPredictedProteinsFileName"/>. Returns the library to search: the given one, with no
+    /// summary, when it names every protein.
+    /// </summary>
+    private string AddProteinsNotInLibrary(string outputFolder, string taskId, string libraryPath, List<Protein> proteins,
+        List<Modification> fixedModifications, List<Modification> variableModifications, out string? summary)
+    {
+        summary = null;
+        HashSet<string> named;
+        using (var given = MslLibrary.LoadIndexOnly(libraryPath))
+            named = Enumerable.Range(0, given.PrecursorCount).Select(i => given.GetEntry(i, includeFragments: false)).Where(e => e is { IsDecoy: false })
+                .SelectMany(e => (e!.ProteinAccession ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries)).ToHashSet();
+        var lacked = proteins.Where(p => !named.Contains(p.Accession)).ToList();
+        if (lacked.Count == 0)
+            return libraryPath;
+        string predicted = PredictLibrary(outputFolder, taskId, lacked, fixedModifications, variableModifications, out string predictedSummary,
+            "DiaPredictedProteinsNotInLibrary.msl", PredictedProteinsNotice,
+            "PredictProteinsNotInLibrary is on, and the proteins the library lacks cannot be predicted: {0}. Turn it off to search the library as given.");
+        string merged = Path.Combine(outputFolder, LibraryWithPredictedProteinsFileName);
+        var result = MslMerger.Merge([libraryPath, predicted], merged);
+        FinishedWritingFile(merged, new List<string> { taskId });
+        summary = $"Library: {Path.GetFileName(libraryPath)}, as given, with the {lacked.Count} protein-database proteins it names no target of predicted " +
+            $"and searched with it ({LibraryWithPredictedProteinsFileName}: {result.OutputEntryCount} precursors; {result.DuplicatesSkipped} in both kept as given). " +
+            predictedSummary;
+        return merged;
+    }
+
+    /// <summary>
     /// The notice given before a library is predicted, so the user knows, before the long network step, that one is being
     /// made, that it is complete with targets and decoys, and where it will be.
     /// </summary>
@@ -418,19 +460,23 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// can be searched again, and returns its path. The call blocks for as long as Koina takes (a proteome is tens of
     /// minutes); <paramref name="summary"/> is its results.txt line.
     /// </summary>
+    /// <param name="fileName">The library's file name in the output folder.</param>
+    /// <param name="notice">The warning given before Koina is asked.</param>
+    /// <param name="refusal">The error when the models cannot predict for this search, with {0} for the reason.</param>
     private string PredictLibrary(string outputFolder, string taskId, List<Protein> proteins, List<Modification> fixedModifications,
-        List<Modification> variableModifications, out string summary)
+        List<Modification> variableModifications, out string summary, string fileName = PredictedLibraryFileName, string notice = PredictedLibraryNotice,
+        string refusal = "No .msl library was given, and one cannot be predicted from the proteins: {0}. Give the search an .msl library.")
     {
         var (intensity, irt) = PredictionModels?.Invoke() ?? KoinaModels();
         if (PredictionUnsupported(CommonParameters, FileSpecificParameters?.Select(f => f.Parameters.DissociationType) ?? [], Parameters, intensity) is string unpredictable)
-            throw new MetaMorpheusException($"No .msl library was given, and one cannot be predicted from the proteins: {unpredictable}. Give the search an .msl library.");
-        Warn(PredictedLibraryNotice);
+            throw new MetaMorpheusException(string.Format(CultureInfo.InvariantCulture, refusal, unpredictable));
+        Warn(notice);
         Status($"Predicting a library from {proteins.Count} proteins through Koina (network access required)...", taskId);
         var entries = PredictLibraryEntries(proteins, CommonParameters, Parameters, fixedModifications, variableModifications, intensity, irt, out var result);
-        string path = Path.Combine(outputFolder, PredictedLibraryFileName);
+        string path = Path.Combine(outputFolder, fileName);
         MslLibrary.Save(path, entries);
         FinishedWritingFile(path, new List<string> { taskId });
-        summary = $"Library: {PredictedLibraryFileName}, predicted from the protein databases ({proteins.Count} proteins), complete with targets and decoys: " +
+        summary = $"Library: {fileName}, predicted from the protein databases ({proteins.Count} proteins), complete with targets and decoys: " +
             $"{result.TargetPrecursors} target and {result.DecoyPrecursors} {Parameters.LibraryDecoys.ToString().ToLowerInvariant()} decoy precursors; " +
             $"{intensity.ModelName} and {irt.ModelName} at {HTTP.ModelsURL}, NCE {Parameters.LibraryNce}, charges {string.Join(", ", Parameters.LibraryPrecursorCharges)}; " +
             $"{result.NotPredicted} precursors not predicted, {result.NoFragments} with no fragments, {result.DecoysDroppedAsTargetSequences} decoys dropped as target sequences";
