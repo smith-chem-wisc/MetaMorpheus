@@ -24,8 +24,6 @@ public class SdrfFactorColumnOption(string name, bool isChosen) : BaseViewModel
             OnPropertyChanged(nameof(IsChosen));
         }
     }
-
-    public override string ToString() => Name;
 }
 
 /// <summary>

@@ -45,10 +45,16 @@ namespace Test.GuiTests
             Assert.That((single.UsesOneCondition, single.SingleCondition, single.Statements.SingleCondition), Is.EqualTo((true, "all", "all")));
         }
 
-        /// <summary>With no factor value column, one condition is all that can be stated, and it must be named.</summary>
+        /// <summary>
+        /// With no factor value column, one condition is all that can be stated, and it must be named. The window's design-time
+        /// instance (its d:DesignInstance) has no SDRF behind it, so it starts the same way.
+        /// </summary>
         [Test]
         public void AnSdrfWithNoFactorColumnStartsFromOneCondition()
         {
+            var designer = new SdrfGroupingViewModel();
+            Assert.That((designer.HasFactorColumns, designer.UsesOneCondition), Is.EqualTo((false, true)), "the designer's instance");
+
             var vm = new SdrfGroupingViewModel(new string[0], null);
 
             Assert.That((vm.HasFactorColumns, vm.UsesOneCondition), Is.EqualTo((false, true)));
