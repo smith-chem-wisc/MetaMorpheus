@@ -124,8 +124,16 @@ namespace MetaMorpheusGUI
                         allVersionsText.AppendLine(body);
                         allVersionsText.AppendLine();
                         allVersionsText.AppendLine("</font>");
+
+                        // A build with no release version reads as 0.0.0, which every release is newer than, so it
+                        // would list them all; it gets the latest release's notes only.
+                        if (currV == (0, 0, 0))
+                            break;
                     }
-                    releases.NavigateToString(allVersionsText.Length == 0 ? " " : allVersionsText.ToString());
+                    // NavigateToString passes the page to the browser as UTF-8 with no byte-order mark, and the browser
+                    // reads a page that does not declare its charset in the system code page (Windows-1252), which
+                    // turned every non-ASCII character in the notes (an arrow, an em dash) into two or three others.
+                    releases.NavigateToString("<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">" + allVersionsText);
                     releases.Navigating += Releases_Navigating;
                 }
             }
