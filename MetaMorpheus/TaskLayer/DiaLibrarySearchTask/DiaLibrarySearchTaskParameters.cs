@@ -60,6 +60,13 @@ public class DiaLibrarySearchTaskParameters
     /// </summary>
     public bool DoParsimony { get; set; } = true;
 
+    /// <summary>
+    /// Protein groups fixed from the library before the data (<see cref="EngineLayer.FixedProteinGroups"/>), each ranked on
+    /// the peptides no other group holds, instead of parsimony over the peptides seen. Off by default: DDA's protein FDR is
+    /// parsimony's, and the two modes keep one method until this one is measured on both.
+    /// </summary>
+    public bool ProteinGroupsFromLibrary { get; set; }
+
     /// <summary>The engine's parameters for these settings, before a run's calibration is applied.</summary>
     public DiaLibrarySearchParameters ToEngineParameters() => new()
     {
