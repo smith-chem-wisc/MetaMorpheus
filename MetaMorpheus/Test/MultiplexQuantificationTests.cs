@@ -167,6 +167,12 @@ namespace Test
                 AssertPeptideValuesAreTheSumOfTheirRawValues(searchOut);
                 AssertProteinTableKeepsItsColumnsAndGainsChannelIntensities(searchOut);
                 AssertQuantifiedGroupsAreTheGroupsTheProteinTableShows(searchOut, proteinLines);
+
+                // How the quantities were made travels with them too.
+                string methods = File.ReadAllText(Path.Combine(searchOut, QuantificationMethods.FileName));
+                Assert.That(methods, Does.Contain("## Isobaric quantification (TMT11)"));
+                Assert.That(methods, Does.Contain("names the samples of 1 plex in 1 spectra file, 11 channels each."));
+                Assert.That(methods, Does.Not.Contain("Label-free"));
             }
             finally
             {
@@ -529,6 +535,8 @@ namespace Test
                     "the search itself must still complete");
                 Assert.That(File.Exists(Path.Combine(searchOut, QuantificationWriter.ProteinGroupFileName)), Is.False);
                 Assert.That(File.Exists(Path.Combine(searchOut, QuantificationWriter.RawFileName)), Is.False);
+                Assert.That(File.ReadAllText(Path.Combine(searchOut, QuantificationMethods.FileName)),
+                    Does.Contain("not done: there was no TmtDesign.txt beside the spectra files"), "says why there is no quantity");
             }
             finally
             {
