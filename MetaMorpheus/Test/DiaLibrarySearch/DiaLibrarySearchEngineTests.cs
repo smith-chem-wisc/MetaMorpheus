@@ -143,6 +143,59 @@ public class DiaLibrarySearchEngineTests
     }
 
     /// <summary>
+    /// A precursor the search leaves out (<see cref="DiaLibrarySearchParameters.SearchedPrecursors"/> false at its library
+    /// index) is never scored. Without the mask the same precursors are.
+    /// </summary>
+    [Test]
+    public void APrecursorTheSearchLeavesOutIsNeverScored()
+    {
+        var run = SyntheticDiaRun.Build(200, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0);
+        using var library = MslLibrary.Load(run.WriteLibrary(_directory));
+        bool[] searched = Enumerable.Range(0, library.PrecursorCount).Select(i => i % 3 != 0).ToArray();
+        var parameters = new DiaLibrarySearchParameters { SearchedPrecursors = searched };
+
+        var masked = ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, EndpointMap, parameters,
+            new CommonParameters(), [], []).Run()).Matches;
+        var all = Search(library, run.Scans);
+
+        Assert.That(all.Count(m => !searched[m.PrecursorIndex]), Is.GreaterThan(50), "without the mask, those precursors are scored");
+        Assert.That(masked, Is.Not.Empty);
+        Assert.That(masked.Select(m => m.PrecursorIndex), Has.All.Matches<int>(i => searched[i]));
+        Assert.That(masked.Count(m => !m.IsDecoy && m.QValue <= 0.01), Is.GreaterThan(50), "the precursors searched are still found");
+    }
+
+    /// <summary>
+    /// A mask that searches no decoy leaves no FDR to estimate, so the search refuses it, as it refuses a library without
+    /// decoys. Calibration searches with the same parameters, so it refuses it too.
+    /// </summary>
+    [Test]
+    public void SearchingNoDecoyThrows()
+    {
+        var run = SyntheticDiaRun.Build(50, entry => !entry.IsDecoy, withMs1: true);
+        using var library = MslLibrary.Load(run.WriteLibrary(_directory));
+        bool[] targetsOnly = Enumerable.Range(0, library.PrecursorCount).Select(i => !library.GetEntry(i)!.IsDecoy).ToArray();
+        var parameters = new DiaLibrarySearchParameters { SearchedPrecursors = targetsOnly };
+
+        var e = Assert.Throws<MetaMorpheusException>(() =>
+            new DiaLibrarySearchEngine(run.Scans, library, EndpointMap, parameters, new CommonParameters(), [], []).Run());
+        Assert.That(e!.Message, Does.Contain("decoy"));
+        var calibration = Assert.Throws<MetaMorpheusException>(() =>
+            DiaIrtSelfCalibration.Calibrate(run.Scans, library, parameters, new CommonParameters()));
+        Assert.That(calibration!.Message, Does.Contain("decoy"));
+    }
+
+    /// <summary>The mask is read by library index, so a mask of another size than the library is refused.</summary>
+    [Test]
+    public void AMaskOfAnotherSizeThanTheLibraryIsRefused()
+    {
+        var run = SyntheticDiaRun.Build(20, _ => false);
+        using var library = MslLibrary.Load(run.WriteLibrary(_directory));
+        var parameters = new DiaLibrarySearchParameters { SearchedPrecursors = new bool[library.PrecursorCount - 1] };
+
+        Assert.Throws<ArgumentException>(() => new DiaLibrarySearchEngine(run.Scans, library, EndpointMap, parameters, new CommonParameters(), [], []));
+    }
+
+    /// <summary>
     /// A library's decoys can all go unscored: here none elutes and the run has no noise for one to match. D is then 0,
     /// so (D+1)/T, made monotone, gives every target 1/T. Five targets cannot pass 1% FDR however well they score.
     /// </summary>

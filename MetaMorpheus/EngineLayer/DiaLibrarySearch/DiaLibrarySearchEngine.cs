@@ -71,6 +71,15 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
     private static double NoiseOf(MsDataScan scan) =>
         scan.MassSpectrum.Size > 0 ? scan.MassSpectrum.YArray.Order().ElementAt(scan.MassSpectrum.Size / 4) : 0;
 
+    /// <summary>Whether a decoy is among the precursors searched (<see cref="DiaLibrarySearchParameters.SearchedPrecursors"/>).</summary>
+    private bool SearchesADecoy(IReadOnlyList<bool> searched)
+    {
+        foreach (var precursor in _library.QueryMzWindow(float.MinValue, float.MaxValue))
+            if (precursor.IsDecoy != 0 && searched[precursor.PrecursorIdx])
+                return true;
+        return false;
+    }
+
     /// <summary>
     /// How far apart, in m/z, two scans' isolation centres may be and still be one window: twice the 0.1 m/z by which mzLib's
     /// Thermo reader moved a DIA scan's centre onto a nearby fragment peak (before mzLib #1637), so two scans moved opposite
@@ -99,6 +108,9 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
     /// <param name="scans">The run's scans. Only MS2 scans with an isolation range are searched.</param>
     /// <param name="library">A loaded library holding targets and decoys. The engine does not dispose it.</param>
     /// <param name="irtMap">This run's calibration from minutes to library iRT (mzLib <see cref="IrtCalibrationModel"/>).</param>
+    /// <exception cref="ArgumentException">
+    /// <see cref="DiaLibrarySearchParameters.SearchedPrecursors"/> is set and its size is not the library's precursor count.
+    /// </exception>
     public DiaLibrarySearchEngine(MsDataScan[] scans, MslLibrary library, IrtCalibrationModel irtMap, DiaLibrarySearchParameters parameters,
         CommonParameters commonParameters, List<(string FileName, CommonParameters Parameters)> fileSpecificParameters,
         List<string> nestedIds)
@@ -108,14 +120,22 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         _library = library ?? throw new ArgumentNullException(nameof(library));
         _irtMap = irtMap ?? throw new ArgumentNullException(nameof(irtMap));
         _parameters = parameters ?? throw new ArgumentNullException(nameof(parameters));
+        if (parameters.SearchedPrecursors is { } searched && searched.Count != library.PrecursorCount)
+            throw new ArgumentException($"The precursors searched are given for {searched.Count} precursors, and the library holds {library.PrecursorCount}.",
+                nameof(parameters));
     }
 
-    /// <exception cref="MetaMorpheusException">The library holds no decoys, so no q-value could be estimated.</exception>
+    /// <exception cref="MetaMorpheusException">
+    /// The library holds no decoys, or none is among the precursors searched, so no q-value could be estimated.
+    /// </exception>
     protected override MetaMorpheusEngineResults RunSpecific()
     {
         if (_library.DecoyCount == 0)
             throw new MetaMorpheusException("The spectral library contains no decoys, so a DIA search cannot estimate its FDR. " +
                 "Search a library that includes decoy precursors.");
+        if (_parameters.SearchedPrecursors is { } searched && !SearchesADecoy(searched))
+            throw new MetaMorpheusException("None of the library's decoy precursors is searched (the search's peptide lengths leave them all out), " +
+                "so a DIA search cannot estimate its FDR.");
 
         Status("Running DIA library search...");
         var tolerance = new PpmTolerance(_parameters.FragmentTolerancePpm);
@@ -138,6 +158,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
             foreach (var candidate in hits.Entries.ToArray())
                 // A precursor without a library time (NaN, as mzLib reads a missing one) has no window to search
                 if (float.IsFinite(candidate.Irt)
+                    && (_parameters.SearchedPrecursors is null || _parameters.SearchedPrecursors[candidate.PrecursorIdx])
                     && candidate.PrecursorIdx % _parameters.PrecursorSampleStride == _parameters.PrecursorSampleOffset % _parameters.PrecursorSampleStride)
                     work.Add((scans, scanIrts, candidate));
         }
