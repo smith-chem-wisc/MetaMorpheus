@@ -34,6 +34,18 @@ public class DiaLibrarySearchTaskParameters
     public int ClassifierSeed { get; set; } = new DiaLibrarySearchParameters().ClassifierSeed;
 
     /// <summary>
+    /// Whether the precursor, peptide and protein-group tables list the decoys (label D) that pass the q-value threshold, as
+    /// the search task's SearchParameters.WriteDecoys does. True by default. results.txt counts targets either way.
+    /// </summary>
+    public bool WriteDecoys { get; set; } = true;
+
+    /// <summary>
+    /// Whether the tables list contaminants (label C: a target whose proteins are all in a contaminant database), as the
+    /// search task's SearchParameters.WriteContaminants does. True by default. results.txt counts them either way.
+    /// </summary>
+    public bool WriteContaminants { get; set; } = true;
+
+    /// <summary>
     /// The precursor charges a predicted library holds, when the search is given proteins and no library
     /// (<see cref="DiaLibrarySearchTask"/>). 2 and 3 by default, as in the benchmark libraries; Prosit 2025 takes 1 to 6.
     /// </summary>
