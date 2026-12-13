@@ -1464,14 +1464,25 @@ public class DiaLibrarySearchTaskTests
     }
 
     /// <summary>
-    /// Too few of a given library's targets for a fit onto its iRT scale: PredictProteinsNotInLibrary is refused with what to
-    /// do, not run with two scales in one library.
+    /// The fit onto a given library's iRT scale uses only the targets with a time on both sides: one the model cannot
+    /// predict, or one the library holds no time for, is left out rather than failing the fit. Too few for a fit (20):
+    /// PredictProteinsNotInLibrary is refused with what to do, not run with two scales in one library.
     /// </summary>
     [Test]
-    public void PredictedTimesThatCannotBePutOnTheLibraryScaleAreRefused()
+    public void PredictedTimesArePutOnTheLibraryScaleFromTimesBothSidesHaveOrRefused()
     {
-        var libraryIrt = Enumerable.Range(0, 19).ToDictionary(i => $"PEPTIDE{i}K", i => 5.0 * i);
-        var e = Assert.Throws<MetaMorpheusException>(() => DiaLibrarySearchTask.PutOntoLibraryIrt([], libraryIrt, sequences => sequences.Select((_, i) => (double)i).ToList()));
+        // The library's scale is 2 x the model's + 5; PEPTIDE3K has no time in the library, and the model cannot time PEPTIDE7K
+        var libraryIrt = Enumerable.Range(0, 30).ToDictionary(i => $"PEPTIDE{i}K", i => i == 3 ? double.NaN : 2.0 * i + 5);
+        Func<IReadOnlyList<string>, IReadOnlyList<double>> model =
+            sequences => sequences.Select(s => s == "PEPTIDE7K" ? double.NaN : double.Parse(s[7..^1], CultureInfo.InvariantCulture)).ToList();
+        var entries = new List<MslLibraryEntry> { new() { RetentionTime = 10 }, new() { RetentionTime = double.NaN } };
+        var map = DiaLibrarySearchTask.PutOntoLibraryIrt(entries, libraryIrt, model);
+        Assert.That(map.AnchorCount, Is.EqualTo(28));
+        Assert.That(entries[0].RetentionTime, Is.EqualTo(25).Within(0.01));
+        Assert.That(entries[1].RetentionTime, Is.NaN, "an entry with no time keeps none");
+
+        var tooFew = libraryIrt.Take(21).ToDictionary(kv => kv.Key, kv => kv.Value);
+        var e = Assert.Throws<MetaMorpheusException>(() => DiaLibrarySearchTask.PutOntoLibraryIrt([], tooFew, model));
         Assert.That(e!.Message, Does.Contain("cannot be put on its iRT scale").And.Contain("Turn it off to search the library as given"));
     }
 

@@ -508,7 +508,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         var lacked = proteins.Where(p => !named.Contains(p.Accession)).ToList();
         if (lacked.Count == 0)
             return libraryPath;
-        var libraryIrt = targets.Where(e => double.IsFinite(e.RetentionTime)).DistinctBy(e => e.FullSequence).ToDictionary(e => e.FullSequence, e => e.RetentionTime);
+        var libraryIrt = targets.DistinctBy(e => e.FullSequence).ToDictionary(e => e.FullSequence, e => e.RetentionTime);
         string predicted = PredictLibrary(outputFolder, taskId, lacked, fixedModifications, variableModifications, out string predictedSummary,
             "DiaPredictedProteinsNotInLibrary.msl", PredictedProteinsNotice,
             "PredictProteinsNotInLibrary is on, and the proteins the library lacks cannot be predicted: {0}. Turn it off to search the library as given.", libraryIrt);
@@ -569,7 +569,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// <see cref="MslPredictedRetentionTimes.ChronologerOnIrtScale"/> puts Chronologer on a library's iRT) maps the model's iRT
     /// onto the library's, and every entry's time goes through it.
     /// </summary>
-    /// <param name="libraryIrt">The given library's targets: each full sequence and its iRT.</param>
+    /// <param name="libraryIrt">The given library's targets: each full sequence and its iRT (NaN where it has none).</param>
     /// <param name="predictIrt">The model that timed <paramref name="entries"/>; NaN where it cannot predict.</param>
     /// <exception cref="MetaMorpheusException">
     /// No fit can be made: fewer than 20 of the library's targets predicted, or times that do not rise with the model's.
@@ -580,7 +580,8 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         int stride = libraryIrt.Count / 2_000 + 1;
         var known = libraryIrt.OrderBy(kv => kv.Key, StringComparer.Ordinal).Where((_, i) => i % stride == 0).ToList();
         var predicted = predictIrt(known.Select(kv => kv.Key).ToList());
-        var anchors = known.Select((kv, i) => (Rt: new RtMinutes(predicted[i]), Irt: new Irt(kv.Value))).Where(a => double.IsFinite(a.Rt.Value)).ToList();
+        var anchors = known.Select((kv, i) => (Rt: new RtMinutes(predicted[i]), Irt: new Irt(kv.Value)))
+            .Where(a => double.IsFinite(a.Rt.Value) && double.IsFinite(a.Irt.Value)).ToList();
         IrtCalibrationModel map;
         try
         {
