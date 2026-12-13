@@ -486,11 +486,13 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
 
     /// <summary>The notice given before the proteins a library lacks are predicted.</summary>
     internal const string PredictedProteinsNotice = "PredictProteinsNotInLibrary is on, so the protein-database proteins the library names no target of " +
-        "are predicted, complete with decoys: Prosit 2025 spectra and retention times through Koina (network access required). They are searched with the library.";
+        "are predicted, complete with decoys: Prosit 2025 spectra and retention times through Koina (network access required), the times put on the " +
+        "library's iRT scale. They are searched with the library.";
 
     /// <summary>
     /// <see cref="DiaLibrarySearchTaskParameters.PredictProteinsNotInLibrary"/>: the proteins no target of the given library
-    /// names, predicted as <see cref="PredictLibrary"/> predicts a library (written as DiaPredictedProteinsNotInLibrary.msl),
+    /// names, predicted as <see cref="PredictLibrary"/> predicts a library, their times put on the given library's iRT scale
+    /// (<see cref="PutOntoLibraryIrt"/>; written as DiaPredictedProteinsNotInLibrary.msl),
     /// then merged after the given library by mzLib's <see cref="MslMerger"/>, which keeps the given entry where both hold
     /// one, as <see cref="LibraryWithPredictedProteinsFileName"/>. Returns the library to search: the given one, with no
     /// summary, when it names every protein.
@@ -499,16 +501,17 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         List<Modification> fixedModifications, List<Modification> variableModifications, out string? summary)
     {
         summary = null;
-        HashSet<string> named;
+        List<MslLibraryEntry> targets;
         using (var given = MslLibrary.LoadIndexOnly(libraryPath))
-            named = Enumerable.Range(0, given.PrecursorCount).Select(i => given.GetEntry(i, includeFragments: false)).Where(e => e is { IsDecoy: false })
-                .SelectMany(e => (e!.ProteinAccession ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries)).ToHashSet();
+            targets = Enumerable.Range(0, given.PrecursorCount).Select(i => given.GetEntry(i, includeFragments: false)!).Where(e => !e.IsDecoy).ToList();
+        var named = targets.SelectMany(e => (e.ProteinAccession ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries)).ToHashSet();
         var lacked = proteins.Where(p => !named.Contains(p.Accession)).ToList();
         if (lacked.Count == 0)
             return libraryPath;
+        var libraryIrt = targets.Where(e => double.IsFinite(e.RetentionTime)).DistinctBy(e => e.FullSequence).ToDictionary(e => e.FullSequence, e => e.RetentionTime);
         string predicted = PredictLibrary(outputFolder, taskId, lacked, fixedModifications, variableModifications, out string predictedSummary,
             "DiaPredictedProteinsNotInLibrary.msl", PredictedProteinsNotice,
-            "PredictProteinsNotInLibrary is on, and the proteins the library lacks cannot be predicted: {0}. Turn it off to search the library as given.");
+            "PredictProteinsNotInLibrary is on, and the proteins the library lacks cannot be predicted: {0}. Turn it off to search the library as given.", libraryIrt);
         string merged = Path.Combine(outputFolder, LibraryWithPredictedProteinsFileName);
         var result = MslMerger.Merge([libraryPath, predicted], merged);
         FinishedWritingFile(merged, new List<string> { taskId });
@@ -534,9 +537,11 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// <param name="fileName">The library's file name in the output folder.</param>
     /// <param name="notice">The warning given before Koina is asked.</param>
     /// <param name="refusal">The error when the models cannot predict for this search, with {0} for the reason.</param>
+    /// <param name="libraryIrt">A given library's targets (full sequence, iRT), whose scale the predicted times are put on.</param>
     private string PredictLibrary(string outputFolder, string taskId, List<Protein> proteins, List<Modification> fixedModifications,
         List<Modification> variableModifications, out string summary, string fileName = PredictedLibraryFileName, string notice = PredictedLibraryNotice,
-        string refusal = "No .msl library was given, and one cannot be predicted from the proteins: {0}. Give the search an .msl library.")
+        string refusal = "No .msl library was given, and one cannot be predicted from the proteins: {0}. Give the search an .msl library.",
+        IReadOnlyDictionary<string, double>? libraryIrt = null)
     {
         var (intensity, irt) = PredictionModels?.Invoke() ?? KoinaModels();
         if (PredictionUnsupported(CommonParameters, FileSpecificParameters?.Select(f => f.Parameters.DissociationType) ?? [], Parameters, intensity) is string unpredictable)
@@ -544,18 +549,52 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         Warn(notice);
         Status($"Predicting a library from {proteins.Count} proteins through Koina (network access required)...", taskId);
         var entries = PredictLibraryEntries(proteins, CommonParameters, Parameters, fixedModifications, variableModifications, intensity, irt, out var result);
+        var onto = libraryIrt is null ? null : PutOntoLibraryIrt(entries, libraryIrt, MslPredictedRetentionTimes.FromKoina(irt));
         string path = Path.Combine(outputFolder, fileName);
         MslLibrary.Save(path, entries);
         FinishedWritingFile(path, new List<string> { taskId });
         summary = $"Library: {fileName}, predicted from the protein databases ({proteins.Count} proteins), complete with targets and decoys: " +
             $"{result.TargetPrecursors} target and {result.DecoyPrecursors} {Parameters.LibraryDecoys.ToString().ToLowerInvariant()} decoy precursors; " +
             $"{intensity.ModelName} and {irt.ModelName} at {HTTP.ModelsURL}, NCE {Parameters.LibraryNce}, charges {string.Join(", ", Parameters.LibraryPrecursorCharges)}; " +
-            $"{result.NotPredicted} precursors not predicted, {result.NoFragments} with no fragments, {result.DecoysDroppedAsTargetSequences} decoys dropped as target sequences";
+            $"{result.NotPredicted} precursors not predicted, {result.NoFragments} with no fragments, {result.DecoysDroppedAsTargetSequences} decoys dropped as target sequences" +
+            (onto is null ? "" : $"; their iRT put on the library's scale by a fit to {onto.AnchorCount} of its targets " +
+                $"(residual SD {onto.ResidualSd.ToString("F2", CultureInfo.InvariantCulture)} iRT)");
         return path;
     }
 
+    /// <summary>
+    /// Puts predicted entries on a given library's iRT scale, which a .msl does not record, so that a library on another scale
+    /// than the model's (the Biognosys kit's, another tool's) does not end up holding two. The model predicts the library's own
+    /// targets (every n-th in sequence order, at most 2,000), a robust fit (mzLib's <see cref="IrtCalibration"/>, as
+    /// <see cref="MslPredictedRetentionTimes.ChronologerOnIrtScale"/> puts Chronologer on a library's iRT) maps the model's iRT
+    /// onto the library's, and every entry's time goes through it.
+    /// </summary>
+    /// <param name="libraryIrt">The given library's targets: each full sequence and its iRT.</param>
+    /// <param name="predictIrt">The model that timed <paramref name="entries"/>; NaN where it cannot predict.</param>
+    /// <exception cref="MetaMorpheusException">
+    /// No fit can be made: fewer than 20 of the library's targets predicted, or times that do not rise with the model's.
+    /// </exception>
     internal static IrtCalibrationModel PutOntoLibraryIrt(List<MslLibraryEntry> entries, IReadOnlyDictionary<string, double> libraryIrt,
-        Func<IReadOnlyList<string>, IReadOnlyList<double>> predictIrt) => throw new NotImplementedException();
+        Func<IReadOnlyList<string>, IReadOnlyList<double>> predictIrt)
+    {
+        int stride = libraryIrt.Count / 2_000 + 1;
+        var known = libraryIrt.OrderBy(kv => kv.Key, StringComparer.Ordinal).Where((_, i) => i % stride == 0).ToList();
+        var predicted = predictIrt(known.Select(kv => kv.Key).ToList());
+        var anchors = known.Select((kv, i) => (Rt: new RtMinutes(predicted[i]), Irt: new Irt(kv.Value))).Where(a => double.IsFinite(a.Rt.Value)).ToList();
+        IrtCalibrationModel map;
+        try
+        {
+            map = IrtCalibration.Fit(anchors, new IrtCalibrationOptions(MinimumBinShare: 0));
+        }
+        catch (ArgumentException e)
+        {
+            throw new MetaMorpheusException("PredictProteinsNotInLibrary is on, and the proteins the library lacks cannot be put on its iRT scale: " +
+                $"{e.Message} Turn it off to search the library as given.");
+        }
+        foreach (var entry in entries)
+            entry.RetentionTime = map.ToIrt(new RtMinutes(entry.RetentionTime)).Value;
+        return map;
+    }
 
     /// <summary>
     /// The Prosit 2025 models on Koina, at most <see cref="PostSearchAnalysisTask.MaxConcurrentPredictionRequests"/> requests

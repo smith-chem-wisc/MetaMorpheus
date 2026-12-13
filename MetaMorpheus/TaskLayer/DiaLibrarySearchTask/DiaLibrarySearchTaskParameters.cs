@@ -82,7 +82,8 @@ public class DiaLibrarySearchTaskParameters
     /// <summary>
     /// With a library given, whether the protein-database proteins it names no target of (the contaminants, say) are
     /// predicted too, complete with decoys, as a library is predicted when none is given (Prosit 2025 through Koina, network
-    /// access required), and searched with it. Off by default: a search given a library otherwise runs offline, and should
+    /// access required), their times put on the library's own iRT scale by a fit to its targets, and searched with it. Off by
+    /// default: a search given a library otherwise runs offline, and should
     /// not start depending on Koina's uptime.
     /// </summary>
     public bool PredictProteinsNotInLibrary { get; set; }
