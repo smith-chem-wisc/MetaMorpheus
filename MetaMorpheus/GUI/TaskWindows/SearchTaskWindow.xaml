@@ -266,34 +266,8 @@
                                     </local:IntegerTexBoxControl>
                                 </StackPanel>
 
-                                <!-- Identification filter and its threshold: GuiFunctions.Util.TaskWindowIdentificationFilter -->
-                                <StackPanel Orientation="Horizontal" Margin="5 5 5 0" Grid.Column="0" Grid.Row="5" Grid.ColumnSpan="2">
-                                    <Label Content="Identification filter:" Width="150" />
-                                    <ComboBox x:Name="IdentificationFilterComboBox" Width="125" DisplayMemberPath="Label" SelectedValuePath="Filter"
-                                              ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
-                                        <ComboBox.ItemContainerStyle>
-                                            <Style TargetType="ComboBoxItem">
-                                                <Setter Property="ToolTip" Value="{Binding Description}" />
-                                                <Setter Property="ToolTipService.ShowDuration" Value="999999" />
-                                            </Style>
-                                        </ComboBox.ItemContainerStyle>
-                                        <ComboBox.ToolTip>
-                                            <TextBlock MaxWidth="600" TextWrapping="Wrap">
-                                                The value that decides whether a match or peptide counts as identified. Point at a choice in the list for what it means. Unless a task names one, the PEP q-value bottom-up, and the q-value notch for top-down and RNA.
-                                                <LineBreak />
-                                                A match whose PEP could not be trained is judged by its q-value notch at the same threshold, and the search says so.
-                                            </TextBlock>
-                                        </ComboBox.ToolTip>
-                                    </ComboBox>
-                                    <Label Content="at most" Margin="5 0 0 0" />
-                                    <local:DoubleTextBoxControl x:Name="FilterThresholdTextBox" Width="45" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
-                                        <TextBox.ToolTip>
-                                            <TextBlock MaxWidth="600" TextWrapping="Wrap">
-                                                The most the chosen value can be for a match or peptide to count as identified: above 0, at most 1. 0.01 by default. 1 keeps every match.
-                                            </TextBlock>
-                                        </TextBox.ToolTip>
-                                    </local:DoubleTextBoxControl>
-                                </StackPanel>
+                                <local:IdentificationFilterControl x:Name="IdentificationFilterControl" Margin="5 5 5 0" Grid.Column="0" Grid.Row="5" Grid.ColumnSpan="2"
+                                    TaskNote="A match whose PEP could not be trained is judged by its q-value notch at the same threshold, and the search says so." />
 
                                 <!-- Max Threads -->
                                 <StackPanel Grid.Column="1" Grid.Row="6" Margin="5 5 5 0" Orientation="Horizontal">
@@ -343,7 +317,8 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Margin="5 0 5 0">
                                     <Label Content="Fixed:" />
-                                    <TreeView x:Name="FixedModsTreeView" ItemsSource="{Binding}" DataContext="{x:Type guiFunctions:ModTypeForTreeViewModel}" Height="118">
+                                    <TreeView x:Name="FixedModsTreeView" ItemsSource="{Binding}" DataContext="{x:Type guiFunctions:ModTypeForTreeViewModel}" Height="118"
+                                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Standard" VirtualizingPanel.ScrollUnit="Pixel">
                                         <TreeView.Resources>
                                             <HierarchicalDataTemplate DataType="{x:Type guiFunctions:ModTypeForTreeViewModel}" ItemsSource="{Binding Children}">
                                                 <StackPanel Orientation="Horizontal" Background="{Binding Background}">
@@ -372,7 +347,8 @@
                                             </TextBlock>
                                         </Label.ToolTip>
                                     </Label>
-                                    <TreeView x:Name="VariableModsTreeView" ItemsSource="{Binding}" DataContext="{x:Type guiFunctions:ModTypeForTreeViewModel}" Height="118">
+                                    <TreeView x:Name="VariableModsTreeView" ItemsSource="{Binding}" DataContext="{x:Type guiFunctions:ModTypeForTreeViewModel}" Height="118"
+                                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Standard" VirtualizingPanel.ScrollUnit="Pixel">
                                         <TreeView.Resources>
                                             <HierarchicalDataTemplate DataType="{x:Type guiFunctions:ModTypeForTreeViewModel}" ItemsSource="{Binding Children}">
                                                 <StackPanel Orientation="Horizontal" Background="{Binding Background}">
@@ -1037,6 +1013,20 @@
                                                     </TextBlock>
                                                 </RadioButton.ToolTip>
                                             </RadioButton>
+                                            <CheckBox x:Name="CheckBoxRespectCleavageBlockingModifications" Content="Respect cleavage-blocking modifications" Margin="5 1 1 1" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500"
+                                                      Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
+                                                <CheckBox.ToolTip>
+                                                    <TextBlock>
+                                                    Some modifications stop a protease cutting beside them: trypsin does not cut after an acetylated or ubiquitinated (GG) lysine, or after a citrullinated arginine.
+                                                    <LineBreak />
+                                                    Checked: a peptide ending in such a modified residue is not generated, and the longer peptide reading through that site does not count it as a missed cleavage. This applies to variable modifications and to modifications annotated in the database.
+                                                    <LineBreak />
+                                                    Unchecked: the protease cuts there whatever the residue carries.
+                                                    <LineBreak />
+                                                    No effect on fixed modifications, or on semi-specific and non-specific searches.
+                                                    </TextBlock>
+                                                </CheckBox.ToolTip>
+                                            </CheckBox>
                                             <CheckBox x:Name="CheckBoxRespectCleavagePromotingModifications" Content="Respect cleavage-promoting modifications" Margin="5 1 1 1" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500"
                                                       Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
                                                 <CheckBox.ToolTip>
