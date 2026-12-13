@@ -317,7 +317,8 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Margin="5 0 5 0">
                                     <Label Content="Fixed:" />
-                                    <TreeView x:Name="FixedModsTreeView" ItemsSource="{Binding}" DataContext="{x:Type guiFunctions:ModTypeForTreeViewModel}" Height="118">
+                                    <TreeView x:Name="FixedModsTreeView" ItemsSource="{Binding}" DataContext="{x:Type guiFunctions:ModTypeForTreeViewModel}" Height="118"
+                                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Standard" VirtualizingPanel.ScrollUnit="Pixel">
                                         <TreeView.Resources>
                                             <HierarchicalDataTemplate DataType="{x:Type guiFunctions:ModTypeForTreeViewModel}" ItemsSource="{Binding Children}">
                                                 <StackPanel Orientation="Horizontal" Background="{Binding Background}">
@@ -346,7 +347,8 @@
                                             </TextBlock>
                                         </Label.ToolTip>
                                     </Label>
-                                    <TreeView x:Name="VariableModsTreeView" ItemsSource="{Binding}" DataContext="{x:Type guiFunctions:ModTypeForTreeViewModel}" Height="118">
+                                    <TreeView x:Name="VariableModsTreeView" ItemsSource="{Binding}" DataContext="{x:Type guiFunctions:ModTypeForTreeViewModel}" Height="118"
+                                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Standard" VirtualizingPanel.ScrollUnit="Pixel">
                                         <TreeView.Resources>
                                             <HierarchicalDataTemplate DataType="{x:Type guiFunctions:ModTypeForTreeViewModel}" ItemsSource="{Binding Children}">
                                                 <StackPanel Orientation="Horizontal" Background="{Binding Background}">
@@ -1009,6 +1011,20 @@
                                                     </TextBlock>
                                                 </RadioButton.ToolTip>
                                             </RadioButton>
+                                            <CheckBox x:Name="CheckBoxRespectCleavageBlockingModifications" Content="Respect cleavage-blocking modifications" Margin="5 1 1 1" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500"
+                                                      Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
+                                                <CheckBox.ToolTip>
+                                                    <TextBlock>
+                                                    Some modifications stop a protease cutting beside them: trypsin does not cut after an acetylated or ubiquitinated (GG) lysine, or after a citrullinated arginine.
+                                                    <LineBreak />
+                                                    Checked: a peptide ending in such a modified residue is not generated, and the longer peptide reading through that site does not count it as a missed cleavage. This applies to variable modifications and to modifications annotated in the database.
+                                                    <LineBreak />
+                                                    Unchecked: the protease cuts there whatever the residue carries.
+                                                    <LineBreak />
+                                                    No effect on fixed modifications, or on semi-specific and non-specific searches.
+                                                    </TextBlock>
+                                                </CheckBox.ToolTip>
+                                            </CheckBox>
                                             <CheckBox x:Name="CheckBoxRespectCleavagePromotingModifications" Content="Respect cleavage-promoting modifications" Margin="5 1 1 1" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500"
                                                       Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
                                                 <CheckBox.ToolTip>

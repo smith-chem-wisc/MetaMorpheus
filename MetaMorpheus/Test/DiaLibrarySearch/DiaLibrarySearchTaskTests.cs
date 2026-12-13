@@ -113,10 +113,11 @@ public class DiaLibrarySearchTaskTests
         {
             FragmentTolerancePpm = 15, Ms1TolerancePpm = 4, ClassifierSeed = 3,
             LibraryPrecursorCharges = [2, 3, 4], LibraryNce = 30, LibraryDecoys = DiaLibraryDecoys.Reversed,
-            DoParsimony = false,
+            DoParsimony = false, ProteinGroupsFromLibrary = true,
         })
         {
-            CommonParameters = new CommonParameters(filterThreshold: 0.05),
+            CommonParameters = new CommonParameters(filterThreshold: 0.05,
+                digestionParams: new Proteomics.ProteolyticDigestion.DigestionParams(minPeptideLength: 14, maxPeptideLength: 20)),
         };
         string path = Path.Combine(_directory, "DiaLibrarySearchTask.toml");
         Toml.WriteFile(task, path, MetaMorpheusTask.tomlConfig);
@@ -137,7 +138,11 @@ public class DiaLibrarySearchTaskTests
         Assert.That(File.ReadAllText(path), Does.Contain("LibraryPrecursorCharges = [2, 3, 4]"), "an int list in TOML, as LocalFdrCategories is a list");
         Assert.That(read.Parameters.DoParsimony, Is.False);
         Assert.That(new DiaLibrarySearchTaskParameters().DoParsimony, Is.True, "protein inference is on by default, as in the other searches");
+        Assert.That(read.Parameters.ProteinGroupsFromLibrary, Is.True);
+        Assert.That(new DiaLibrarySearchTaskParameters().ProteinGroupsFromLibrary, Is.False, "parsimony stays the default");
         Assert.That(read.CommonParameters.FilterThreshold, Is.EqualTo(0.05), "the search's one threshold");
+        Assert.That((read.CommonParameters.DigestionParams.MinLength, read.CommonParameters.DigestionParams.MaxLength), Is.EqualTo((14, 20)),
+            "the search's peptide lengths, which the library's precursors are kept to");
         Assert.That(new DiaLibrarySearchTask().CommonParameters.FilterThreshold, Is.EqualTo(0.01));
         Assert.That(typeof(DiaLibrarySearchTaskParameters).GetProperty("QValueThreshold"), Is.Null,
             "no second threshold: precursors, peptides, protein evidence and protein groups all use FilterThreshold");
@@ -160,6 +165,83 @@ public class DiaLibrarySearchTaskTests
         Assert.That(engine with { FragmentTolerancePpm = defaults.FragmentTolerancePpm, Ms1TolerancePpm = defaults.Ms1TolerancePpm, ClassifierSeed = 0 },
             Is.EqualTo(defaults));
         Assert.That(new DiaLibrarySearchTaskParameters().ToEngineParameters(), Is.EqualTo(defaults));
+    }
+
+    /// <summary>
+    /// The search's peptide lengths (CommonParameters' DigestionParams; MinPeptideLength and MaxPeptideLength in TOML) apply
+    /// to the library as the search task's digestion applies them to a protein database: a precursor whose base sequence is
+    /// shorter or longer is not searched, and results.txt says how many were left out. Every synthetic peptide has 13
+    /// residues; half the pairs, target and decoy alike, are made 16 and a quarter 22 before the library is written. The run
+    /// is built first, so a renamed planted precursor still elutes.
+    /// </summary>
+    [Test]
+    public void PrecursorsOutsideTheSearchsPeptideLengthsAreNotSearched()
+    {
+        // Lengthens a sequence before its last residue (a target's K, or the first residue of the target a decoy reverses)
+        static string Lengthen(string sequence, int length) => sequence[..^1] + new string('A', length - sequence.Length) + sequence[^1..];
+        var (mzml, library, run) = WriteInputs("lengths", edit: entries =>
+        {
+            // Build adds each target, then its decoy
+            for (int i = 0; i < entries.Count; i += 2)
+            {
+                int length = (i / 2 % 4) switch { 0 or 2 => 16, 1 => 22, _ => 13 };
+                foreach (var entry in new[] { entries[i], entries[i + 1] })
+                    entry.FullSequence = entry.BaseSequence = Lengthen(entry.BaseSequence, length);
+            }
+        });
+        string Search(string name, CommonParameters commonParameters)
+        {
+            string output = Path.Combine(_directory, "lengths", name);
+            Directory.CreateDirectory(output);
+            new DiaLibrarySearchTask { CommonParameters = commonParameters }.RunTask(output, [new DbForTask(library, false)], [mzml], "Task1");
+            return output;
+        }
+        int[] ReportedLengths(string output)
+        {
+            var table = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
+            table.LoadResults();
+            return table.Results.Select(r => r.FullSequence.Length).Distinct().ToArray();
+        }
+
+        string everything = Search("defaults", new CommonParameters());
+        string within = Search("14to20", new CommonParameters(digestionParams: new Proteomics.ProteolyticDigestion.DigestionParams(minPeptideLength: 14, maxPeptideLength: 20)));
+
+        Assert.That(ReportedLengths(everything), Is.SupersetOf(new[] { 13, 16, 22 }), "by default every length here is searched");
+        Assert.That(ReportedLengths(within), Is.EquivalentTo(new[] { 16 }));
+        int outside = run.Library.Count(e => e.BaseSequence.Length is < 14 or > 20);
+        Assert.That(outside, Is.EqualTo(run.Library.Count / 2));
+        Assert.That(File.ReadAllText(Path.Combine(within, "results.txt")),
+            Does.Contain($"Library precursors outside the search's peptide lengths (14 to 20 residues), not searched: {outside} of {run.Library.Count}"));
+        Assert.That(File.ReadAllText(Path.Combine(everything, "results.txt")), Does.Not.Contain("peptide lengths"));
+    }
+
+    /// <summary>
+    /// The precursors the search's peptide lengths keep, by library index, read from each entry's base sequence. An entry
+    /// with no base sequence is searched, since its length is unknown. When the lengths leave nothing out there is no mask,
+    /// so a library within them is searched exactly as before; with no maximum, results.txt names the minimum alone.
+    /// </summary>
+    [Test]
+    public void ThePeptideLengthsKeepPrecursorsByTheirBaseSequence()
+    {
+        var run = SyntheticDiaRun.Build(3, _ => false);
+        run.Library[0].BaseSequence = "PEPTIDEK";
+        run.Library[1].BaseSequence = "PEPTIDEPEPTIDEPEPTIK";
+        run.Library[2].BaseSequence = "";
+        // Each limit is kept: 9 and 19 residues
+        run.Library[3].BaseSequence = "PEPTIDEKK";
+        run.Library[4].BaseSequence = "PEPTIDEPEPTIDEPEPTI";
+        string folder = Path.Combine(_directory, "lengthmask");
+        Directory.CreateDirectory(folder);
+        using var library = DiaLibrarySearchTask.OpenLibrary(run.WriteLibrary(folder));
+
+        var (searched, outside) = DiaLibrarySearchTask.SearchedByLength(library,
+            new Proteomics.ProteolyticDigestion.DigestionParams(minPeptideLength: 9, maxPeptideLength: 19));
+        Assert.That(searched, Is.EqualTo(new[] { false, false, true, true, true, true }));
+        Assert.That(outside, Is.EqualTo(2));
+
+        Assert.That(DiaLibrarySearchTask.SearchedByLength(library, new Proteomics.ProteolyticDigestion.DigestionParams()), Is.EqualTo(((bool[]?)null, 0)));
+        Assert.That(DiaLibrarySearchTask.OutsideTheLengths(new Proteomics.ProteolyticDigestion.DigestionParams(minPeptideLength: 9), 2, 6),
+            Is.EqualTo("Library precursors outside the search's peptide lengths (at least 9 residues), not searched: 2 of 6"));
     }
 
     /// <summary>
@@ -385,6 +467,61 @@ public class DiaLibrarySearchTaskTests
     }
 
     /// <summary>
+    /// AllDiaCoElutingModifiedForms.tsv (the MS1 rule): deamidated copies of planted targets, with their fragments and
+    /// retention but a precursor mass the run's MS1 does not hold, match the targets' own peaks. Each one reported is flagged
+    /// against the target it copies, nothing else is flagged, and results.txt counts them. The rule only reports: the
+    /// copies stay in the precursor table.
+    /// </summary>
+    [Test]
+    public void TheTaskFlagsModifiedFormsThatAreTheirUnmodifiedFormsSignal()
+    {
+        const string deamidation = "[Common Artifact:Deamidation on N]";
+        var (mzml, library, _) = WriteInputs("coeluting", edit: entries =>
+        {
+            foreach (var target in entries.Where(e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0).Take(8).ToList())
+            {
+                var copy = new Omics.SpectralMatch.MslSpectralLibrary.MslLibraryEntry
+                {
+                    FullSequence = target.FullSequence[..1] + deamidation + target.FullSequence[1..],
+                    BaseSequence = target.BaseSequence,
+                    PrecursorMz = target.PrecursorMz + 0.984016 / target.ChargeState,
+                    ChargeState = target.ChargeState,
+                    RetentionTime = target.RetentionTime,
+                };
+                foreach (var f in target.MatchedFragmentIons)
+                    copy.MatchedFragmentIons.Add(new Omics.SpectralMatch.MslSpectralLibrary.MslFragmentIon
+                    {
+                        Mz = f.Mz, Intensity = f.Intensity, ProductType = f.ProductType, FragmentNumber = f.FragmentNumber,
+                        ResiduePosition = f.ResiduePosition, Charge = f.Charge,
+                    });
+                entries.Add(copy);
+            }
+        });
+        string output = Path.Combine(_directory, "coeluting", "output", "Task1");
+        Directory.CreateDirectory(output);
+        new DiaLibrarySearchTask().RunTask(output, [new DbForTask(library, false)], [mzml], "Task1");
+
+        var precursors = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
+        precursors.LoadResults();
+        var reportedCopies = precursors.Results.Where(r => r.FullSequence.Contains(deamidation)).ToList();
+        Assert.That(reportedCopies, Is.Not.Empty, "the copies match their targets' peaks and are reported");
+
+        var lines = File.ReadAllLines(Path.Combine(output, "AllDiaCoElutingModifiedForms.tsv"));
+        Assert.That(lines[0], Is.EqualTo(EngineLayer.DiaLibrarySearch.DiaCoElutingModifiedForms.Header));
+        var flagged = lines.Skip(1).Select(l => l.Split('\t')).ToList();
+        Assert.That(flagged.Select(c => (c[1], int.Parse(c[2]))),
+            Is.EquivalentTo(reportedCopies.Select(r => (r.FullSequence, r.PrecursorCharge))), "every reported copy, and nothing else");
+        foreach (var cells in flagged)
+        {
+            Assert.That(cells[0], Is.EqualTo("coeluting.mzML"));
+            Assert.That(cells[3], Is.EqualTo(cells[1].Replace(deamidation, "")), "its partner is the target it copies");
+            Assert.That(double.Parse(cells[5], System.Globalization.CultureInfo.InvariantCulture), Is.LessThanOrEqualTo(0.1));
+        }
+        string results = File.ReadAllText(Path.Combine(output, "results.txt"));
+        Assert.That(results, Does.Contain($"(AllDiaCoElutingModifiedForms.tsv): {flagged.Count} of {precursors.Results.Count} precursor rows"));
+    }
+
+    /// <summary>
     /// AllDiaPeptides.tsv (PLAN D4, "peptide, global"; mzLib's DiaPeptideFile): the target peptides at the threshold from a
     /// fresh competition among peptides, each with its best precursor's run and charge, and their count in results.txt.
     /// With no protein database there is no protein-group table and no protein line.
@@ -422,7 +559,7 @@ public class DiaLibrarySearchTaskTests
     /// format (read back by mzLib's protein-group reader): the target groups at the threshold that MetaMorpheus's parsimony
     /// and picked protein FDR infer from the peptides, decoys placed on the decoy proteins the library names. Precursors,
     /// peptides and groups whose proteins are all in the contaminant database are labelled C, and the tables say
-    /// contaminants were assessed.
+    /// contaminants were assessed. With WriteDecoys off, the tables list targets only.
     /// </summary>
     [Test]
     public void GivenAProteinDatabaseTheTaskWritesProteinGroups()
@@ -439,7 +576,7 @@ public class DiaLibrarySearchTaskTests
         Directory.CreateDirectory(output);
         var commonParameters = new CommonParameters(listOfModsFixed: new List<(string, string)>());
 
-        new DiaLibrarySearchTask { CommonParameters = commonParameters }.RunTask(output,
+        new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { WriteDecoys = false }) { CommonParameters = commonParameters }.RunTask(output,
             [new DbForTask(library, false), new DbForTask(fasta, false), new DbForTask(contaminants, true)], [mzml], "Task1");
 
         // The same inference by hand, on the hand-run engine's peptides
@@ -514,6 +651,67 @@ public class DiaLibrarySearchTaskTests
         peptideTable.LoadResults();
         Assert.That(peptideTable.ContaminantsAssessed);
         Assert.That(peptideTable.Results.Count(r => r.Label == "C"), Is.GreaterThan(0), "the databases still load, so contaminants are labelled");
+    }
+
+    /// <summary>
+    /// The tables list decoys and contaminants as the search task does (SearchParameters.WriteDecoys and WriteContaminants,
+    /// both on by default). A decoy that passes the threshold is a D row with its run and global q-values. A contaminant is a
+    /// C row, or no row with WriteContaminants off. results.txt counts targets, contaminants among them, either way. The
+    /// threshold is wide, so that decoys pass it in this clean run.
+    /// </summary>
+    [Test]
+    public void TheTablesListDecoysAndContaminantsAsTheSearchTaskDoes()
+    {
+        var (mzml, library, run) = WriteInputs("decoyrows", noisePeaksPerScan: 1500, accessions: true);
+        string folder = Path.GetDirectoryName(mzml)!;
+        var targets = run.Library.Where(e => !e.IsDecoy).ToList();
+        bool IsContaminant(Omics.SpectralMatch.MslSpectralLibrary.MslLibraryEntry e) => SyntheticDiaRun.Bucket(e, 5) == 0;
+        string fasta = WriteFasta(Path.Combine(folder, "proteins.fasta"), targets.Where(e => !IsContaminant(e)));
+        string contaminants = WriteFasta(Path.Combine(folder, "contaminants.fasta"), targets.Where(IsContaminant));
+        const double threshold = 0.2;
+        string Search(bool writeContaminants)
+        {
+            string output = Path.Combine(folder, $"contaminants{writeContaminants}", "Task1");
+            Directory.CreateDirectory(output);
+            new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { WriteContaminants = writeContaminants })
+            {
+                CommonParameters = new CommonParameters(listOfModsFixed: new List<(string, string)>(), filterThreshold: threshold)
+            }.RunTask(output, [new DbForTask(library, false), new DbForTask(fasta, false), new DbForTask(contaminants, true)], [mzml], "Task1");
+            return output;
+        }
+        string all = Search(writeContaminants: true), noContaminants = Search(writeContaminants: false);
+        var precursors = new DiaPrecursorFile(Path.Combine(all, "AllDiaPrecursors.tsv"));
+        precursors.LoadResults();
+        var peptides = new DiaPeptideFile(Path.Combine(all, "AllDiaPeptides.tsv"));
+        peptides.LoadResults();
+        var groups = FileReader.ReadFile<ProteinGroupFromTsvFile>(Path.Combine(all, "AllDiaProteinGroups.tsv")).Results;
+
+        var decoys = precursors.Results.Where(r => r.Label == "D").ToList();
+        Assert.That(decoys, Is.Not.Empty);
+        Assert.That(decoys.All(r => r.QValuePrecursorRun <= threshold && r.QValuePrecursorGlobal <= threshold));
+        Assert.That(peptides.Results.Count(r => r.Label == "D"), Is.GreaterThan(0));
+        Assert.That(groups.Count(g => g.DecoyContaminantTarget == "D"), Is.GreaterThan(0));
+        Assert.That(precursors.Results.Count(r => r.Label == "C"), Is.GreaterThan(0));
+        int targetPrecursors = precursors.Results.Where(r => r.Label is "T" or "C").Select(r => (r.FullSequence, r.PrecursorCharge)).Distinct().Count();
+        int targetPeptides = peptides.Results.Count(r => r.Label is "T" or "C");
+        int targetGroups = groups.Count(g => g.DecoyContaminantTarget is "T" or "C");
+
+        var precursorsWithout = new DiaPrecursorFile(Path.Combine(noContaminants, "AllDiaPrecursors.tsv"));
+        precursorsWithout.LoadResults();
+        var peptidesWithout = new DiaPeptideFile(Path.Combine(noContaminants, "AllDiaPeptides.tsv"));
+        peptidesWithout.LoadResults();
+        var groupsWithout = FileReader.ReadFile<ProteinGroupFromTsvFile>(Path.Combine(noContaminants, "AllDiaProteinGroups.tsv")).Results;
+        Assert.That(precursorsWithout.Results.Select(r => r.Label).Concat(peptidesWithout.Results.Select(r => r.Label))
+            .Concat(groupsWithout.Select(g => g.DecoyContaminantTarget)), Has.None.EqualTo("C"));
+        Assert.That(precursorsWithout.Results.Count(r => r.Label == "D"), Is.EqualTo(decoys.Count));
+
+        foreach (string output in new[] { all, noContaminants })
+        {
+            string results = File.ReadAllText(Path.Combine(output, "results.txt"));
+            Assert.That(results, Does.Contain($"All target precursors with q-value <= {threshold}: {targetPrecursors}"));
+            Assert.That(results, Does.Contain($"All target peptides with q-value <= {threshold}: {targetPeptides}"));
+            Assert.That(results, Does.Contain($"All target protein groups with q-value <= {threshold}: {targetGroups}"));
+        }
     }
 
     /// <summary>
@@ -750,6 +948,63 @@ public class DiaLibrarySearchTaskTests
     {
         File.WriteAllLines(path, new[] { ">sp|U00001|UNREL_SYNTH Unrelated protein OS=Synthetic OX=1 GN=UNREL", "MWWHHCCYYWWHHCCYYK" });
         return path;
+    }
+
+    /// <summary>
+    /// With <see cref="DiaLibrarySearchTaskParameters.ProteinGroupsFromLibrary"/>, the task's groups are fixed from every
+    /// library entry: its table's target groups equal <see cref="EngineLayer.DiaLibrarySearch.DiaProteinInference"/> given the whole
+    /// library, on the hand-run engine's peptides. The first target also names P00001, whose peptides then include all of
+    /// P00000's, so P00000 is no group. Five targets (and their decoys) name no protein, and the task says so.
+    /// </summary>
+    [Test]
+    public void WithProteinGroupsFromLibraryTheTaskWritesTheGroupsTheLibraryFixes()
+    {
+        var (mzml, library, run) = WriteInputs("librarygroups", noisePeaksPerScan: 1500, accessions: true, edit: entries =>
+        {
+            entries[0].ProteinAccession = "P00000|P00001";
+            entries[1].ProteinAccession = "DECOY_P00000|DECOY_P00001";
+            for (int i = 10; i < 20; i++)
+            {
+                entries[i].ProteinAccession = "";
+            }
+        });
+        string folder = Path.GetDirectoryName(mzml)!;
+        string fasta = WriteFasta(Path.Combine(folder, "proteins.fasta"), run.Library.Where(e => !e.IsDecoy));
+        string output = Path.Combine(folder, "output", "Task1");
+        Directory.CreateDirectory(output);
+        var commonParameters = new CommonParameters(listOfModsFixed: new List<(string, string)>());
+        var warnings = new List<string>();
+        EventHandler<StringEventArgs> onWarn = (_, e) => warnings.Add(e.S);
+        MetaMorpheusTask.WarnHandler += onWarn;
+        try
+        {
+            new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { ProteinGroupsFromLibrary = true }) { CommonParameters = commonParameters }
+                .RunTask(output, [new DbForTask(library, false), new DbForTask(fasta, false)], [mzml], "Task1");
+        }
+        finally
+        {
+            MetaMorpheusTask.WarnHandler -= onWarn;
+        }
+        Assert.That(warnings, Has.Exactly(1).Contains("library entries name no protein"));
+
+        var scans = DiaLibrarySearchTask.LoadScans(mzml);
+        using var msl = Readers.SpectralLibrary.MslLibrary.Load(library);
+        var parameters = new DiaLibrarySearchTaskParameters().ToEngineParameters();
+        var calibration = EngineLayer.DiaLibrarySearch.DiaIrtSelfCalibration.Calibrate(scans, msl, parameters, commonParameters);
+        var matches = ((EngineLayer.DiaLibrarySearch.DiaLibrarySearchResults)new EngineLayer.DiaLibrarySearch.DiaLibrarySearchEngine(scans, msl,
+            calibration.Model, calibration.ApplyTo(parameters), commonParameters, [], []).Run()).Matches;
+        var peptides = EngineLayer.DiaLibrarySearch.DiaPeptideFdr.Assign(matches);
+        var proteins = UsefulProteomicsDatabases.ProteinDbLoader.LoadProteinFasta(fasta, true, UsefulProteomicsDatabases.DecoyType.None, false, out _);
+        var variable = GlobalVariables.AllModsKnown.Where(m => commonParameters.ListOfModsVariable.Contains((m.ModificationType, m.IdWithMotif))).ToList();
+        var libraryProteins = run.Library.Select(e => new EngineLayer.DiaLibrarySearch.LibraryPeptideProteins(e.FullSequence, e.IsDecoy,
+            e.ProteinAccession.Split('|', StringSplitOptions.RemoveEmptyEntries))).ToList();
+        var expected = EngineLayer.DiaLibrarySearch.DiaProteinInference.Infer(peptides, proteins, commonParameters, mzml, [], variable,
+            libraryProteins: libraryProteins).ProteinGroups.Where(g => !g.IsDecoy && g.QValue <= 0.01).ToList();
+        Assert.That(expected.Count, Is.GreaterThan(10));
+
+        var groups = FileReader.ReadFile<ProteinGroupFromTsvFile>(Path.Combine(output, "AllDiaProteinGroups.tsv")).Results;
+        Assert.That(groups.Where(g => !g.IsDecoy).Select(g => (g.ProteinGroupName, g.QValue)), Is.EquivalentTo(expected.Select(g => (g.ProteinGroupName, g.QValue))));
+        Assert.That(groups.Select(g => g.ProteinGroupName), Has.None.Contains("P00000"), "P00000's peptides are all P00001's");
     }
 
     /// <summary>
