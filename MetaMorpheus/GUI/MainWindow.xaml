@@ -380,7 +380,7 @@
                                 <Binding Path="IsRnaMode"
                                          Source="{x:Static guiFunctions:GuiGlobalParamsViewModel.Instance}"
                                          Converter="{StaticResource ProteinRnaTerminologyConverter}"
-                                         ConverterParameter="MetaMorpheus is a search program for MS/MS proteomic data. It takes a protein database (.xml or .fasta) as input, as well as spectra files in ms2.msalign, .mzML, .mgf, or Thermo .raw format. Optionally, a spectral library (.msp) can be used to improve search results." />
+                                         ConverterParameter="MetaMorpheus is a search program for MS/MS proteomic data. It takes a protein database (.xml or .fasta) as input, as well as spectra files in ms2.msalign, .mzML, .mgf, or Thermo .raw format. Optionally, a spectral library (.msp or .msl) can be used to improve search results." />
                             </Run.Text>
                         </Run>
 
@@ -569,7 +569,7 @@
                             Spectral libraries
                        </Hyperlink>
 
-                       in .msp format can be added to improve search results.
+                       in .msp or .msl format can be added to improve search results.
                     </TextBlock>
 
                     <!--Buttons to add databases-->

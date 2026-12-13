@@ -33,6 +33,16 @@ namespace GuiFunctions
         }
 
         public string ModName { get; }
+
+        /// <summary>
+        /// The modification's name without its motif ("Phosphorylation" for "Phosphorylation on S"),
+        /// which <see cref="ModColorGroupViewModel"/> groups residues by. Null when the caller did not set it.
+        /// </summary>
+        public string OriginalId { get; init; }
+
+        /// <summary>The residue motif this row is for ("S"). Null when the caller did not set it.</summary>
+        public string Motif { get; init; }
+
         public bool HasChanged { get; set; }
         public string DisplayName { get; }
         public Brush Background { get; }

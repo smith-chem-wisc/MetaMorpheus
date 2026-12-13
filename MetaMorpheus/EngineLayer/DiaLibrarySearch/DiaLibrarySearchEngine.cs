@@ -41,6 +41,16 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
     /// <summary>Tight co-elution counts only peaks within this fraction of the fragment tolerance (DIA-NN uses 0.45).</summary>
     private const double TightToleranceFraction = 0.45;
 
+    /// <summary>
+    /// The run q-value a target must pass to be read for its quantity (<see cref="DiaPrecursorMatch.FragmentAreas"/>), or the
+    /// search's reporting threshold (CommonParameters.FilterThreshold) when that is looser, so the runs a precursor's
+    /// fragments are chosen over are never fewer than those it is reported in.
+    /// </summary>
+    public const double QuantityQValue = 0.05;
+
+    /// <summary>The floor every quantity is judged against (mzLib's FragmentQuantity): 0, so only silence is below it.</summary>
+    public const double QuantityFloor = 0;
+
     /// <summary>MS1 tolerance for the precursor's elution-profile features (DIA-NN chose 17–22 ppm on PXD005573).</summary>
     /// <summary>An MS1 m/z shifted by the run's MS1 offset at <paramref name="rtMinutes"/> (<see cref="DiaLibrarySearchParameters.Ms1Offset"/>).</summary>
     private double Ms1Target(double mz, double rtMinutes) =>
@@ -61,9 +71,46 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
     private static double NoiseOf(MsDataScan scan) =>
         scan.MassSpectrum.Size > 0 ? scan.MassSpectrum.YArray.Order().ElementAt(scan.MassSpectrum.Size / 4) : 0;
 
+    /// <summary>Whether a decoy is among the precursors searched (<see cref="DiaLibrarySearchParameters.SearchedPrecursors"/>).</summary>
+    private bool SearchesADecoy(IReadOnlyList<bool> searched)
+    {
+        foreach (var precursor in _library.QueryMzWindow(float.MinValue, float.MaxValue))
+            if (precursor.IsDecoy != 0 && searched[precursor.PrecursorIdx])
+                return true;
+        return false;
+    }
+
+    /// <summary>
+    /// How far apart, in m/z, two scans' isolation centres may be and still be one window: twice the 0.1 m/z by which mzLib's
+    /// Thermo reader moved a DIA scan's centre onto a nearby fragment peak (before mzLib #1637), so two scans moved opposite
+    /// ways still meet.
+    /// </summary>
+    public const double WindowCentreTolerance = 0.2;
+
+    /// <summary>
+    /// A run's DIA isolation windows, lowest first, each with its MS2 scans in time order. Scans are grouped on their
+    /// centres by <see cref="DIA.DIAEngine.ConstructMs2Groups"/>, within <see cref="WindowCentreTolerance"/>, and then by
+    /// isolation width, so a reader that moved some scans' windows slightly does not split a window. A window's range is
+    /// the one most of its scans report: moved scans each report their own, and the rest the instrument's.
+    /// </summary>
+    internal static List<(double Minimum, double Maximum, MsDataScan[] Scans)> IsolationWindows(IEnumerable<MsDataScan> scans) =>
+        DIA.DIAEngine.ConstructMs2Groups(scans.Where(scan => scan.MsnOrder == 2 && scan.IsolationRange is not null).ToArray(),
+                binSize: 100, tolerance: WindowCentreTolerance * 100).Values
+            .SelectMany(sameCentre => sameCentre.GroupBy(scan => Math.Round(scan.IsolationRange.Width, 2)))
+            .Select(window =>
+            {
+                var range = window.GroupBy(scan => (scan.IsolationRange.Minimum, scan.IsolationRange.Maximum)).MaxBy(r => r.Count())!.Key;
+                return (range.Minimum, range.Maximum, window.OrderBy(scan => scan.RetentionTime).ToArray());
+            })
+            .OrderBy(window => window.Minimum)
+            .ToList();
+
     /// <param name="scans">The run's scans. Only MS2 scans with an isolation range are searched.</param>
     /// <param name="library">A loaded library holding targets and decoys. The engine does not dispose it.</param>
     /// <param name="irtMap">This run's calibration from minutes to library iRT (mzLib <see cref="IrtCalibrationModel"/>).</param>
+    /// <exception cref="ArgumentException">
+    /// <see cref="DiaLibrarySearchParameters.SearchedPrecursors"/> is set and its size is not the library's precursor count.
+    /// </exception>
     public DiaLibrarySearchEngine(MsDataScan[] scans, MslLibrary library, IrtCalibrationModel irtMap, DiaLibrarySearchParameters parameters,
         CommonParameters commonParameters, List<(string FileName, CommonParameters Parameters)> fileSpecificParameters,
         List<string> nestedIds)
@@ -73,40 +120,45 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         _library = library ?? throw new ArgumentNullException(nameof(library));
         _irtMap = irtMap ?? throw new ArgumentNullException(nameof(irtMap));
         _parameters = parameters ?? throw new ArgumentNullException(nameof(parameters));
+        if (parameters.SearchedPrecursors is { } searched && searched.Count != library.PrecursorCount)
+            throw new ArgumentException($"The precursors searched are given for {searched.Count} precursors, and the library holds {library.PrecursorCount}.",
+                nameof(parameters));
     }
 
-    /// <exception cref="MetaMorpheusException">The library holds no decoys, so no q-value could be estimated.</exception>
+    /// <exception cref="MetaMorpheusException">
+    /// The library holds no decoys, or none is among the precursors searched, so no q-value could be estimated.
+    /// </exception>
     protected override MetaMorpheusEngineResults RunSpecific()
     {
         if (_library.DecoyCount == 0)
             throw new MetaMorpheusException("The spectral library contains no decoys, so a DIA search cannot estimate its FDR. " +
                 "Search a library that includes decoy precursors.");
+        if (_parameters.SearchedPrecursors is { } searched && !SearchesADecoy(searched))
+            throw new MetaMorpheusException("None of the library's decoy precursors is searched (the search's peptide lengths leave them all out), " +
+                "so a DIA search cannot estimate its FDR.");
 
         Status("Running DIA library search...");
         var tolerance = new PpmTolerance(_parameters.FragmentTolerancePpm);
         var ms1Scans = _scans.Where(scan => scan.MsnOrder == 1).OrderBy(scan => scan.RetentionTime).ToArray();
         _ms1Index = ms1Scans.Length > 0 ? FlashLFQ.PeakIndexingEngine.InitializeIndexingEngine(ms1Scans) : null;
         _ms1Rts = ms1Scans.Select(scan => scan.RetentionTime).ToArray();
-        var windows = _scans
-            .Where(scan => scan.MsnOrder == 2 && scan.IsolationRange is not null)
-            .GroupBy(scan => (scan.IsolationRange.Minimum, scan.IsolationRange.Maximum))
-            .OrderBy(window => window.Key.Minimum)
-            .ToList();
-
         // One work item per (window, candidate), scored in parallel; results are gathered in work-item order, so the
         // output does not depend on the thread count
+        var windows = IsolationWindows(_scans);
         var work = new List<(MsDataScan[] Scans, double[] ScanIrts, MslPrecursorIndexEntry Candidate)>();
-        foreach (var window in windows)
+        var windowScansAndIrts = new List<(MsDataScan[] Scans, double[] ScanIrts)>(windows.Count);
+        foreach (var (minimum, maximum, scans) in windows)
         {
-            var scans = window.OrderBy(scan => scan.RetentionTime).ToArray();
             double[] scanIrts = scans.Select(scan => _irtMap.ToIrt(new RtMinutes(scan.RetentionTime)).Value).ToArray();
+            windowScansAndIrts.Add((scans, scanIrts));
             double margin = _parameters.IrtComposition is null ? 0 : DiaIrtCompositionModel.QueryMargin;
             double irtLow = scanIrts.Min() - _parameters.IrtHalfWindow - margin;
             double irtHigh = scanIrts.Max() + _parameters.IrtHalfWindow + margin;
-            using var hits = _library.QueryWindow((float)window.Key.Minimum, (float)window.Key.Maximum, (float)irtLow, (float)irtHigh, includeDecoys: true);
+            using var hits = _library.QueryWindow((float)minimum, (float)maximum, (float)irtLow, (float)irtHigh, includeDecoys: true);
             foreach (var candidate in hits.Entries.ToArray())
                 // A precursor without a library time (NaN, as mzLib reads a missing one) has no window to search
                 if (float.IsFinite(candidate.Irt)
+                    && (_parameters.SearchedPrecursors is null || _parameters.SearchedPrecursors[candidate.PrecursorIdx])
                     && candidate.PrecursorIdx % _parameters.PrecursorSampleStride == _parameters.PrecursorSampleOffset % _parameters.PrecursorSampleStride)
                     work.Add((scans, scanIrts, candidate));
         }
@@ -140,16 +192,64 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         work.TrimExcess();
         Status($"timing: extraction and features for {rows.Count} candidate peaks  [{stage.Elapsed:mm\\:ss\\.f}]");
 
-        var windowBounds = windows.Select(w => (Low: w.Key.Minimum, High: w.Key.Maximum)).ToArray();
-        double cycleMinutes = windows.Select(w => w.Select(s => s.RetentionTime).Order().ToArray())
+        var windowBounds = windows.Select(w => (Low: w.Minimum, High: w.Maximum)).ToArray();
+        double cycleMinutes = windows.Select(w => w.Scans.Select(s => s.RetentionTime).ToArray())
             .Where(rts => rts.Length > 1).Select(rts => rts[rts.Length / 2] - rts[rts.Length / 2 - 1]).DefaultIfEmpty(0).Average();
         AddSiblingFeatures(rows, (_parameters.ApexHalfWidthScans + 1) * cycleMinutes, _parameters.SiblingTopCandidateOnly);
-        MsDataScan[][] windowScans = _parameters.InterferenceOwnIonFloor > 0 || _parameters.NeighbourEvidence ? windows.Select(w => w.OrderBy(s => s.RetentionTime).ToArray()).ToArray() : [];
+        MsDataScan[][] windowScans = _parameters.InterferenceOwnIonFloor > 0 || _parameters.NeighbourEvidence ? windows.Select(w => w.Scans).ToArray() : [];
         var matches = AssignQValues(rows, windowBounds, windowScans, cycleMinutes, out var removed, out var losing);
+        if (_parameters.QuantifyPrecursors)
+            matches = WithQuantities(matches, windowScansAndIrts, tolerance);
         var peptides = DiaPeptideFdr.Assign(matches);
         Status($"timing: search done  [{stage.Elapsed:mm\\:ss\\.f}]");
         Status("Done.");
         return new DiaLibrarySearchResults(this, matches, peptides) { RemovedAsInterference = removed, LosingCandidates = losing };
+    }
+
+    /// <summary>
+    /// Each target passing <see cref="QuantityQValue"/>, read again at the apex it was chosen at for what its quantity is made
+    /// from (<see cref="DiaPrecursorMatch.FragmentAreas"/>, <see cref="DiaPrecursorMatch.FragmentCorrelations"/> and
+    /// <see cref="DiaPrecursorMatch.Ms1Quantity"/>), from the scans the run already holds. Every candidate carrying them would
+    /// hold tens of millions of arrays, so they are read only now, and no score or q-value changes.
+    /// </summary>
+    private List<DiaPrecursorMatch> WithQuantities(List<DiaPrecursorMatch> matches, IReadOnlyList<(MsDataScan[] Scans, double[] ScanIrts)> windows,
+        PpmTolerance tolerance)
+    {
+        // A precursor two windows isolate was scored in each, and its match came from the window holding its apex scan
+        var windowOfScan = new Dictionary<int, int>();
+        for (int w = 0; w < windows.Count; w++)
+            foreach (var scan in windows[w].Scans)
+                windowOfScan[scan.OneBasedScanNumber] = w;
+        double readQValue = Math.Max(QuantityQValue, CommonParameters.FilterThreshold);
+        int[] toRead = Enumerable.Range(0, matches.Count).Where(i => !matches[i].IsDecoy && matches[i].QValue <= readQValue).ToArray();
+        var read = new DiaPrecursorMatch?[toRead.Length];
+        System.Threading.Tasks.Parallel.For(0, toRead.Length,
+            new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = CommonParameters.MaxThreadsToUsePerFile },
+            k =>
+            {
+                var match = matches[toRead[k]];
+                var entry = _library.GetEntry(match.PrecursorIndex);
+                if (entry is null || !windowOfScan.TryGetValue(match.ApexScanNumber, out int w))
+                    return;
+                float mz = (float)match.PrecursorMz;
+                foreach (var candidate in _library.QueryMzWindow(mz, mz))
+                    if (candidate.PrecursorIdx == match.PrecursorIndex)
+                    {
+                        read[k] = ScoreCandidates(candidate, entry, windows[w].Scans, windows[w].ScanIrts, tolerance, match.ApexScanNumber).FirstOrDefault();
+                        return;
+                    }
+            });
+        var quantified = new List<DiaPrecursorMatch>(matches);
+        for (int k = 0; k < toRead.Length; k++)
+            if (read[k] is { } again)
+                quantified[toRead[k]] = matches[toRead[k]] with
+                {
+                    FragmentAreas = again.FragmentAreas,
+                    FragmentCorrelations = again.FragmentCorrelations,
+                    FragmentIndices = again.FragmentIndices,
+                    Ms1Quantity = again.Ms1Quantity,
+                };
+        return quantified;
     }
 
     /// <summary>
@@ -159,8 +259,12 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
     /// <see cref="DiaLibrarySearchParameters.MaxApexCandidates"/> candidate apexes are scored, each as its own match; the
     /// classifier's score decides among them (<see cref="AssignQValues"/>).
     /// </summary>
+    /// <param name="quantifyApexScan">
+    /// When above 0, only the candidate apex at this scan number is scored, and its match carries what its quantity is made
+    /// from (<see cref="WithQuantities"/>).
+    /// </param>
     private IEnumerable<DiaPrecursorMatch> ScoreCandidates(MslPrecursorIndexEntry candidate, MslLibraryEntry entry, MsDataScan[] scans,
-        double[] scanIrts, PpmTolerance tolerance)
+        double[] scanIrts, PpmTolerance tolerance, int quantifyApexScan = 0)
     {
         double expectedIrt = candidate.Irt + (_parameters.IrtComposition?.Offset(entry.BaseSequence) ?? 0);
         var allIntensities = entry.MatchedFragmentIons.Select(LibraryIntensity).ToArray();
@@ -179,8 +283,8 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 eligible = count;
             }
         }
-        var fragments = FragmentCoElution.TopIndices(allIntensities, Math.Min(_parameters.TopFragmentCount, eligible))
-            .Select(i => entry.MatchedFragmentIons[i]).ToList();
+        int[] fragmentIndices = FragmentCoElution.TopIndices(allIntensities, Math.Min(_parameters.TopFragmentCount, eligible));
+        var fragments = fragmentIndices.Select(i => entry.MatchedFragmentIons[i]).ToList();
         double[] libraryIntensities = fragments.Select(LibraryIntensity).ToArray();
         // Fragments after the top N, by library intensity, read only as their own features (ExtraFragmentCount)
         var extraFragments = _parameters.ExtraFragmentCount == 0 ? [] : Enumerable.Range(0, allIntensities.Length)
@@ -274,10 +378,13 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         double windowSignal = summed.Sum();
 
         // The precursor's MS1 traces, monoisotopic and M+1, in the MS1 scan nearest each reachable MS2 scan
-        double[]? ms1Mono = null, ms1Isotope = null, ms1MonoTight = null, ms1MonoPpm = null, ms1Isotope2 = null;
+        double[]? ms1Mono = null, ms1Isotope = null, ms1MonoTight = null, ms1MonoPpm = null, ms1Isotope2 = null, ms1MonoNearest = null;
         if (_ms1Index is not null)
         {
             ms1Mono = new double[reachable.Length];
+            // The nearest MS1 scan's own M0, which Ms1InterpolatedTraces replaces in ms1Mono: the M0 mass error (that scan's)
+            // and the peak's MS1 points ask whether that scan found it, and the MS1 quantity is its area
+            ms1MonoNearest = _parameters.Ms1InterpolatedTraces ? new double[reachable.Length] : ms1Mono;
             ms1Isotope = new double[reachable.Length];
             // Ms1TightCorrelation: the M0 trace again, keeping only peaks within half the MS1 tolerance (the closest peak is
             // the one found, so any peak that close would be it)
@@ -296,7 +403,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 int ms1 = NearestMs1(scanRt);
                 double monoMz = Ms1Target(candidate.PrecursorMz, scanRt);
                 var mono = _ms1Index.GetIndexedPeak(monoMz, ms1, Ms1Tolerance);
-                ms1Mono[k] = mono?.Intensity ?? 0;
+                ms1Mono[k] = ms1MonoNearest[k] = mono?.Intensity ?? 0;
                 if (ms1MonoPpm is not null && ms1Isotope2 is not null)
                 {
                     ms1MonoPpm[k] = mono is null ? 0 : Math.Abs(mono.M - monoMz) / monoMz * 1e6;
@@ -306,6 +413,17 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                     && Math.Abs(mono.M - monoMz) / monoMz * 1e6 <= Ms1Tolerance.Value / 2)
                     ms1MonoTight[k] = mono.Intensity;
                 ms1Isotope[k] = _ms1Index.GetIndexedPeak(Ms1Target(isotopeMz, scanRt), ms1, Ms1Tolerance)?.Intensity ?? 0;
+                // Ms1InterpolatedTraces: each trace at the MS2 scan's own time, between the MS1 scans either side; the M0 mass
+                // error stays the nearest scan's
+                if (_parameters.Ms1InterpolatedTraces && Ms1Bracket(scanRt) is (var before, var after, var weight) && after != before)
+                {
+                    ms1Mono[k] = InterpolatedMs1(monoMz, before, after, weight);
+                    if (ms1MonoTight is not null)
+                        ms1MonoTight[k] = InterpolatedMs1(monoMz, before, after, weight, Ms1Tolerance.Value / 2);
+                    if (ms1Isotope2 is not null)
+                        ms1Isotope2[k] = InterpolatedMs1(Ms1Target(candidate.PrecursorMz + 2 * 1.0033548 / Math.Max(1, (int)candidate.Charge), scanRt), before, after, weight);
+                    ms1Isotope[k] = InterpolatedMs1(Ms1Target(isotopeMz, scanRt), before, after, weight);
+                }
             }
         }
         // The gate (MinimumApexFragments) picks candidates only; the apex-score features still see every scan
@@ -318,7 +436,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                     candidateScores[s] = 0;
         }
         var apexes = _parameters.DiaNnPeakFinding
-            ? DiaNnCandidateApexes(core, _parameters.ApexHalfWidthScans, _parameters.MaxApexCandidates, _parameters.DiaNnPeakFindingMs1 ? ms1Mono : null, _parameters.CandidatePeaksFromSummedCore).ToList()
+            ? DiaNnCandidateApexes(core, _parameters.ApexHalfWidthScans, _parameters.MaxApexCandidates, _parameters.DiaNnPeakFindingMs1 ? ms1Mono : null, _parameters.CandidatePeaksFromSummedCore, _parameters.CandidateApexSpacingScans).ToList()
             : FragmentCoElution.FindApexes(candidateScores, _parameters.ApexHalfWidthScans, _parameters.MaxApexCandidates).ToList();
         if (_parameters.FragmentApexCandidate && reachable.Length > 1)
         {
@@ -386,6 +504,8 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
 
         foreach (int apex in apexes)
         {
+            if (quantifyApexScan > 0 && scans[reachable[apex]].OneBasedScanNumber != quantifyApexScan)
+                continue;
             double[] apexIntensities = traces.Select(trace => trace[apex]).ToArray();
             // Co-elution against the best of the six most intense library fragments, smoothed: one reliable profile rather
             // than an average that an interfered fragment drags along (DIA-NN's approach, Demichev et al. 2020)
@@ -561,10 +681,10 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                     // Intensity-weighted M0 mass error over the window; the full tolerance when no M0 was found there
                     double weighted = 0, weights = 0;
                     for (int s = from; s <= to; s++)
-                        if (ms1Mono[s] > 0)
+                        if (ms1MonoNearest![s] > 0)
                         {
-                            weighted += ms1Mono[s] * ms1MonoPpm[s];
-                            weights += ms1Mono[s];
+                            weighted += ms1MonoNearest[s] * ms1MonoPpm[s];
+                            weights += ms1MonoNearest[s];
                         }
                     ms1PeakMassError = weights > 0 ? weighted / weights : Ms1Tolerance.Value;
                     ms1Isotope2Correlation = FragmentCoElution.CorrelationsTo([ms1Isotope2], reference, from, to)[0];
@@ -677,7 +797,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                         continue;
                     lastMs1 = ms1Scan;
                     ms1Scans++;
-                    if (ms1Mono[s] > 0)
+                    if (ms1MonoNearest![s] > 0)
                         ms1Seen++;
                 }
                 ms1PeakPointFraction = ms1Scans > 0 ? (double)ms1Seen / ms1Scans : 0;
@@ -809,6 +929,19 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 _parameters.LibraryIrtFeature ? candidate.Irt : 0,
             ];
 
+            // What the quantity across runs is made from, read only for a reported apex (WithQuantities)
+            float[]? fragmentAreas = null, fragmentQuantityCorrelations = null;
+            PrecursorQuantity? ms1Quantity = null;
+            if (quantifyApexScan > 0)
+            {
+                double[] quantityAreas = _parameters.QuantityInterferenceCorrection
+                    ? FragmentQuantity.InterferenceCorrectedAreas(traces, peakStart, peakEnd)
+                    : traces.Select(trace => FragmentQuantity.Area(trace, peakStart, peakEnd)).ToArray();
+                fragmentAreas = quantityAreas.Select(a => (float)a).ToArray();
+                fragmentQuantityCorrelations = allCorrelations.Select(r => (float)r).ToArray();
+                ms1Quantity = FragmentQuantity.Quantify(ms1MonoNearest is null ? double.NaN : FragmentQuantity.Area(ms1MonoNearest, peakStart, peakEnd), QuantityFloor);
+            }
+
             yield return new DiaPrecursorMatch(
                 candidate.PrecursorIdx,
                 entry.FullSequence,
@@ -820,7 +953,15 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 apexIrt,
                 cosine * coElution,
                 features,
-                Quantity: areaSum) { Ms1ApexErrorPpm = ms1ApexSignedErrorPpm, ApexScanNumber = scans[reachable[apex]].OneBasedScanNumber };
+                Quantity: areaSum)
+            {
+                Ms1ApexErrorPpm = ms1ApexSignedErrorPpm,
+                ApexScanNumber = scans[reachable[apex]].OneBasedScanNumber,
+                FragmentAreas = fragmentAreas,
+                FragmentCorrelations = fragmentQuantityCorrelations,
+                FragmentIndices = fragmentAreas is null ? null : fragmentIndices,
+                Ms1Quantity = ms1Quantity,
+            };
         }
     }
 
@@ -930,8 +1071,9 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
     /// added when <paramref name="ms1"/> is given: the MS1 trace's correlation with the best fragment. With
     /// <paramref name="summedCorePeaks"/>, scans where the sum of the smoothed fragments peaks also compete on score for the
     /// <paramref name="maxCount"/> places, if more than <paramref name="halfWidth"/> from every candidate, so none of those moves.
+    /// <paramref name="spacing"/>, when given, replaces <paramref name="halfWidth"/> as the least distance between candidates.
     /// </summary>
-    public static int[] DiaNnCandidateApexes(IReadOnlyList<double[]> core, int halfWidth, int maxCount, double[]? ms1 = null, bool summedCorePeaks = false)
+    public static int[] DiaNnCandidateApexes(IReadOnlyList<double[]> core, int halfWidth, int maxCount, double[]? ms1 = null, bool summedCorePeaks = false, int? spacing = null)
     {
         int n = core.Count == 0 ? 0 : core[0].Length;
         var smoothed = core.Select(FragmentCoElution.Smooth).ToArray();
@@ -977,6 +1119,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
             else if (summed is not null && IsLocalMaximum(summed, s, local))
                 summedOnly.Add((s, bestSum));
         }
+        int gap = spacing ?? halfWidth;
         var chosen = new List<(int Scan, double Score)>();
         double top = candidates.Count > 0 ? candidates.Max(c => c.Score) : 0;
         foreach (var (scan, score) in candidates.OrderByDescending(c => c.Score).ThenBy(c => c.Scan))
@@ -984,7 +1127,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
             // With sum-peaks still to weigh, the cap waits until they have competed for its places
             if (score < top - 2.0 || (summedOnly.Count == 0 && chosen.Count == maxCount))
                 break;
-            if (chosen.All(c => Math.Abs(c.Scan - scan) > halfWidth))
+            if (chosen.All(c => Math.Abs(c.Scan - scan) > gap))
                 chosen.Add((scan, score));
         }
         if (summedOnly.Count == 0)
@@ -998,7 +1141,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         {
             if (score < bar)
                 break;
-            if (chosen.All(c => Math.Abs(c.Scan - scan) > halfWidth))
+            if (chosen.All(c => Math.Abs(c.Scan - scan) > gap))
                 chosen.Add((scan, score));
         }
         return chosen.OrderByDescending(c => c.Score).ThenBy(c => c.Scan).Take(maxCount).Select(c => c.Scan).ToArray();
@@ -1128,6 +1271,37 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         return SpectralSimilarity.CosineOfAlignedVectors(observedMinus1ToM3, [0, .. expectedM0ToM3]);
     }
 
+    /// <summary>
+    /// The MS1 scans either side of a time, and the later one's weight in a linear interpolation. At an MS1 scan's own time,
+    /// or outside the MS1 scans, both are the same scan.
+    /// </summary>
+    private (int Before, int After, double Weight) Ms1Bracket(double retentionTime)
+    {
+        int i = Array.BinarySearch(_ms1Rts, retentionTime);
+        if (i >= 0)
+            return (i, i, 0);
+        i = ~i;
+        if (i == 0)
+            return (0, 0, 0);
+        if (i == _ms1Rts.Length)
+            return (i - 1, i - 1, 0);
+        return (i - 1, i, (retentionTime - _ms1Rts[i - 1]) / (_ms1Rts[i] - _ms1Rts[i - 1]));
+    }
+
+    /// <summary>
+    /// An MS1 intensity between two MS1 scans (<see cref="DiaLibrarySearchParameters.Ms1InterpolatedTraces"/>): each scan's
+    /// closest peak within the MS1 tolerance, or within <paramref name="maxPpm"/> when given, interpolated linearly.
+    /// </summary>
+    private double InterpolatedMs1(double mz, int before, int after, double weight, double? maxPpm = null)
+    {
+        double At(int scan)
+        {
+            var peak = _ms1Index!.GetIndexedPeak(mz, scan, Ms1Tolerance);
+            return peak is null || (maxPpm is double limit && Math.Abs(peak.M - mz) / mz * 1e6 > limit) ? 0 : peak.Intensity;
+        }
+        return (1 - weight) * At(before) + weight * At(after);
+    }
+
     private int NearestMs1(double retentionTime)
     {
         int i = Array.BinarySearch(_ms1Rts, retentionTime);
@@ -1249,7 +1423,10 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 ? new DiaNeighbourEvidence.PrecursorIons(ScoredIons(entry), entry.MatchedFragmentIons.Select(f => (double)f.Mz).ToList(), entry.BaseSequence)
                 : null;
             matches = DiaNeighbourEvidence.Apply(matches, IonsOf, windowBounds, windowScans, (_parameters.InterferenceRtToleranceCycles ?? _parameters.ApexHalfWidthScans + 1) * cycleMinutes,
-                _parameters.FragmentTolerancePpm, _parameters.ApexHalfWidthScans, _parameters.MostIntenseFragmentPeak, _parameters.TopFragmentCount, _parameters.ClassifierSeed, CommonParameters.MaxThreadsToUsePerFile, Status);
+                _parameters.FragmentTolerancePpm, _parameters.ApexHalfWidthScans, _parameters.MostIntenseFragmentPeak, _parameters.TopFragmentCount, _parameters.ClassifierSeed, CommonParameters.MaxThreadsToUsePerFile, Status,
+                _parameters.PeptidoformEvidence ? DiaNeighbourEvidence.PeptidoformRtCycles * cycleMinutes : null,
+                _parameters.ProteinSupport ? index => _library.GetEntry(index, includeFragments: false) is { } entry ? (entry.ProteinAccession, entry.BaseSequence) : null : null,
+                _parameters.ProteinKey);
             Status($"timing: neighbour evidence over {matches.Count} precursors  [{neighbourClock.Elapsed:mm\\:ss\\.f}]");
         }
 
