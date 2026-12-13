@@ -1379,10 +1379,11 @@ public class DiaLibrarySearchTaskTests
 
     /// <summary>
     /// With a library given, PredictProteinsNotInLibrary predicts the database proteins the library names no target of,
-    /// complete with decoys, merges them into the library (written as DiaLibraryWithPredictedProteins.msl) and searches both,
-    /// so those proteins' peptides are found. A protein named in a |-joined accession is in the library, one named only by a
-    /// decoy is not, and where both libraries hold an entry the given one is kept. Off, its default, the library is searched
-    /// as given and Koina is never asked.
+    /// complete with decoys, puts their times on the library's iRT scale, merges them into the library (written as
+    /// DiaLibraryWithPredictedProteins.msl) and searches both, so those proteins' peptides are found. A protein named in a
+    /// |-joined accession is in the library, one named only by a decoy is not, and where both libraries hold an entry the
+    /// given one is kept. Off, its default, or with no protein the library lacks, the library is searched as given and Koina
+    /// is never asked.
     /// </summary>
     [Test]
     public void PredictProteinsNotInLibraryAddsTheProteinsTheLibraryLacks()
@@ -1404,13 +1405,18 @@ public class DiaLibrarySearchTaskTests
         var givenEntries = PredictFrom(proteins.Take(100).ToList(), new CannedProsit(), out var givenResult);
         givenEntries.First(e => !e.IsDecoy && e.ProteinAccession == "P00001").ProteinAccession += "|P00101";
         givenEntries.First(e => e.IsDecoy).ProteinAccession = "P00102";
+        // The given library is on another iRT scale than the model's, as one on the Biognosys kit's scale or from another
+        // tool is, and a .msl does not say which
+        static double OtherScale(double modelIrt) => 0.8 * modelIrt - 20;
+        foreach (var e in givenEntries)
+            e.RetentionTime = OtherScale(e.RetentionTime);
         MslLibrary.Save(given, givenEntries);
-        string Search(bool predict, CannedProsit models)
+        string Search(bool predict, CannedProsit models, string name, params string[] databases)
         {
-            string output = Path.Combine(folder, $"predict{predict}", "Task1");
+            string output = Path.Combine(folder, name, "Task1");
             Directory.CreateDirectory(output);
             new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { PredictProteinsNotInLibrary = predict }) { PredictionModels = () => (models.Intensity, models.Irt) }
-                .RunTask(output, [new DbForTask(given, false), new DbForTask(fasta, false)], [mzml], "Task1");
+                .RunTask(output, databases.Select(d => new DbForTask(d, false)).ToList(), [mzml], "Task1");
             return output;
         }
         List<string> Accessions(string output)
@@ -1421,26 +1427,52 @@ public class DiaLibrarySearchTaskTests
         }
 
         var on = new CannedProsit();
-        string withLacked = Search(predict: true, on);
+        string withLacked = Search(predict: true, on, "on", given, fasta);
         string merged = Path.Combine(withLacked, DiaLibrarySearchTask.LibraryWithPredictedProteinsFileName);
         Assert.That(File.Exists(merged));
+        var modelIrt = everything.DistinctBy(e => e.FullSequence).ToDictionary(e => e.FullSequence, e => e.RetentionTime);
         using (var library = MslLibrary.LoadIndexOnly(merged))
         {
-            var targets = Enumerable.Range(0, library.PrecursorCount).Select(i => library.GetEntry(i, includeFragments: false)!).Where(e => !e.IsDecoy).ToList();
+            var entries = Enumerable.Range(0, library.PrecursorCount).Select(i => library.GetEntry(i, includeFragments: false)!).ToList();
+            var targets = entries.Where(e => !e.IsDecoy).ToList();
             Assert.That(targets.SelectMany(e => e.ProteinAccession.Split('|')).Distinct(), Is.EquivalentTo(proteins.Select(p => p.Accession)),
                 "the given library's proteins and the 49 it lacked");
             Assert.That(library.DecoyCount, Is.GreaterThan(givenResult.DecoyPrecursors), "the lacked proteins came with their decoys");
             Assert.That(targets.Where(e => e.FullSequence == sharedPeptide).Select(e => e.ProteinAccession), Is.Not.Empty.And.All.EqualTo("P00000"),
                 "where both libraries hold an entry, the given one is kept");
+            var givenSequences = givenEntries.Select(e => e.FullSequence).ToHashSet();
+            var predicted = entries.Where(e => !givenSequences.Contains(e.FullSequence) && modelIrt.ContainsKey(e.FullSequence)).ToList();
+            Assert.That(predicted.Count(e => !e.IsDecoy), Is.GreaterThan(50));
+            Assert.That(predicted.Select(e => e.RetentionTime - OtherScale(modelIrt[e.FullSequence])), Has.All.InRange(-0.05, 0.05),
+                "the predicted proteins' times are put on the given library's scale");
         }
         Assert.That(Accessions(withLacked).Count(lacked.Contains), Is.GreaterThan(0), "the lacked proteins' peptides are found");
-        Assert.That(File.ReadAllText(Path.Combine(withLacked, "results.txt")), Does.Contain("given.msl, as given, with the 49 protein-database proteins it names no target of predicted"));
+        Assert.That(File.ReadAllText(Path.Combine(withLacked, "results.txt")), Does.Contain("given.msl, as given, with the 49 protein-database proteins it names no target of predicted")
+            .And.Contain("their iRT put on the library's scale by a fit to "));
 
         var off = new CannedProsit();
-        string asGiven = Search(predict: false, off);
+        string asGiven = Search(predict: false, off, "off", given, fasta);
         Assert.That(off.Calls, Is.Zero, "Koina is not asked");
         Assert.That(File.Exists(Path.Combine(asGiven, DiaLibrarySearchTask.LibraryWithPredictedProteinsFileName)), Is.False);
         Assert.That(Accessions(asGiven), Has.None.Matches<string>(lacked.Contains));
+
+        var nothingLacked = new CannedProsit();
+        string libraryOnly = Search(predict: true, nothingLacked, "libraryOnly", given);
+        string ownProteins = Search(predict: true, nothingLacked, "ownProteins", given, WriteProteins(Directory.CreateDirectory(Path.Combine(folder, "own")).FullName, proteins.Take(100)));
+        Assert.That(nothingLacked.Calls, Is.Zero, "with no database, or no protein the library lacks, Koina is not asked");
+        Assert.That(new[] { libraryOnly, ownProteins }.Select(o => File.Exists(Path.Combine(o, DiaLibrarySearchTask.LibraryWithPredictedProteinsFileName))), Has.All.False);
+    }
+
+    /// <summary>
+    /// Too few of a given library's targets for a fit onto its iRT scale: PredictProteinsNotInLibrary is refused with what to
+    /// do, not run with two scales in one library.
+    /// </summary>
+    [Test]
+    public void PredictedTimesThatCannotBePutOnTheLibraryScaleAreRefused()
+    {
+        var libraryIrt = Enumerable.Range(0, 19).ToDictionary(i => $"PEPTIDE{i}K", i => 5.0 * i);
+        var e = Assert.Throws<MetaMorpheusException>(() => DiaLibrarySearchTask.PutOntoLibraryIrt([], libraryIrt, sequences => sequences.Select((_, i) => (double)i).ToList()));
+        Assert.That(e!.Message, Does.Contain("cannot be put on its iRT scale").And.Contain("Turn it off to search the library as given"));
     }
 
     /// <summary>

@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using Chromatography.RetentionTimeCalibration;
 using EngineLayer;
 using EngineLayer.DatabaseLoading;
 using EngineLayer.DiaLibrarySearch;
@@ -552,6 +553,9 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             $"{result.NotPredicted} precursors not predicted, {result.NoFragments} with no fragments, {result.DecoysDroppedAsTargetSequences} decoys dropped as target sequences";
         return path;
     }
+
+    internal static IrtCalibrationModel PutOntoLibraryIrt(List<MslLibraryEntry> entries, IReadOnlyDictionary<string, double> libraryIrt,
+        Func<IReadOnlyList<string>, IReadOnlyList<double>> predictIrt) => throw new NotImplementedException();
 
     /// <summary>
     /// The Prosit 2025 models on Koina, at most <see cref="PostSearchAnalysisTask.MaxConcurrentPredictionRequests"/> requests
