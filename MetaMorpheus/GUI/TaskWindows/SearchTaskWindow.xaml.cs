@@ -42,7 +42,7 @@ namespace MetaMorpheusGUI
         private bool AutomaticallyAskAndOrUpdateParametersBasedOnProtease = true;
         private CustomFragmentationWindow CustomFragmentationWindow;
         private MassDifferenceAcceptorSelectionViewModel _massDifferenceAcceptorViewModel;
-        private FragmentationParamsViewModel _fragmentationParamsViewModel;
+        private FragmentationParamsViewModel _fragmentationParamsViewModel; // null until UpdateFieldsFromTask has shown the rest of the task
         private RnaTerminalCapsViewModel _rnaTerminalCapsViewModel;
         private string _defaultMultiplexType = "TMT10";
         private DeconHostViewModel DeconHostViewModel;
@@ -904,6 +904,11 @@ namespace MetaMorpheusGUI
 
         private void NonSpecificUsingNonSpecific(object sender, RoutedEventArgs e)
         {
+            if (_fragmentationParamsViewModel == null)
+            {
+                return; // opening a task: show its own settings, not this search type's defaults
+            }
+
             if (NonSpecificSearchRadioButton.IsChecked.Value)
             {
                 ProteaseComboBox.SelectedItem = ProteaseDictionary.Dictionary["non-specific"];
@@ -1058,7 +1063,8 @@ namespace MetaMorpheusGUI
                 }
             }
 
-            if (!ClassicSearchRadioButton.IsChecked.Value && MaxPeptideLengthTextBox.Text.Length != 0)
+            if (_fragmentationParamsViewModel != null // null while opening a task, whose own MaxFragmentSize is shown
+                && !ClassicSearchRadioButton.IsChecked.Value && MaxPeptideLengthTextBox.Text.Length != 0)
             {
                 //trim maxFragmentMass to reduce index size ( reduces index size on disc and makes reading/writing faster)
                 int maxLength = Convert.ToInt32(MaxPeptideLengthTextBox.Text);
@@ -1071,6 +1077,11 @@ namespace MetaMorpheusGUI
 
         private void SemiSpecificUpdate(object sender, RoutedEventArgs e)
         {
+            if (_fragmentationParamsViewModel == null)
+            {
+                return; // opening a task: show its own settings, not this search type's defaults
+            }
+
             _fragmentationParamsViewModel.GenerateComplementaryIons = SemiSpecificSearchRadioButton.IsChecked.Value;
             if (SemiSpecificSearchRadioButton.IsChecked.Value)
             {
