@@ -100,6 +100,7 @@ namespace MetaMorpheusGUI
                 SearchModeWarningTextBlock.Text = searchModeWarning;
                 SearchModeWarningTextBlock.Visibility = searchModeWarning == null ? Visibility.Collapsed : Visibility.Visible;
                 InitiatorMethionineBehaviorComboBox.SelectedIndex = (int)digestionParams.InitiatorMethionineBehavior;
+                CheckBoxRespectCleavageBlockingModifications.IsChecked = digestionParams.RespectCleavageBlockingModifications;
                 CheckBoxRespectCleavagePromotingModifications.IsChecked = digestionParams.RespectCleavagePromotingModifications;
             }
             else
@@ -288,7 +289,7 @@ namespace MetaMorpheusGUI
             FilterOptions.Add(new GptmdFilterViewModel(
                 new DualDirectionalIonCoverageFilter(),
                 "Dual Directional Ion Coverage",
-                "Requires the mod site to be covered by at least one N-terminal and one C-terminal ion. That is, ions from both directions must include the mod, even if not flanking it."
+                "Requires the mod site to be covered by at least one N-terminal and one C-terminal ion. That is, ions from both directions must include the mod, even if not flanking it. No N-terminal ion includes the peptide's last residue and no C-terminal ion its first, so there the peptide's end counts."
             ));
             FilterOptions.Add(new GptmdFilterViewModel(
                 new UniDirectionalIonCoverageFilter(),
@@ -298,7 +299,7 @@ namespace MetaMorpheusGUI
             FilterOptions.Add(new GptmdFilterViewModel(
                 new FlankingIonCoverageFilter(),
                 "Flanking Ion Coverage",
-                "Requires flanking ions — a fragment from *before* and one from *after* the mod site, regardless of fragmentation direction."
+                "Requires flanking ions — a fragment from *before* and one from *after* the mod site, regardless of fragmentation direction. The peptide's ends count as flanks, so a mod on the first or last residue needs only the fragment on its other side."
             ));
 
             if (isRnaMode)
@@ -580,6 +581,7 @@ namespace MetaMorpheusGUI
                     protease.Name, maxMissedCleavages, minPeptideLength, maxPeptideLength, maxModificationIsoforms,
                     maxModsForPeptides: maxModsPerPeptide,
                     initiatorMethionineBehavior: initiatorMethionineBehavior,
+                    respectCleavageBlockingModifications: CheckBoxRespectCleavageBlockingModifications.IsChecked.Value,
                     respectCleavagePromotingModifications: CheckBoxRespectCleavagePromotingModifications.IsChecked.Value);
             }
 

@@ -47,11 +47,17 @@ public class DiaIrtSelfCalibrationTests
         var search = new DiaLibrarySearchParameters(DiaNnFragmentFilter: true, TopFragmentCount: 10);
         var calibrationParameters = DiaIrtSelfCalibration.CalibrationParameters(search);
         Assert.That(calibrationParameters.DiaNnFragmentFilter, Is.False);
+        // Candidate spacing, peptidoform evidence and protein support were benchmarked in the main search only: calibration keeps
+        // the half width, no rivals and no protein support
+        Assert.That(calibrationParameters.CandidateApexSpacingScans, Is.Null);
+        Assert.That(calibrationParameters.PeptidoformEvidence, Is.False);
+        Assert.That(calibrationParameters.ProteinSupport, Is.False);
         Assert.That(calibrationParameters with { DiaNnFragmentFilter = true, Ms1TolerancePpm = search.Ms1TolerancePpm, DiaNnSignalShare = search.DiaNnSignalShare,
+                CandidateApexSpacingScans = search.CandidateApexSpacingScans, PeptidoformEvidence = search.PeptidoformEvidence, ProteinSupport = search.ProteinSupport,
                 InterferenceExplainedFragments = search.InterferenceExplainedFragments, ClassifierNetworkLayers = search.ClassifierNetworkLayers,
                 ClassifierTreeBlend = search.ClassifierTreeBlend, CandidatePeaksFromSummedCore = search.CandidatePeaksFromSummedCore, NeighbourEvidence = search.NeighbourEvidence, FragmentIntensities = search.FragmentIntensities, IrtComposition = search.IrtComposition,
-                MaxToleranceCoElution = search.MaxToleranceCoElution, Ms1TightCorrelation = search.Ms1TightCorrelation, SqrtCoElution = search.SqrtCoElution, Ms1PeakEnvelopeTight = search.Ms1PeakEnvelopeTight, Ms1PeakSignalFraction = search.Ms1PeakSignalFraction, Ms1PeakPoints = search.Ms1PeakPoints, Ms1PeakFeatures = search.Ms1PeakFeatures, QuantifyPrecursors = search.QuantifyPrecursors },
-            Is.EqualTo(search), "nothing else changes but calibration's own MS1 tolerance, the signal share, the interference rule, the network, the tree blend, the summed core and the quantities");
+                MaxToleranceCoElution = search.MaxToleranceCoElution, Ms1TightCorrelation = search.Ms1TightCorrelation, SqrtCoElution = search.SqrtCoElution, Ms1PeakEnvelopeTight = search.Ms1PeakEnvelopeTight, Ms1PeakSignalFraction = search.Ms1PeakSignalFraction, Ms1PeakPoints = search.Ms1PeakPoints, Ms1PeakFeatures = search.Ms1PeakFeatures, Ms1InterpolatedTraces = search.Ms1InterpolatedTraces, QuantifyPrecursors = search.QuantifyPrecursors },
+            Is.EqualTo(search), "nothing else changes but calibration's own MS1 tolerance, the signal share, the interference rule, the network, the tree blend, the summed core, the MS1 features it was benchmarked without and the quantities");
 
         var run = SyntheticDiaRun.Build(300, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0);
         using var library = MslLibrary.Load(run.WriteLibrary(_directory));
@@ -108,6 +114,8 @@ public class DiaIrtSelfCalibrationTests
         Assert.That(DiaIrtSelfCalibration.CalibrationParameters(new DiaLibrarySearchParameters()).Ms1PeakSignalFraction, Is.False, "Ms1PeakSignalFraction: calibration was benchmarked without it");
         Assert.That(DiaIrtSelfCalibration.CalibrationParameters(new DiaLibrarySearchParameters()).Ms1PeakPoints, Is.False, "Ms1PeakPoints: calibration was benchmarked without it");
         Assert.That(DiaIrtSelfCalibration.CalibrationParameters(new DiaLibrarySearchParameters()).Ms1PeakFeatures, Is.False, "Ms1PeakFeatures: calibration was benchmarked without it");
+        var ms1Options = DiaIrtSelfCalibration.CalibrationParameters(new DiaLibrarySearchParameters(Ms1InterpolatedTraces: true));
+        Assert.That(ms1Options.Ms1InterpolatedTraces, Is.False, "Ms1InterpolatedTraces: calibration was benchmarked without it");
 
         var run = SyntheticDiaRun.Build(300, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0);
         using var library = MslLibrary.Load(run.WriteLibrary(_directory));
@@ -432,6 +440,30 @@ public class DiaIrtSelfCalibrationTests
         var calibration = DiaIrtSelfCalibration.Calibrate(run.Scans, library, new DiaLibrarySearchParameters(), new CommonParameters(), desiredAnchors: 20);
 
         Assert.That(calibration.FirstPassSearches, Is.EqualTo(1));
+    }
+
+    /// <summary>
+    /// The first pass is sized from the targets the search keeps (<see cref="DiaLibrarySearchParameters.SearchedPrecursors"/>),
+    /// not from the whole library: a first pass meant for a third of the library, when the search keeps that third, samples all of
+    /// it and finds its anchors at once. When the search keeps no target, calibration says the peptide lengths left none.
+    /// </summary>
+    [Test]
+    public void TheFirstPassIsSizedFromThePrecursorsSearched()
+    {
+        var run = SyntheticDiaRun.Build(900, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 3) == 1);
+        using var library = MslLibrary.Load(run.WriteLibrary(_directory));
+        DiaLibrarySearchParameters Searching(Func<MslLibraryEntry, bool> kept) =>
+            new() { SearchedPrecursors = Enumerable.Range(0, library.PrecursorCount).Select(i => kept(library.GetEntry(i)!)).ToArray() };
+        // A decoy reverses its target, so the two are in one bucket and are kept together
+        int kept = run.Library.Count(entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 3) == 1);
+
+        var calibration = DiaIrtSelfCalibration.Calibrate(run.Scans, library, Searching(entry => SyntheticDiaRun.Bucket(entry, 3) == 1), new CommonParameters(),
+            firstPassTargetCount: kept, desiredAnchors: kept * 3 / 4);
+
+        Assert.That(calibration.FirstPassSearches, Is.EqualTo(1));
+        var none = Assert.Throws<MetaMorpheusException>(() =>
+            DiaIrtSelfCalibration.Calibrate(run.Scans, library, Searching(entry => entry.IsDecoy), new CommonParameters()));
+        Assert.That(none!.Message, Does.Contain("no target precursors with a library time within the search's peptide lengths"));
     }
 
     /// <summary>Calibration can be repeated on a disjoint first-pass sample; each sample calibrates the run on its own.</summary>
