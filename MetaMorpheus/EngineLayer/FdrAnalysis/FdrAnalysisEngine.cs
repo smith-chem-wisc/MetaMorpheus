@@ -366,8 +366,6 @@ namespace EngineLayer.FdrAnalysis
         /// </summary>
         internal static void EstimatePep(List<SpectralMatch> matches, bool peptideLevel)
         {
-            if (GlobalVariables.StopLoops || matches.Count == 0) { return; }
-
             var scores = new double[matches.Count];
             var decoyFraction = new double[matches.Count];
             bool varies = false;
@@ -384,7 +382,7 @@ namespace EngineLayer.FdrAnalysis
                 {
                     if (hypotheses[h].IsDecoy) { decoys++; }
                 }
-                decoyFraction[i] = hypotheses.Count == 0 ? (matches[i].IsDecoy ? 1 : 0) : (double)decoys / hypotheses.Count;
+                decoyFraction[i] = (double)decoys / hypotheses.Count;
             }
             if (!varies) { return; }
 

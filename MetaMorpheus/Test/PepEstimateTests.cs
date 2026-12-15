@@ -114,6 +114,11 @@ namespace Test
             FdrAnalysisEngine.EstimatePep(targetsOnly, peptideLevel: false);
             Assert.That(targetsOnly.All(m => m.PsmFdrInfo.EstimatedPep == null), Is.True, "no decoys, no estimate");
 
+            var notFinite = TwelveMatches();
+            notFinite[3].PsmFdrInfo.PEP = double.NaN;
+            FdrAnalysisEngine.EstimatePep(notFinite, peptideLevel: false);
+            Assert.That(notFinite.All(m => m.PsmFdrInfo.EstimatedPep == null), Is.True, "a PEP that is not a number cannot be ranked");
+
             // An earlier pass's estimate is kept, not erased, when a later pass cannot estimate.
             var kept = TwelveMatches();
             FdrAnalysisEngine.EstimatePep(kept, peptideLevel: false);

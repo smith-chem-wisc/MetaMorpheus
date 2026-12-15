@@ -321,7 +321,6 @@ namespace EngineLayer
                     pg.BestPeptideQValue = 1;
                     pg.BestPeptidePEP = 1;
                     pg.BestPeptidePepQValue = 1;
-                    pg.BestPeptideEstimatedPEP = null;
                     continue;
                 }
 
@@ -338,7 +337,7 @@ namespace EngineLayer
                 // whose peptides have no peptide-level estimate reports the PSM-level one, not the classifier's value.
                 pg.BestPeptideEstimatedPEP = bestPeptidePsms.Min(psm =>
                         peptidePep.TryGetValue(PeptideKey(psm), out var peptide) ? peptide.EstimatedPep : psm.PeptideFdrInfo?.EstimatedPep)
-                    ?? bestPeptidePsms.Min(psm => psm.PsmFdrInfo?.EstimatedPep);
+                    ?? bestPeptidePsms.Min(psm => psm.PsmFdrInfo.EstimatedPep);
             }
         }
 
