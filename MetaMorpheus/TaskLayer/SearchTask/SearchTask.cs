@@ -17,6 +17,7 @@ using Proteomics;
 using Proteomics.ProteolyticDigestion;
 using Readers;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -27,7 +28,7 @@ using Chemistry;
 
 namespace TaskLayer
 {
-    public class SearchTask : MetaMorpheusTask
+    public partial class SearchTask : MetaMorpheusTask
     {
         public SearchTask() : base(MyTask.Search)
         {
@@ -36,7 +37,23 @@ namespace TaskLayer
             SearchParameters = new SearchParameters();
         }
 
-        public SearchParameters SearchParameters { get; set; }
+        /// <summary>
+        /// For tasks that build on the search task and report their own <see cref="MyTask"/> type.
+        /// </summary>
+        protected SearchTask(MyTask task) : base(task)
+        {
+            CommonParameters = new CommonParameters();
+
+            SearchParameters = new SearchParameters();
+        }
+
+        public virtual SearchParameters SearchParameters { get; set; }
+
+        /// <summary>The input SDRF this search reads: the task's own, else the run's (<see cref="SdrfForRun.InputSdrfPathFor"/>).</summary>
+        private string InputSdrfPathForRun => SdrfForRun.InputSdrfPathFor(SearchParameters, RunSdrf);
+
+        /// <summary>Whether this search writes its own SDRF (<see cref="SdrfForRun.WritesSdrfFor"/>).</summary>
+        private bool WritesSdrfForRun => SdrfForRun.WritesSdrfFor(SearchParameters, RunSdrf);
 
         /// <summary>
         /// Builds the precursor search mode for a <see cref="MassDiffAcceptorType"/>.
@@ -156,6 +173,15 @@ namespace TaskLayer
             SearchParameters.MassDiffAcceptorType = LegacyMostAbundantEquivalent;
         }
 
+        /// <summary>
+        /// When the search's identification filter is held to 1 or more, which keeps every match, the sentence saying so;
+        /// null otherwise.
+        /// </summary>
+        internal static string FilterKeepsEveryMatch(CommonParameters commonParameters) =>
+            commonParameters.FilterThreshold >= 1
+                ? $"This search filters by {EngineLayer.SpectrumMatch.FilteredPsms.Describe(commonParameters)}, which keeps every match."
+                : null;
+
         // Compiled optimized from the start. This method runs once per search, so the runtime would otherwise run it as
         // unoptimized code, which keeps every local alive until it is overwritten: each searched file's scans, matches and
         // search engine then stayed reachable through the rest of the run, about 0.6 GB per file on a TMT11 .raw file. It
@@ -172,6 +198,12 @@ namespace TaskLayer
             // a gap named up front can still be fixed cheaply, whereas one named after a three-hour
             // search cannot. This warns; it does not refuse the run.
             WarnAboutSdrfGaps(currentRawFileList);
+
+            // A filter at 1 is allowed, but it keeps every match: say so before the search, and in results.txt
+            if (FilterKeepsEveryMatch(CommonParameters) is string keepsEveryMatch)
+            {
+                Warn(keepsEveryMatch);
+            }
 
             MyFileManager myFileManager = new MyFileManager(SearchParameters.DisposeOfFileWhenDone);
             var fileSpecificCommonParams = fileSettingsList.Select((b, i) => SetAllFileSpecificCommonParams(CommonParameters, b, currentRawFileList[i]));
@@ -251,7 +283,7 @@ namespace TaskLayer
             // write prose settings
             ProseCreatedWhileRunning.Append("The following search settings were used: ");
             ProseCreatedWhileRunning.Append($"{GlobalVariables.AnalyteType.GetDigestionAgentLabel()} = " + CommonParameters.DigestionParams.DigestionAgent + "; ");
-            ProseCreatedWhileRunning.Append($"search for truncated {GlobalVariables.AnalyteType.GetBioPolymerLabel().ToLower()} and proteolysis products = " + CommonParameters.AddTruncations + "; ");
+            ProseCreatedWhileRunning.Append($"truncation search for N- and C-terminally truncated {GlobalVariables.AnalyteType.GetBioPolymerLabel().ToLower()} = " + CommonParameters.AddTruncations + "; ");
             ProseCreatedWhileRunning.Append("maximum missed cleavages = " + CommonParameters.DigestionParams.MaxMissedCleavages + "; ");
             ProseCreatedWhileRunning.Append($"minimum {GlobalVariables.AnalyteType.GetUniqueFormLabel().ToLower()} length = " + CommonParameters.DigestionParams.MinLength + "; ");
             ProseCreatedWhileRunning.Append(CommonParameters.DigestionParams.MaxLength == int.MaxValue ?
@@ -291,6 +323,9 @@ namespace TaskLayer
             Dictionary<string, int[]> numMs2SpectraPerFile = new Dictionary<string, int[]>(); // key is filename, value is an int array of length 2, where the first element is the number of MS2 spectra in the file, and the second element is the number of different deconvoluted precursors assigned to those scans
             bool collectedDigestionInformation = false;
             IDictionary<(string Accession, string BaseSequence), int> digestionCountDictionary = null;
+            // a Classic search digests the whole database for every file; keep the products for the next file
+            ClassicSearchDigestionCache digestionCache = null;
+            bool digestionCacheDecided = false;
             int numNotches = 0;
             for (int spectraFileIndex = 0; spectraFileIndex < currentRawFileList.Count; spectraFileIndex++)
             {
@@ -417,13 +452,22 @@ namespace TaskLayer
 
                         lock (indexLock)
                         {
-                            GenerateIndexes(indexEngine, dbFilenameList, ref peptideIndex, ref fragmentIndex, ref precursorIndex, bioPolymerList, taskId);
+                            // the cache is written while this partition is searched; the next lookup, for the next file or partition, waits for it
+                            GenerateIndexes(indexEngine, dbFilenameList, ref peptideIndex, ref fragmentIndex, ref precursorIndex, bioPolymerList, taskId,
+                                writeCacheInBackground: true);
                         }
 
                         Status("Searching files...", taskId);
 
                         new ModernSearchEngine(fileSpecificPsms, arrayOfMs2ScansSortedByMass, peptideIndex, fragmentIndex, currentPartition,
                             indexParams, this.FileSpecificParameters, massDiffAcceptor, SearchParameters.MaximumMassThatFragmentIonScoreIsDoubled, thisId).Run();
+
+                        // Searched: let the index go. These locals are passed by ref, and a local whose address is taken is reported live
+                        // for the whole method, which goes on to post-search, so the last index would be walked by every full collection
+                        // PEP's training forces: 9.6 GB reachable at PEP for the bottom-up nightly, against 0.8 GB when let go.
+                        peptideIndex = null;
+                        fragmentIndex = null;
+                        precursorIndex = null;
 
                         ReportProgress(new ProgressEventArgs(100, "Done with search " + (currentPartition + 1) + "/" + indexParams.TotalPartitions + "!", thisId));
                         if (GlobalVariables.StopLoops) { break; }
@@ -518,6 +562,11 @@ namespace TaskLayer
                                 precursorIndex, currentPartition, indexParams, this.FileSpecificParameters, variableModifications, massDiffAcceptor,
                                 SearchParameters.MaximumMassThatFragmentIonScoreIsDoubled, thisId).Run();
 
+                            // searched: let the index go before post-search (passed by ref, so reported live otherwise; see the Modern loop)
+                            peptideIndex = null;
+                            fragmentIndex = null;
+                            precursorIndex = null;
+
                             ReportProgress(new ProgressEventArgs(100, "Done with search " + (currentPartition + 1) + "/" + indexParams.TotalPartitions + "!", thisId));
                             if (GlobalVariables.StopLoops) { break; }
                         }
@@ -555,8 +604,17 @@ namespace TaskLayer
                 else
                 {
                     Status("Starting search...", thisId);
+                    if (!digestionCacheDecided)
+                    {
+                        digestionCacheDecided = true;
+                        digestionCache = spectralLibrary == null
+                            ? ClassicSearchDigestionCache.Create(bioPolymerList, combinedParams.DigestionParams, fixedModifications, variableModifications,
+                                currentRawFileList.Count, SearchParameters.SilacLabels, SearchParameters.StartTurnoverLabel, SearchParameters.EndTurnoverLabel)
+                            : null;
+                    }
                     var newClassicSearchEngine = new ClassicSearchEngine(fileSpecificPsms, arrayOfMs2ScansSortedByMass, variableModifications, fixedModifications, SearchParameters.SilacLabels,
-                       SearchParameters.StartTurnoverLabel, SearchParameters.EndTurnoverLabel, bioPolymerList, massDiffAcceptor, combinedParams, this.FileSpecificParameters, spectralLibrary, thisId, SearchParameters.WriteSpectralLibrary, SearchParameters.WriteDigestionProductCountFile);
+                       SearchParameters.StartTurnoverLabel, SearchParameters.EndTurnoverLabel, bioPolymerList, massDiffAcceptor, combinedParams, this.FileSpecificParameters, spectralLibrary, thisId, SearchParameters.WriteSpectralLibrary, SearchParameters.WriteDigestionProductCountFile,
+                       digestionCache);
                     var result = newClassicSearchEngine.Run();
 
                     // The same proteins (all of them) get digested with each classic search engine, therefor we only need to calculate this for the first file that runs
@@ -594,6 +652,15 @@ namespace TaskLayer
                 ReportProgress(new ProgressEventArgs(completedFiles / currentRawFileList.Count, "Searching...", new List<string> { taskId, "Individual Spectra Files" }));
             }
 
+            // The modern search's last index cache may still be being written. Nothing from here on reads it, so the write goes on
+            // through post-search and is finished when the task ends (below); only the index kept for the next file is let go.
+            LetGoOfIndexBeingCached();
+
+            // the searches are done: let the kept digestion products go before post-search analysis and PEP (Release, because
+            // this method's frame may keep the cache object itself reachable until the task ends)
+            digestionCache?.Release();
+            digestionCache = null;
+
             if (spectralLibrary != null && SearchParameters.UpdateSpectralLibrary == false)
             {
                 spectralLibrary.CloseConnections();
@@ -623,6 +690,7 @@ namespace TaskLayer
                 ListOfDigestionParams = [.. fileSpecificCommonParams.Select(p => p.DigestionParams)],
                 CurrentRawFileList = currentRawFileList,
                 AcquiredSpectraFiles = AcquiredSpectraFiles,
+                RunSdrf = RunSdrf,
                 InstrumentModelsByFile = instrumentModelsByFile,
                 MyFileManager = myFileManager,
                 NumNotches = numNotches,
@@ -641,18 +709,21 @@ namespace TaskLayer
                 CommonParameters = CommonParameters,
                 DigestionCountDictionary = digestionCountDictionary
             };
+            // if post-search fails, RunTask still ends the cache write before the task does
             MyTaskResults postSearchResults = postProcessing.Run();
 
-            // Hand the resolved, FDR'd PSM set to a downstream TruncationSearchTask via the shared
-            // in-memory task-chain context (decision #1). The consumer dedups to proteoform level, applies
-            // its own permissive parent filter, and null-filters as it goes — AllSpectralMatches is assembled
-            // from fixed-length per-file arrays that hold null slots for unmatched scans — so deposit the
-            // list as-is rather than allocating a filtered copy of it. The context is null (and this a
-            // no-op) unless the run list actually contains a consumer, and the runner clears it once that
-            // consumer has run.
-            TaskChainContext?.Deposit(taskId, parameters.AllSpectralMatches);
-            // Its CommonParameters ride along so the consumer can warn when its own settings disagree.
-            TaskChainContext?.Deposit(TaskChainContext.CommonParametersKey(taskId), CommonParameters);
+            // The cache is complete for the next task, which looks for it, and a failed write fails the task here, with its own
+            // exception, after the results are written rather than before them. On a hard disk the write of a mammalian index
+            // outlasted the searches of a two-file run: post-search waited 40 s for it on the bottom-up nightly's files.
+            FinishWritingIndexCache();
+
+            // AddTruncations runs the truncation search (TruncationSearch.cs) on this search's resolved, FDR'd matches, into
+            // this folder. Nucleic acid searches never had truncations, so for them the flag still does nothing.
+            if (CommonParameters.AddTruncations && GlobalVariables.AnalyteType != AnalyteType.Oligo)
+            {
+                Status("Searching for truncations...", taskId);
+                RunTruncationSearch(parameters.AllSpectralMatches, OutputFolder, currentRawFileList, taskId, fileSettingsList, fixedModifications);
+            }
 
             return postSearchResults;
         }
@@ -673,7 +744,7 @@ namespace TaskLayer
         /// </summary>
         private void WarnAboutSdrfGaps(List<string> currentRawFileList)
         {
-            if (!SearchParameters.WriteSdrf || currentRawFileList is null || currentRawFileList.Count == 0)
+            if (!WritesSdrfForRun || currentRawFileList is null || currentRawFileList.Count == 0)
                 return;
 
             // First, and in its own method, so that no branch below can skip it. A branch that returns
@@ -688,10 +759,17 @@ namespace TaskLayer
             // written one row per channel from it. ExperimentalDesign.tsv is not consulted, so its
             // absence is not a gap worth naming. No early return: a check added below this branch
             // has to run for isobaric searches too (#2817 review: one did not).
+            var channelFiles = new Dictionary<string, TmtFileInfo>(StringComparer.OrdinalIgnoreCase);
+            IsobaricMassTagType? tagType = null;
             if (SearchParameters.DoMultiplexQuantification)
-                WarnAboutIsobaricSdrfGaps(designDirectory, currentRawFileList);
+                channelFiles = WarnAboutIsobaricSdrfGaps(designDirectory, currentRawFileList, out tagType);
             else
                 WarnAboutLabelFreeSdrfGaps(designDirectory, currentRawFileList);
+
+            // An input SDRF governs label-free and isobaric searches alike (sdrf D50). After the branch, because which of
+            // its rows are copied depends on which files get channel rows.
+            if (!string.IsNullOrWhiteSpace(InputSdrfPathForRun))
+                WarnAboutInputSdrf(currentRawFileList, channelFiles, tagType);
         }
 
         /// <summary>
@@ -701,8 +779,17 @@ namespace TaskLayer
         private void WarnAboutLabelFreeSdrfGaps(string designDirectory, List<string> currentRawFileList)
         {
             string designPath = Path.Combine(designDirectory, GlobalVariables.ExperimentalDesignFileName);
+            bool sampleColumnsCopied = !string.IsNullOrWhiteSpace(InputSdrfPathForRun);
 
-            if (!File.Exists(designPath))
+            if (!File.Exists(designPath) && sampleColumnsCopied)
+            {
+                // The input SDRF gives the sample columns, conditions and biological replicates included; the design
+                // would give only the technical replicate and fraction (QuantProject 037 B4).
+                Warn("SDRF output is on with an input SDRF, but there is no " + GlobalVariables.ExperimentalDesignFileName +
+                     " beside the spectra files (" + designPath + "). The sample columns will be copied from the input " +
+                     "SDRF; technical replicate and fraction will say 'not available'.");
+            }
+            else if (!File.Exists(designPath))
             {
                 Warn("SDRF output is on, but there is no " + GlobalVariables.ExperimentalDesignFileName +
                      " beside the spectra files (" + designPath + "). The search parameters will be " +
@@ -716,14 +803,16 @@ namespace TaskLayer
                     ExperimentalDesign.ReadExperimentalDesign(designPath, currentRawFileList, out var designErrors);
                     if (designErrors.Any())
                         Warn("SDRF output is on, but " + GlobalVariables.ExperimentalDesignFileName +
-                             " cannot be used as it stands, so the SDRF will describe the search only: " +
+                             " cannot be used as it stands, so the SDRF will " +
+                             (sampleColumnsCopied ? "give no technical replicates or fractions: " : "describe the search only: ") +
                              string.Join("; ", designErrors));
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
                     Warn("SDRF output is on, but " + GlobalVariables.ExperimentalDesignFileName +
                          " could not be read before the search (" + e.Message + "). If it is still " +
-                         "unreadable when the SDRF is written, the SDRF will describe the search only.");
+                         "unreadable when the SDRF is written, the SDRF will " +
+                         (sampleColumnsCopied ? "give no technical replicates or fractions." : "describe the search only."));
                 }
             }
 
@@ -742,63 +831,137 @@ namespace TaskLayer
         /// <summary>
         /// The isobaric half of <see cref="WarnAboutSdrfGaps"/>. Without a usable TmtDesign.txt the
         /// SDRF falls back to one row per file with no channel or sample, which is worth knowing
-        /// before a long TMT search rather than after it.
+        /// before a long TMT search rather than after it. Returns the files the SDRF writes channel rows for, keyed by
+        /// full path as the writer keys them, with the tag type; every other file is described once.
         /// </summary>
-        private void WarnAboutIsobaricSdrfGaps(string designDirectory, List<string> currentRawFileList)
+        private Dictionary<string, TmtFileInfo> WarnAboutIsobaricSdrfGaps(string designDirectory,
+            List<string> currentRawFileList, out IsobaricMassTagType? tagType)
         {
             string tmtDesignPath = Path.Combine(designDirectory, GlobalVariables.TmtExperimentalDesignFileName);
+            var channelFiles = new Dictionary<string, TmtFileInfo>(StringComparer.OrdinalIgnoreCase);
+            tagType = null;
+
+            // Not with an input SDRF: its source names are copied, not built from the design's sample names, so no
+            // name is scoped to its plex or channel and no made-up name is numbered. And a file described once then
+            // takes one input row, so an input written a row per channel is refused (QuantProject 067 R1), which
+            // WarnAboutInputSdrf names file by file.
+            bool sourceNamesCopied = !string.IsNullOrWhiteSpace(InputSdrfPathForRun);
+            string describedOnce = sourceNamesCopied
+                ? "the SDRF can describe each file only once, by one row of the input SDRF; an input with a row per " +
+                  "channel is refused, and no " + PostSearchAnalysisTask.SdrfFileName + " is then written"
+                : "the SDRF will describe each file once, without its channels or samples";
 
             if (!File.Exists(tmtDesignPath))
             {
                 Warn("SDRF output is on for an isobaric search, but there is no " +
                      GlobalVariables.TmtExperimentalDesignFileName + " beside the spectra files (" + tmtDesignPath +
-                     "). The SDRF will describe each file once, without its channels or samples.");
-                return;
+                     "), so " + describedOnce + ".");
+                return channelFiles;
             }
 
             var files = TmtExperimentalDesign.Read(tmtDesignPath, currentRawFileList, out var designErrors);
             if (designErrors.Any())
             {
                 Warn("SDRF output is on, but " + GlobalVariables.TmtExperimentalDesignFileName +
-                     " cannot be used as it stands, so the SDRF will describe each file once, without its " +
-                     "channels or samples: " + string.Join("; ", designErrors));
-                return;
+                     " cannot be used as it stands, so " + describedOnce + ": " + string.Join("; ", designErrors));
+                return channelFiles;
             }
 
-            IsobaricMassTagType? tagType = IsobaricMassTag.TryGetTagType(SearchParameters.MultiplexModId, out var type)
-                ? type
-                : null;
-            if (tagType is null)
+            if (!IsobaricMassTag.TryGetTagType(SearchParameters.MultiplexModId, out var type))
             {
                 Warn("SDRF output is on, but the multiplex label '" + SearchParameters.MultiplexModId + "' is not " +
-                     "an isobaric tag MetaMorpheus recognises, so the SDRF will describe each file once, without " +
-                     "its channels or samples.");
-                return;
+                     "an isobaric tag MetaMorpheus recognises, so " + describedOnce + ".");
+                return channelFiles;
             }
+            tagType = type;
 
             // The gate the SDRF writer applies file by file: no PRIDE channel terms (DiLeu), a plex with no
             // annotated channels, or a channel off the searched plex.
             var reasons = files
-                .Select(f => PostSearchAnalysisTask.ChannelRowsUnusableReason(f, tagType.Value))
+                .Select(f => PostSearchAnalysisTask.ChannelRowsUnusableReason(f, type))
                 .Where(r => r is not null)
                 .Distinct()
                 .ToList();
             if (reasons.Any())
-                Warn("SDRF output is on, but the SDRF will describe these files once, without their channels or " +
-                     "samples: " + string.Join("; ", reasons) + ".");
+                Warn("SDRF output is on, but " + (sourceNamesCopied
+                         ? "the SDRF can describe these files only once, by one row of the input SDRF each"
+                         : "the SDRF will describe these files once, without their channels or samples") +
+                     ": " + string.Join("; ", reasons) + ".");
 
             var usableFiles = files
-                .Where(f => PostSearchAnalysisTask.ChannelRowsUnusableReason(f, tagType.Value) is null)
+                .Where(f => PostSearchAnalysisTask.ChannelRowsUnusableReason(f, type) is null)
                 .ToList();
+            foreach (var file in usableFiles)
+                channelFiles[Path.GetFullPath(file.FullFilePathWithExtension)] = file;
+
             var reusedSampleNames = PostSearchAnalysisTask.SampleNamesReusedForDifferentSamples(usableFiles);
-            if (reusedSampleNames.Any())
+            if (reusedSampleNames.Any() && !sourceNamesCopied)
                 Warn("SDRF output is on. " + PostSearchAnalysisTask.ReusedSampleNamesWarning(reusedSampleNames,
                     PostSearchAnalysisTask.SampleNamesRepeatedWithinAPlex(usableFiles)));
 
             PostSearchAnalysisTask.IsobaricSourceNames(usableFiles,
                 files.Except(usableFiles).Select(f => f.FullFilePathWithExtension).ToList(), out var numbered);
-            if (numbered.Any())
+            if (numbered.Any() && !sourceNamesCopied)
                 Warn("SDRF output is on. " + PostSearchAnalysisTask.NumberedSourceNamesWarning(numbered));
+
+            return channelFiles;
+        }
+
+        /// <summary>
+        /// The input SDRF half of <see cref="WarnAboutSdrfGaps"/> (sdrf D50). The writer copies each searched file's
+        /// sample columns from the input SDRF, and writes no SDRF when it cannot: the input is unreadable, a searched
+        /// file has no row in it, a file described once has several (an input with a row per channel, when the channels
+        /// cannot be written), a channel has none or several, or a row to be copied has a blank sample fact, which
+        /// mzLib's builder refuses. Each is named here, cell by cell, while it can still be fixed (QuantProject 037 B4,
+        /// 054 B7, 067 R1). Only the rows the writer will copy are checked for blanks (067 R3): those of the searched
+        /// files, and of those only the annotated channels' (<paramref name="channelFiles"/>).
+        /// </summary>
+        private void WarnAboutInputSdrf(List<string> currentRawFileList,
+            IReadOnlyDictionary<string, TmtFileInfo> channelFiles, IsobaricMassTagType? tagType)
+        {
+            string path = InputSdrfPathForRun.Trim();
+            string consequence = "so no " + PostSearchAnalysisTask.SdrfFileName + " will be written";
+
+            SdrfSearchScoping scope;
+            List<string> problems;
+            List<string> blanks;
+            try
+            {
+                scope = SdrfSearchScope.Restrict(PostSearchAnalysisTask.OpenInputSdrf(path), currentRawFileList,
+                    PostSearchAnalysisTask.AcquiredFileNames(currentRawFileList, AcquiredSpectraFiles));
+                // The writer's own rule, so this names what the writer will refuse, in its words.
+                problems = PostSearchAnalysisTask.InputSdrfJoinProblems(scope);
+                blanks = PostSearchAnalysisTask.InputRowsToCopy(scope, currentRawFileList, channelFiles, tagType, problems)
+                    .SelectMany(row => BlankSampleFacts(scope.Document, row))
+                    .ToList();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or MzLibException or ArgumentException)
+            {
+                Warn($"SDRF output is on, but the input SDRF {path} cannot be read ({e.Message}), {consequence}.");
+                return;
+            }
+
+            if (problems.Any())
+                Warn($"SDRF output is on, but the input SDRF {path} cannot describe this search, {consequence}: " +
+                     string.Join("; ", problems) + ".");
+
+            if (blanks.Any())
+                Warn($"SDRF output is on, but these sample facts are blank in the input SDRF {path}, {consequence} until " +
+                     "they are filled with a value or a reserved word such as 'not available' (a blank comment[...] is " +
+                     "written blank): " + string.Join("; ", blanks) + ".");
+        }
+
+        /// <summary>
+        /// The blank sample facts of one input row, each as <c>file ('source name'): column</c>. The copied cells are
+        /// <see cref="SdrfSampleCopy"/>'s to choose; of those, mzLib's builder refuses a blank in any but a
+        /// comment[...] column, which it writes blank.
+        /// </summary>
+        private static IEnumerable<string> BlankSampleFacts(SdrfDocument scoped, SdrfRow row)
+        {
+            var copy = SdrfSampleCopy.FromRow(scoped, row);
+            return copy.Cells
+                .Where(c => string.IsNullOrWhiteSpace(c.Value) && !c.Key.StartsWith("comment[", StringComparison.Ordinal))
+                .Select(c => $"{row["comment[searched data file]"]} ('{copy.SourceName}'): {c.Key}");
         }
 
         /// <summary>
@@ -886,56 +1049,71 @@ namespace TaskLayer
 
         public static void MatchInternalFragmentIons(SpectralMatch[] fileSpecificPsms, Ms2ScanWithSpecificMass[] arrayOfMs2ScansSortedByMass, CommonParameters combinedParams, int minInternalFragmentLength)
         {
-            //for each PSM with an ID
-            for (int index = 0; index < fileSpecificPsms.Length; index++)
+            if (fileSpecificPsms.Length == 0)
             {
-                SpectralMatch psm = fileSpecificPsms[index];
-                if (psm != null && psm.BestMatchingBioPolymersWithSetMods.Count() > 0)
+                return;
+            }
+
+            // Each PSM is independent: it reads its own scan and the peptides (shared between PSMs, but only read here),
+            // and writes only its own hypotheses and their matched-ion lists. Small ranges, because the array is sorted
+            // by precursor mass and a PSM costs roughly the square of its sequence length, so a few large ranges would
+            // leave the heaviest end of the array to one thread.
+            Parallel.ForEach(Partitioner.Create(0, fileSpecificPsms.Length, 16),
+                new ParallelOptions { MaxDegreeOfParallelism = combinedParams.MaxThreadsToUsePerFile },
+                range =>
                 {
-                    //Get the scan
-                    Ms2ScanWithSpecificMass scanForThisPsm = arrayOfMs2ScansSortedByMass[index];
-                    DissociationType dissociationType = combinedParams.DissociationType == DissociationType.Autodetect ?
-                    scanForThisPsm.TheScan.DissociationType.Value : combinedParams.DissociationType;
-
-                    //Get the theoretical peptides
-                    List<int> notches = new List<int>();
-                    var ambiguousPeptides = psm.BestMatchingBioPolymersWithSetMods.ToList();
-
-                    //get matched ions for each peptide
-                    List<List<MatchedFragmentIon>> matchedIonsForAllAmbiguousPeptides = new List<List<MatchedFragmentIon>>();
                     List<Product> internalFragments = new List<Product>();
-                    foreach (IBioPolymerWithSetMods peptide in ambiguousPeptides.Select(p => p.SpecificBioPolymer))
+                    for (int index = range.Item1; index < range.Item2; index++)
                     {
-                        internalFragments.Clear();
-                        peptide.FragmentInternally(dissociationType, minInternalFragmentLength, internalFragments);
-                        //TODO: currently, internal and terminal ions can match to the same observed peaks (much like how b- and y-ions can match to the same peaks). Investigate if we should change that...                        
-                        matchedIonsForAllAmbiguousPeptides.Add(MetaMorpheusEngine.MatchFragmentIons(scanForThisPsm, internalFragments, combinedParams));
+                        MatchInternalFragmentIons(fileSpecificPsms[index], arrayOfMs2ScansSortedByMass[index], combinedParams, minInternalFragmentLength, internalFragments);
                     }
+                });
+        }
 
-                    //Find the max number of matched ions
-                    int maxNumMatchedIons = matchedIonsForAllAmbiguousPeptides.Max(x => x.Count);
+        private static void MatchInternalFragmentIons(SpectralMatch psm, Ms2ScanWithSpecificMass scanForThisPsm, CommonParameters combinedParams, int minInternalFragmentLength, List<Product> internalFragments)
+        {
+            //for each PSM with an ID
+            if (psm != null && psm.BestMatchingBioPolymersWithSetMods.Count() > 0)
+            {
+                DissociationType dissociationType = combinedParams.DissociationType == DissociationType.Autodetect ?
+                scanForThisPsm.TheScan.DissociationType.Value : combinedParams.DissociationType;
 
-                    //remove peptides if they have fewer than max-1 matched ions, thus requiring at least two internal ions to disambiguate an ID
-                    //if not removed, then add the matched internal ions
-                    HashSet<IBioPolymerWithSetMods> PeptidesToMatchingInternalFragments = new HashSet<IBioPolymerWithSetMods>();
-                    for (int peptideIndex = 0; peptideIndex < ambiguousPeptides.Count; peptideIndex++)
+                //Get the theoretical peptides
+                var ambiguousPeptides = psm.BestMatchingBioPolymersWithSetMods.ToList();
+
+                //get matched ions for each peptide
+                List<List<MatchedFragmentIon>> matchedIonsForAllAmbiguousPeptides = new List<List<MatchedFragmentIon>>();
+                foreach (IBioPolymerWithSetMods peptide in ambiguousPeptides.Select(p => p.SpecificBioPolymer))
+                {
+                    internalFragments.Clear();
+                    peptide.FragmentInternally(dissociationType, minInternalFragmentLength, internalFragments);
+                    //TODO: currently, internal and terminal ions can match to the same observed peaks (much like how b- and y-ions can match to the same peaks). Investigate if we should change that...
+                    matchedIonsForAllAmbiguousPeptides.Add(MetaMorpheusEngine.MatchFragmentIons(scanForThisPsm, internalFragments, combinedParams));
+                }
+
+                //Find the max number of matched ions
+                int maxNumMatchedIons = matchedIonsForAllAmbiguousPeptides.Max(x => x.Count);
+
+                //remove peptides if they have fewer than max-1 matched ions, thus requiring at least two internal ions to disambiguate an ID
+                //if not removed, then add the matched internal ions
+                HashSet<IBioPolymerWithSetMods> PeptidesToMatchingInternalFragments = new HashSet<IBioPolymerWithSetMods>();
+                for (int peptideIndex = 0; peptideIndex < ambiguousPeptides.Count; peptideIndex++)
+                {
+                    var thisPeptide = ambiguousPeptides[peptideIndex];
+                    //if we should remove the theoretical, remove it
+                    if (matchedIonsForAllAmbiguousPeptides[peptideIndex].Count + 1 < maxNumMatchedIons)
                     {
-                        var thisPeptide = ambiguousPeptides[peptideIndex];
-                        //if we should remove the theoretical, remove it
-                        if (matchedIonsForAllAmbiguousPeptides[peptideIndex].Count + 1 < maxNumMatchedIons)
+                        psm.RemoveThisAmbiguousPeptide(thisPeptide);
+                    }
+                    // otherwise add the matched internal ions to the total ions
+                    else
+                    {
+                        IBioPolymerWithSetMods currentPwsm = thisPeptide.SpecificBioPolymer;
+                        //check that we haven't already added the matched ions for this peptide
+                        if (!PeptidesToMatchingInternalFragments.Contains(currentPwsm))
                         {
-                            psm.RemoveThisAmbiguousPeptide(thisPeptide);
-                        }
-                        // otherwise add the matched internal ions to the total ions
-                        else
-                        {
-                            IBioPolymerWithSetMods currentPwsm = thisPeptide.SpecificBioPolymer;
-                            //check that we haven't already added the matched ions for this peptide
-                            if (!PeptidesToMatchingInternalFragments.Contains(currentPwsm))
-                            {
-                                PeptidesToMatchingInternalFragments.Add(currentPwsm); //record that we've seen this peptide
-                                thisPeptide.MatchedIons.AddRange(matchedIonsForAllAmbiguousPeptides[peptideIndex]); //add the matched ions
-                            }
+                            PeptidesToMatchingInternalFragments.Add(currentPwsm); //record that we've seen this peptide
+                            thisPeptide.MatchedIons.AddRange(matchedIonsForAllAmbiguousPeptides[peptideIndex]); //add the matched ions
                         }
                     }
                 }
