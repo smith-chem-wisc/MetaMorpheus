@@ -1,5 +1,6 @@
 ﻿using System.Collections.Generic;
 using GuiFunctions;
+using GuiFunctions.Util;
 
 namespace MetaMorpheusGUI
 {
@@ -50,6 +51,7 @@ namespace MetaMorpheusGUI
                         "\t-Use '60' for 'Deconvolution Max Assumed Charge State'\n" +
                         "\t-Uncheck 'Trim MS2 Peaks'\n" +
                         "\t-Uncheck all variable mods (Please use a GPTMD database instead)\n" +
+                        "\t-" + TaskWindowIdentificationFilter.TopDownRecommendedSentence(GuiGlobalParamsViewModel.Instance.IsRnaMode) + "\n" +
                         "\t-GPTMD TASK ONLY: Search for only acetylation, phosphorylation, and oxidation of M\n" +
                         "\t-SEARCH TASK ONLY: Check 'No Quantification'\n" +
                         "\t-SEARCH TASK ONLY: Check '1, 2, or 3 Missed Monoisotopic Peaks'\n" +

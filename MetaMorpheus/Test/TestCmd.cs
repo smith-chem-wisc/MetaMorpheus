@@ -519,7 +519,7 @@ namespace Test
                 {
                     "CalibrationTask.toml", "GptmdTask.toml", "SearchTask.toml",
                     "XLSearchTask.toml", "GlycoSearchTask.toml", "AveragingTask.toml",
-                    "TruncationSearchTask.toml"
+                    "ParallelSearchTask.toml", "DiaLibrarySearchTask.toml"
                 };
 
                 foreach (string name in expected)
@@ -1380,6 +1380,174 @@ namespace Test
             Assert.That(written.ToString(), Does.Contain("Searched file 'stray.raw' has no SDRF row"));
         }
 
+        /// <summary>Renames the empty spectra files a test SDRF helper wrote, so the search reads another name than the SDRF gives.</summary>
+        private static void RenameSpectra(string data, params (string From, string To)[] renames)
+        {
+            foreach (var (from, to) in renames)
+            {
+                File.Move(Path.Combine(data, from), Path.Combine(data, to));
+            }
+        }
+
+        /// <summary>
+        /// QP-S35: --sdrfDesign joins the -s files to the SDRF's rows with mzLib's SdrfSearchScope before reading the
+        /// design, so an SDRF naming the acquired X.raw is read for a search of X.mzML, or of the X-calib.mzML or
+        /// X-averaged.mzML an earlier MetaMorpheus run wrote. Refused before ("has no SDRF row"). The design names the
+        /// searched files, and MetaMorpheus reads it back for them. Nothing was set aside, so nothing more is printed.
+        /// </summary>
+        [TestCase(".mzML")]
+        [TestCase("-calib.mzML")]
+        [TestCase("-averaged.mzML")]
+        [TestCase("-calib-averaged.mzML")]
+        public static void TestSdrfDesignReadsAnSdrfNamingTheRawFileForASearchOfItsMzml(string searchedSuffix)
+        {
+            var (sdrf, data) = WriteLabelFreeSdrf(("a1.raw", "WT", "DMSO", 1, 1), ("b1.raw", "KO", "DMSO", 1, 1));
+            RenameSpectra(data, ("a1.raw", "a1" + searchedSuffix), ("b1.raw", "b1" + searchedSuffix));
+            var settings = SdrfDesignSettings(sdrf, data, "genotype");
+
+            var written = new StringWriter();
+
+            Assert.That(Program.WriteDesignFromSdrf(settings, written), Is.EqualTo(0), written.ToString());
+            var searched = settings.Spectra.Select(Path.GetFullPath).ToList();
+            var readBack = ExperimentalDesign.ReadExperimentalDesign(
+                Path.Combine(data, GlobalVariables.ExperimentalDesignFileName), searched, out var errors);
+            Assert.That(errors, Is.Empty);
+            Assert.That(readBack.Select(f => (f.FilenameWithoutExtension, f.Condition)),
+                Is.EquivalentTo(new[] { ("a1" + Path.GetFileNameWithoutExtension(searchedSuffix), "WT"), ("b1" + Path.GetFileNameWithoutExtension(searchedSuffix), "KO") }));
+            Assert.That(written.ToString(), Does.Not.Contain("SdrfSearchScope"), "with nothing set aside, the join prints nothing");
+            Assert.That(Program.ResolveExperimentalDesign(data, searched, normalizationRequested: true, reportToConsole: false), Is.EqualTo(0));
+        }
+
+        /// <summary>
+        /// What the join could not place is printed with the design report, SharedStem first: it means one search file
+        /// whose rows name two different acquired files, which only the depositor can resolve. Only the lists that
+        /// have entries are printed, and the report's line numbers are the SDRF file's own (mzLib #1583).
+        /// </summary>
+        [Test]
+        public static void TestSdrfDesignPrintsWhatTheJoinSetAsideSharedStemFirst()
+        {
+            // a1 is listed twice, as a1.raw and as a1.mzML (PXD001587's pattern); z9.raw is not searched; stray has no row.
+            var (sdrf, data) = WriteLabelFreeSdrf(
+                ("a1.raw", "WT", "DMSO", 1, 1), ("z9.raw", "WT", "DMSO", 2, 1), ("a1.mzML", "WT", "DMSO", 1, 1));
+            File.Delete(Path.Combine(data, "a1.raw"));
+            File.Delete(Path.Combine(data, "z9.raw"));
+            File.WriteAllText(Path.Combine(data, "stray.mzML"), string.Empty);
+            var settings = SdrfDesignSettings(sdrf, data, "genotype");
+
+            var written = new StringWriter();
+
+            Assert.That(Program.WriteDesignFromSdrf(settings, written), Is.EqualTo(5), written.ToString());
+            var lines = written.ToString().Split(Environment.NewLine).ToList();
+            int sharedStem = lines.FindIndex(l => l.Contains("SharedStem") && l.EndsWith("a1.mzML: a1.raw, a1.mzML"));
+            int withoutRow = lines.FindIndex(l => l.Contains("SearchedWithoutRow") && l.EndsWith("stray.mzML"));
+            int dropped = lines.FindIndex(l => l.Contains("DroppedDataFiles") && l.EndsWith("z9.raw"));
+            int report = lines.FindIndex(l => l.StartsWith("Label-free design REFUSED"));
+            Assert.That(sharedStem, Is.GreaterThanOrEqualTo(0), written.ToString());
+            Assert.That(withoutRow, Is.GreaterThan(sharedStem), "SharedStem is printed first");
+            Assert.That(dropped, Is.GreaterThan(sharedStem), "SharedStem is printed first");
+            Assert.That(report, Is.GreaterThan(Math.Max(withoutRow, dropped)), "the join's lists come with, and before, the design report");
+            Assert.That(written.ToString(), Does.Not.Contain("Ambiguous"), "an empty list is not printed");
+            Assert.That(written.ToString(), Does.Contain("2 of 3 SDRF rows kept").And.Contain("(lines 2, 4)"),
+                "the SDRF file's own lines (a1.raw on line 2, a1.mzML on line 4), not the kept rows' count");
+            Assert.That(written.ToString(), Does.Not.Contain("On the command line"), "no refusal here names an option");
+        }
+
+        /// <summary>
+        /// An SDRF with no comment[data file] cannot be joined (SdrfSearchScope throws), so it is read as given and
+        /// refused by the design reader, which names the missing column, exactly as before the join was added.
+        /// </summary>
+        [Test]
+        public static void TestSdrfDesignWithNoDataFileColumnIsRefusedByTheReaderAsBefore()
+        {
+            var (sdrf, data) = WriteLabelFreeSdrf(("a1.raw", "WT", "DMSO", 1, 1));
+            File.WriteAllText(sdrf, File.ReadAllText(sdrf).Replace("comment[data file]", "comment[file uri]"));
+            var settings = SdrfDesignSettings(sdrf, data, "genotype");
+
+            var written = new StringWriter();
+
+            Assert.That(Program.WriteDesignFromSdrf(settings, written), Is.EqualTo(5), written.ToString());
+            Assert.That(written.ToString(), Does.Contain("The SDRF has neither 'comment[searched data file]' nor 'comment[data file]'"));
+        }
+
+        /// <summary>
+        /// An SDRF that lists each run twice, as X.raw and as X.mzML with the same sample, is refused for a search of
+        /// either name: each spectra file finds both rows (SharedStem), so the reader sees one file named by two rows.
+        /// Master read it, matching the searched name exactly. The refusal is kept, as the search-time InputSdrfPath
+        /// join refuses it too, and the SharedStem line says how to fix it (pcruzparri's review of #2949). Label-free
+        /// and TMT alike.
+        /// </summary>
+        [TestCase(false, ".mzML")]
+        [TestCase(false, ".raw")]
+        [TestCase(true, ".mzML")]
+        public static void TestSdrfDesignRefusesAnSdrfListingARunUnderTwoNamesAndSaysHowToFixIt(bool tmt, string searched)
+        {
+            string other = searched == ".raw" ? ".mzML" : ".raw";
+            var (sdrf, data) = tmt
+                ? WriteTmt6Sdrf(("a1.raw", "p1"), ("a1.mzML", "p1"))
+                : WriteLabelFreeSdrf(("a1.raw", "WT", "DMSO", 1, 1), ("a1.mzML", "WT", "DMSO", 1, 1),
+                    ("b1.raw", "KO", "DMSO", 1, 1), ("b1.mzML", "KO", "DMSO", 1, 1));
+            foreach (string file in Directory.GetFiles(data, "*" + other))
+            {
+                File.Delete(file);
+            }
+            var settings = tmt
+                ? TmtSdrfDesignSettings(sdrf, data, "TMT6", plexColumn: "comment[plex]")
+                : SdrfDesignSettings(sdrf, data, "genotype");
+
+            var written = new StringWriter();
+
+            Assert.That(Program.WriteDesignFromSdrf(settings, written), Is.EqualTo(5), written.ToString());
+            Assert.That(written.ToString(), Does.Contain("SharedStem").And.Contain("such as X.raw and X.mzML, keep one row")
+                .And.Contain("No design file was written"));
+        }
+
+        /// <summary>
+        /// A search of part of an SDRF: the reader is told how many rows the join set aside (mzLib #1583), so its note says
+        /// a gap in replicate numbers may be a sample whose file is not searched (pcruzparri's review of #2949). The design
+        /// written is the same as master's.
+        /// </summary>
+        [Test]
+        public static void TestSdrfDesignOfPartOfAnSdrfSaysAGapMayBeASampleNotSearched()
+        {
+            var (sdrf, data) = WriteLabelFreeSdrf(
+                ("r1.raw", "WT", "DMSO", 1, 1), ("r2.raw", "WT", "DMSO", 2, 1), ("r3.raw", "WT", "DMSO", 3, 1));
+            File.Delete(Path.Combine(data, "r2.raw"));
+            var settings = SdrfDesignSettings(sdrf, data, "genotype");
+
+            var written = new StringWriter();
+
+            Assert.That(Program.WriteDesignFromSdrf(settings, written), Is.EqualTo(0), written.ToString());
+            Assert.That(written.ToString(), Does.Contain("2 of 3 SDRF rows kept")
+                .And.Contain("1 SDRF row(s) were set aside because the search does not read their files, so a missing number may be a sample whose file is not searched"));
+        }
+
+        /// <summary>
+        /// When the SDRF names none of the -s files, no row is kept, and the design is refused with the join's own lists,
+        /// which point at the -s files. The reader is not handed an empty document, whose "The SDRF has no rows" would
+        /// point at the SDRF (pcruzparri's review of #2949). Label-free and TMT alike; exit 5, as before.
+        /// </summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public static void TestSdrfDesignOfFilesTheSdrfDoesNotNameIsRefusedNamingTheFiles(bool tmt)
+        {
+            var (sdrf, data) = tmt
+                ? WriteTmt6Sdrf(("a1.raw", "p1"))
+                : WriteLabelFreeSdrf(("a1.raw", "WT", "DMSO", 1, 1));
+            File.Delete(Path.Combine(data, "a1.raw"));
+            File.WriteAllText(Path.Combine(data, "other.raw"), string.Empty);
+            var settings = tmt
+                ? TmtSdrfDesignSettings(sdrf, data, "TMT6", plexColumn: "comment[plex]")
+                : SdrfDesignSettings(sdrf, data, "genotype");
+
+            var written = new StringWriter();
+
+            Assert.That(Program.WriteDesignFromSdrf(settings, written), Is.EqualTo(5), written.ToString());
+            Assert.That(written.ToString(), Does.Contain("SearchedWithoutRow: other.raw")
+                .And.Contain("No SDRF row names a searched file")
+                .And.Contain("No design file was written")
+                .And.Not.Contain("The SDRF has no rows"));
+        }
+
         [Test]
         public static void TestSdrfDesignNeverOverwritesADesignFile()
         {
@@ -1454,7 +1622,179 @@ namespace Test
             var settings = new CommandLineSettings { SdrfConditionColumns = new[] { "genotype" }, GenerateDefaultTomls = true, OutputFolder = ScratchDataDirectory };
 
             var thrown = Assert.Throws<MetaMorpheusException>(() => settings.ValidateCommandLineSettings());
-            Assert.That(thrown.Message, Is.EqualTo("--sdrfCondition is only meaningful with --sdrfDesign."));
+            Assert.That(thrown.Message, Is.EqualTo("--sdrfCondition is only meaningful with --sdrfDesign, or in a run."));
+        }
+
+        [Test]
+        public static void TestSdrfSingleConditionWithoutSdrfDesignIsRefused()
+        {
+            var settings = new CommandLineSettings { SdrfSingleCondition = "all", GenerateDefaultTomls = true, OutputFolder = ScratchDataDirectory };
+
+            var thrown = Assert.Throws<MetaMorpheusException>(() => settings.ValidateCommandLineSettings());
+            Assert.That(thrown.Message, Is.EqualTo("--sdrfSingleCondition is only meaningful with --sdrfDesign, or in a run."));
+        }
+
+        [Test]
+        public static void TestSdrfUnknownFactorIsConditionWithoutSdrfDesignIsRefused()
+        {
+            var settings = new CommandLineSettings { SdrfUnknownFactorIsCondition = true, GenerateDefaultTomls = true, OutputFolder = ScratchDataDirectory };
+
+            var thrown = Assert.Throws<MetaMorpheusException>(() => settings.ValidateCommandLineSettings());
+            Assert.That(thrown.Message, Is.EqualTo("--sdrfUnknownFactorIsCondition is only meaningful with --sdrfDesign, or in a run."));
+        }
+
+        [Test]
+        public static void TestSdrfConditionAndSdrfSingleConditionTogetherAreRefused()
+        {
+            var (sdrf, data) = WriteLabelFreeSdrf(("a1.raw", "WT", "DMSO", 1, 1));
+            var settings = new CommandLineSettings
+            {
+                SdrfDesign = sdrf,
+                _spectra = new[] { data },
+                SdrfConditionColumns = new[] { "genotype" },
+                SdrfSingleCondition = "all",
+            };
+
+            var thrown = Assert.Throws<MetaMorpheusException>(() => settings.ValidateCommandLineSettings());
+            Assert.That(thrown.Message, Does.StartWith("--sdrfCondition and --sdrfSingleCondition were both given."));
+        }
+
+        /// <summary>
+        /// In a run, an SDRF beside the spectra files makes the design (the automatic design), so the switches that say how
+        /// it is grouped, and where its plex is written, are accepted there without --sdrfDesign or --sdrfTag. More than
+        /// one plex source is still refused.
+        /// </summary>
+        [Test]
+        public static void TestSdrfGroupingAndPlexSwitchesAreAcceptedInARun()
+        {
+            var (_, data) = WriteLabelFreeSdrf(("a1.raw", "WT", "DMSO", 1, 1));
+            string task = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\Task1-SearchTaskconfig.toml");
+            string database = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\gapdh.fasta");
+            CommandLineSettings Run(Action<CommandLineSettings> set)
+            {
+                var settings = new CommandLineSettings { _spectra = new[] { data }, _tasks = new[] { task }, _databases = new[] { database }, OutputFolder = ScratchDataDirectory };
+                set(settings);
+                return settings;
+            }
+
+            Assert.DoesNotThrow(() => Run(s => s.SdrfConditionColumns = new[] { "genotype" }).ValidateCommandLineSettings());
+            Assert.DoesNotThrow(() => Run(s => s.SdrfSingleCondition = "all").ValidateCommandLineSettings());
+            Assert.DoesNotThrow(() => Run(s => s.SdrfUnknownFactorIsCondition = true).ValidateCommandLineSettings());
+            Assert.DoesNotThrow(() => Run(s => s.SdrfPlexColumn = "comment[plex]").ValidateCommandLineSettings());
+
+            var twoPlexSources = Assert.Throws<MetaMorpheusException>(() =>
+                Run(s => { s.SdrfPlexColumn = "comment[plex]"; s.SdrfSinglePlex = "P1"; }).ValidateCommandLineSettings());
+            Assert.That(twoPlexSources.Message, Does.StartWith("Give at most one of --sdrfPlexColumn, --sdrfPlexPattern and --sdrfSinglePlex"));
+        }
+
+        /// <summary>
+        /// Writes a label-free SDRF with no factor value column, and an empty spectra file for each row, into a "data"
+        /// folder. Rows are (file, organism part, biorep), one sample each.
+        /// </summary>
+        private static (string Sdrf, string Data) WriteSdrfWithoutFactorColumns(params (string File, string OrganismPart, int Biorep)[] rows)
+        {
+            string data = Path.Combine(ScratchDataDirectory, "data");
+            Directory.CreateDirectory(data);
+
+            var lines = new List<string>
+            {
+                string.Join("\t", "source name", "characteristics[organism]", "characteristics[organism part]",
+                    "characteristics[biological replicate]", "assay name", "comment[label]", "comment[fraction identifier]",
+                    "comment[technical replicate]", "comment[data file]")
+            };
+            foreach (var r in rows)
+            {
+                lines.Add(string.Join("\t", "mouse " + r.Biorep + " " + r.OrganismPart, "Mus musculus", r.OrganismPart, r.Biorep,
+                    "run " + r.File, "label free sample", 1, 1, r.File));
+                File.WriteAllText(Path.Combine(data, r.File), string.Empty);
+            }
+
+            string sdrf = Path.Combine(ScratchDataDirectory, "nofactor.sdrf.tsv");
+            File.WriteAllLines(sdrf, lines);
+            return (sdrf, data);
+        }
+
+        /// <summary>
+        /// Ruled 2026-11-11 (QP-S42 c): with no --sdrfCondition, every factor value column makes the condition, in the
+        /// SDRF's order, and the report says so. This SDRF (genotype and treatment) was refused before. MetaMorpheus
+        /// reads the design back without error, and a normalizing run's design check passes.
+        /// </summary>
+        [Test]
+        public static void TestSdrfDesignWithNoConditionNamedUsesEveryFactorColumn()
+        {
+            var (sdrf, data) = WriteLabelFreeSdrf(("wt_1.raw", "WT", "DMSO", 1, 1), ("ko_1.raw", "KO", "DMSO", 1, 1));
+            var settings = SdrfDesignSettings(sdrf, data);
+
+            var written = new StringWriter();
+
+            Assert.That(Program.WriteDesignFromSdrf(settings, written), Is.EqualTo(0), written.ToString());
+            Assert.That(written.ToString(), Does.Contain("every factor value column"));
+            var searched = settings.Spectra.Select(Path.GetFullPath).ToList();
+            var readBack = ExperimentalDesign.ReadExperimentalDesign(
+                Path.Combine(data, GlobalVariables.ExperimentalDesignFileName), searched, out var errors);
+            Assert.That(errors, Is.Empty);
+            Assert.That(readBack.Select(f => f.Condition), Is.EquivalentTo(new[] { "WT_DMSO", "KO_DMSO" }));
+            Assert.That(Program.ResolveExperimentalDesign(data, searched, normalizationRequested: true, reportToConsole: false), Is.EqualTo(0));
+        }
+
+        /// <summary>
+        /// Ruled 2026-11-11 (QP-S42 b): an SDRF with no factor value column is refused, never read as one group. The
+        /// refusal names the characteristic that differs (organism part), and the report's option is given its switch.
+        /// --sdrfSingleCondition states one group, and the design is then written and read back.
+        /// </summary>
+        [Test]
+        public static void TestSdrfDesignWithNoFactorColumnIsRefusedUnlessOneConditionIsStated()
+        {
+            var (sdrf, data) = WriteSdrfWithoutFactorColumns(("liver.raw", "liver", 1), ("heart.raw", "heart", 2));
+            string designPath = Path.Combine(data, GlobalVariables.ExperimentalDesignFileName);
+
+            var refused = new StringWriter();
+            Assert.That(Program.WriteDesignFromSdrf(SdrfDesignSettings(sdrf, data), refused), Is.EqualTo(5), refused.ToString());
+            Assert.That(refused.ToString(), Does.Contain("No condition")
+                .And.Contain("'characteristics[organism part]' (liver, heart)")
+                .And.Contain("On the command line, SingleCondition is --sdrfSingleCondition."));
+            Assert.That(File.Exists(designPath), Is.False);
+
+            var settings = new CommandLineSettings { SdrfDesign = sdrf, _spectra = new[] { data }, SdrfSingleCondition = "survey" };
+            settings.ValidateCommandLineSettings();
+            var written = new StringWriter();
+
+            Assert.That(Program.WriteDesignFromSdrf(settings, written), Is.EqualTo(0), written.ToString());
+            Assert.That(written.ToString(), Does.Contain("one condition, 'survey', as stated"));
+            var readBack = ExperimentalDesign.ReadExperimentalDesign(designPath, settings.Spectra.Select(Path.GetFullPath).ToList(), out var errors);
+            Assert.That(errors, Is.Empty);
+            Assert.That(readBack.Select(f => (f.Condition, f.BiologicalReplicate)), Is.EquivalentTo(new[] { ("survey", 0), ("survey", 1) }));
+        }
+
+        /// <summary>
+        /// Ruled 2026-11-11 (QP-S44): a file whose factor nobody stated is refused by name; with
+        /// --sdrfUnknownFactorIsCondition such files are a condition of their own, and the design is written.
+        /// </summary>
+        [Test]
+        public static void TestSdrfDesignUnknownFactorIsRefusedUnlessStatedAsItsOwnCondition()
+        {
+            var (sdrf, data) = WriteLabelFreeSdrf(("wt_1.raw", "WT", "DMSO", 1, 1), ("x_1.raw", "not available", "DMSO", 1, 1));
+
+            var refused = new StringWriter();
+            Assert.That(Program.WriteDesignFromSdrf(SdrfDesignSettings(sdrf, data, "genotype"), refused), Is.EqualTo(5), refused.ToString());
+            Assert.That(refused.ToString(), Does.Contain("'factor value[genotype]' is 'not available'")
+                .And.Contain("On the command line, UnknownFactorIsOwnCondition is --sdrfUnknownFactorIsCondition."));
+
+            var settings = new CommandLineSettings
+            {
+                SdrfDesign = sdrf,
+                _spectra = new[] { data },
+                SdrfConditionColumns = new[] { "genotype" },
+                SdrfUnknownFactorIsCondition = true,
+            };
+            settings.ValidateCommandLineSettings();
+            var written = new StringWriter();
+
+            Assert.That(Program.WriteDesignFromSdrf(settings, written), Is.EqualTo(0), written.ToString());
+            var readBack = ExperimentalDesign.ReadExperimentalDesign(
+                Path.Combine(data, GlobalVariables.ExperimentalDesignFileName), settings.Spectra.Select(Path.GetFullPath).ToList(), out var errors);
+            Assert.That(errors, Is.Empty);
+            Assert.That(readBack.Select(f => f.Condition), Is.EquivalentTo(new[] { "WT", "not available" }));
         }
 
         /// <summary>
@@ -1653,6 +1993,42 @@ namespace Test
             Assert.That(Program.ResolveExperimentalDesign(data, searched, normalizationRequested: true, reportToConsole: false), Is.EqualTo(0));
         }
 
+        /// <summary>
+        /// QP-S35's measured case (PXReprise, PXD034564): the experiment.sdrf.tsv a Calibrate -> Search wrote names the
+        /// acquired X.raw and, in comment[searched data file], the X-calib.mzML that search read. A new search of the
+        /// .raw files was refused, because the reader keys on comment[searched data file] (MAP-12). SdrfSearchScope
+        /// replaces the earlier search's column with this one's, so the design is read. And a TMT search of X-calib.mzML
+        /// against an SDRF naming only X.raw is read too.
+        /// </summary>
+        [TestCase(true, ".raw")]
+        [TestCase(false, "-calib.mzML")]
+        public static void TestSdrfTmtDesignJoinsTheSearchedFilesToTheSdrf(bool earlierSearchWroteCalib, string searchedSuffix)
+        {
+            var (sdrf, data) = WriteTmt6Sdrf(("pool1_f1.raw", "pool1"), ("pool2_f1.raw", "pool2"));
+            if (earlierSearchWroteCalib)
+            {
+                const int dataFile = 6; // WriteIsobaricSdrf's comment[data file]
+                File.WriteAllLines(sdrf, File.ReadAllLines(sdrf).Select((line, i) =>
+                {
+                    var cells = line.Split('\t').ToList();
+                    cells.Insert(dataFile + 1, i == 0 ? "comment[searched data file]" : Path.GetFileNameWithoutExtension(cells[dataFile]) + "-calib.mzML");
+                    return string.Join("\t", cells);
+                }));
+            }
+            RenameSpectra(data, ("pool1_f1.raw", "pool1_f1" + searchedSuffix), ("pool2_f1.raw", "pool2_f1" + searchedSuffix));
+            var settings = TmtSdrfDesignSettings(sdrf, data, "TMT6", plexColumn: "comment[plex]");
+
+            var written = new StringWriter();
+
+            Assert.That(Program.WriteDesignFromSdrf(settings, written), Is.EqualTo(0), written.ToString());
+            var searched = settings.Spectra.Select(Path.GetFullPath).ToList();
+            var readBack = TmtExperimentalDesign.Read(Path.Combine(data, GlobalVariables.TmtExperimentalDesignFileName), searched, out var errors);
+            Assert.That(errors, Is.Empty);
+            Assert.That(readBack.Select(f => (Path.GetFileName(f.FullFilePathWithExtension), f.Plex)),
+                Is.EquivalentTo(new[] { ("pool1_f1" + searchedSuffix, "pool1"), ("pool2_f1" + searchedSuffix, "pool2") }));
+            Assert.That(readBack.All(f => f.Annotations.Count == 6));
+        }
+
         /// <summary>The plex can come from the file name or be the one plex every file belongs to.</summary>
         [Test]
         public static void TestSdrfTmtDesignTakesThePlexFromAPatternOrASinglePlex()
@@ -1660,14 +2036,19 @@ namespace Test
             var (sdrf, data) = WriteTmt6Sdrf(("pool7_f1.raw", "ignored"));
 
             var byPattern = TmtSdrfDesignSettings(sdrf, data, "TMT6", plexPattern: @"^(?<plex>pool\d+)_");
-            Assert.That(Program.WriteDesignFromSdrf(byPattern, new StringWriter()), Is.EqualTo(0));
+            var byPatternOutput = new StringWriter();
+            Assert.That(Program.WriteDesignFromSdrf(byPattern, byPatternOutput), Is.EqualTo(0));
             string designPath = Path.Combine(data, GlobalVariables.TmtExperimentalDesignFileName);
             Assert.That(TmtExperimentalDesign.Read(designPath, byPattern.Spectra.Select(Path.GetFullPath).ToList(), out _).Single().Plex, Is.EqualTo("pool7"));
             File.Delete(designPath);
 
             var single = TmtSdrfDesignSettings(sdrf, data, "TMT6", singlePlex: "only");
-            Assert.That(Program.WriteDesignFromSdrf(single, new StringWriter()), Is.EqualTo(0));
+            var singleOutput = new StringWriter();
+            Assert.That(Program.WriteDesignFromSdrf(single, singleOutput), Is.EqualTo(0));
             Assert.That(TmtExperimentalDesign.Read(designPath, single.Spectra.Select(Path.GetFullPath).ToList(), out _).Single().Plex, Is.EqualTo("only"));
+
+            // A stated plex is the user's, so nothing says MetaMorpheus chose it.
+            Assert.That(byPatternOutput.ToString() + singleOutput.ToString(), Does.Not.Contain("No plex source was named"));
         }
 
         /// <summary>A design MetaMorpheus would reject is refused, with the reason printed, and nothing is written.</summary>
@@ -1684,9 +2065,42 @@ namespace Test
             Assert.That(File.Exists(Path.Combine(data, GlobalVariables.TmtExperimentalDesignFileName)), Is.False);
         }
 
+        /// <summary>Ruled 2026-11-13: with --sdrfTag and no plex switch, the SDRF's comment[plex] column is read.</summary>
+        [Test]
+        public static void TestSdrfTmtDesignReadsCommentPlexWhenNoPlexSwitchIsGiven()
+        {
+            var (sdrf, data) = WriteTmt6Sdrf(("pool1_f1.raw", "pool1"));
+            var settings = TmtSdrfDesignSettings(sdrf, data, "TMT6");
+
+            var written = new StringWriter();
+            Assert.That(Program.WriteDesignFromSdrf(settings, written), Is.EqualTo(0), written.ToString());
+
+            string designPath = Path.Combine(data, GlobalVariables.TmtExperimentalDesignFileName);
+            Assert.That(TmtExperimentalDesign.Read(designPath, settings.Spectra.Select(Path.GetFullPath).ToList(), out _).Single().Plex,
+                Is.EqualTo("pool1"));
+            // mzLib's report says the column was "declared"; the run says MetaMorpheus chose it.
+            Assert.That(written.ToString(),
+                Does.Contain("No plex source was named, so MetaMorpheus read the plex from the SDRF's comment[plex] column."));
+        }
+
+        /// <summary>No comment[plex] and no plex switch: refused when the SDRF is read, saying comment[plex] was looked for.</summary>
+        [Test]
+        public static void TestSdrfTmtDesignWithNoCommentPlexAndNoPlexSwitchIsRefused()
+        {
+            var (sdrf, data) = WriteTmt6Sdrf(("pool1_f1.raw", "pool1"));
+            File.WriteAllText(sdrf, File.ReadAllText(sdrf).Replace("comment[plex]", "comment[pool]"));
+            var settings = TmtSdrfDesignSettings(sdrf, data, "TMT6");
+
+            var written = new StringWriter();
+            Assert.That(Program.WriteDesignFromSdrf(settings, written), Is.EqualTo(5));
+            Assert.That(written.ToString(), Does.Contain("No plex source was declared")
+                .And.Contain("The SDRF has no comment[plex] column, which MetaMorpheus reads for the plex when none is named.")
+                .And.Contain("No design file was written."));
+            Assert.That(File.Exists(Path.Combine(data, GlobalVariables.TmtExperimentalDesignFileName)), Is.False);
+        }
+
         [TestCase(null, "TMT6", null, null, "--sdrfTag is only meaningful with --sdrfDesign.")]
         [TestCase("x", null, "comment[plex]", null, "--sdrfPlexColumn is only meaningful with --sdrfTag")]
-        [TestCase("x", "TMT6", null, null, "--sdrfTag needs exactly one of --sdrfPlexColumn, --sdrfPlexPattern and --sdrfSinglePlex")]
         [TestCase("x", "TMT6", "comment[plex]", "one", "--sdrfPlexColumn and --sdrfSinglePlex were given")]
         [TestCase("x", "TMT99", "comment[plex]", null, "--sdrfTag 'TMT99' is not an isobaric kit MetaMorpheus knows")]
         public static void TestSdrfTagOptionsAreRefusedWhenTheyCannotWork(string sdrfDesign, string tag, string plexColumn, string singlePlex, string expected)
