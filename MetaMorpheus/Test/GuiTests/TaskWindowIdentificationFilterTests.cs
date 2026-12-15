@@ -19,10 +19,10 @@ namespace Test.GuiTests
     /// threshold box.
     /// </summary>
     /// <remarks>
-    /// The Search window loads them with <see cref="TaskWindowIdentificationFilter.Load(CommonParameters, bool)"/> and saves
-    /// them with <see cref="TaskWindowIdentificationFilter.ForSave"/>. The WPF windows cannot be referenced from this test
-    /// project, so <see cref="WindowSaves"/> repeats each window's calls. <b>Keep the two in step</b>: a window that starts
-    /// showing the filter is added here.
+    /// Each window whose task identifies shows them in the GUI's IdentificationFilterControl, which loads them with
+    /// <see cref="TaskWindowIdentificationFilter.Load(CommonParameters, bool)"/> and saves them with
+    /// <see cref="TaskWindowIdentificationFilter.ForSave"/>. The control cannot be referenced from this test project, so
+    /// <see cref="WindowSaves"/> repeats its calls. <b>Keep the two in step.</b>
     /// </remarks>
     [TestFixture]
     public static class TaskWindowIdentificationFilterTests
@@ -46,7 +46,7 @@ namespace Test.GuiTests
 
         private static IEnumerable<string> Windows() => WindowSaves.Keys;
 
-        private static IEnumerable<FilterType> Filters() => Enum.GetValues<FilterType>();
+        private static IEnumerable<FilterType> Filters() => TaskWindowIdentificationFilter.Choices.Select(c => c.Filter);
 
         private static IEnumerable<TestCaseData> WindowsAndFilters() =>
             Windows().SelectMany(window => Filters().Select(filter => new TestCaseData(window, filter)));
