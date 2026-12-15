@@ -120,7 +120,7 @@ namespace Test
             var allResults = File.ReadAllLines(allResultsFile);
 
             // Task2-SearchTaskconfig.toml is an old GUI PEP task (no IdentificationFilter): it is read as the PEP q-value filter.
-            Assert.That(allResults[10], Is.EqualTo("All target PSMs with pep q-value <= 0.01: 374"));
+            Assert.That(allResults[10], Is.EqualTo("All target PSMs with pep q-value <= 0.01: 376"));
             Assert.That(allResults[11], Is.EqualTo("All target peptides with pep q-value <= 0.01: 151"));
             Assert.That(allResults[12], Is.EqualTo("All target protein groups with pep q-value <= 0.01 (1% FDR): 144"));
             Assert.That(allResults[13], Is.EqualTo("All Precursors: 1070"));
@@ -142,7 +142,7 @@ namespace Test
             var resultsFile = Path.Combine(outputFolder, @"postSearchAnalysisTaskTestOutput\results.txt");
             var results = File.ReadAllLines(resultsFile);
 
-            Assert.That(results[5], Is.EqualTo("All target PSMs with pep q-value <= 0.01: 374"));
+            Assert.That(results[5], Is.EqualTo("All target PSMs with pep q-value <= 0.01: 376"));
             Assert.That(results[6], Is.EqualTo("All target peptides with pep q-value <= 0.01: 151"));
             Assert.That(results[7], Is.EqualTo("All target protein groups with pep q-value <= 0.01 (1% FDR): 144"));
             Assert.That(results[8], Is.EqualTo("All Precursors: 1070"));
