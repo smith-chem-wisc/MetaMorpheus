@@ -675,7 +675,8 @@ namespace EngineLayer
 
             foreach (var modFile in Directory.GetFiles(Path.Combine(DataDir, @"Mods")))
             {
-                if (ModFilesLoadedElsewhere.Contains(Path.GetFileName(modFile)))
+                if (ModFilesLoadedElsewhere.Contains(Path.GetFileName(modFile))
+                    || modFile.EndsWith(CustomDataFile.PartialFileExtension, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }

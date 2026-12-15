@@ -168,13 +168,12 @@ namespace MetaMorpheusGUI
                 return;
             }
 
-            // delete old custom mods file, write new one
+            // replace the custom mods file with one that has the new mod
             try
             {
                 customModsText.Add(modification.ToString());
                 customModsText.Add(@"//");
-                File.Delete(customModsPath);
-                File.WriteAllLines(customModsPath, customModsText);
+                CustomDataFile.ReplaceAllLines(customModsPath, customModsText);
             }
             catch (Exception ex)
             {
