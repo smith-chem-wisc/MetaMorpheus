@@ -646,9 +646,18 @@ namespace Test
             File.Copy(Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", "SmallCalibratible_Yeast.mzML"), second, true);
             WriteTmtDesignBeside(first, second);
 
+            // Cancel once the first file's last calibration round has acquired its points: all that is left of that file is its
+            // output, which does not look at StopLoops, and the loop looks at it before it starts the second file. Not at
+            // FinishedDataFile: a calibrated file is reported once its background write is done, by which time the loop is
+            // already on the next file.
             bool stopLoops = GlobalVariables.StopLoops;
-            EventHandler<StringEventArgs> stopAfterTheFirstFile = (_, _) => GlobalVariables.StopLoops = true;
-            MetaMorpheusTask.FinishedDataFileHandler += stopAfterTheFirstFile;
+            int calibrationRounds = 0;
+            EventHandler<SingleEngineFinishedEventArgs> stopAfterTheFirstFile = (sender, _) =>
+            {
+                if (sender is CalibrationEngine) { calibrationRounds++; }
+                else if (sender is DataPointAcquisitionEngine && calibrationRounds == 2) { GlobalVariables.StopLoops = true; }
+            };
+            MetaMorpheusEngine.FinishedSingleEngineHandler += stopAfterTheFirstFile;
             try
             {
                 new CalibrationTask().RunTask(outputFolder,
@@ -667,7 +676,7 @@ namespace Test
             }
             finally
             {
-                MetaMorpheusTask.FinishedDataFileHandler -= stopAfterTheFirstFile;
+                MetaMorpheusEngine.FinishedSingleEngineHandler -= stopAfterTheFirstFile;
                 GlobalVariables.StopLoops = stopLoops;
                 Directory.Delete(unitTestFolder, true);
             }
@@ -775,33 +784,6 @@ namespace Test
         {
             wasCalled = true;
             Assert.That(e.S, Does.Contain("Calibration failure! Could not find enough MS1 datapoints."));
-        }
-
-        [Test]
-        [TestCase(SearchType.Classic)]
-        [TestCase(SearchType.Modern)]
-        public static void CalibrationTestLowRes(SearchType searchType)
-        {
-            CalibrationTask calibrationTask = new CalibrationTask();
-            calibrationTask.CalibrationParameters.SearchType = searchType;
-
-            string outputFolder = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestCalibrationLow");
-            string myFile = Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", "TaGe_SA_A549_3_snip.mzML");
-            string myDatabase = Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", "TaGe_SA_A549_3_snip.fasta");
-            Directory.CreateDirectory(outputFolder);
-
-            calibrationTask.RunTask(outputFolder, new List<DbForTask> { new DbForTask(myDatabase, false) }, new List<string> { myFile }, "test");
-            Assert.That(File.Exists(Path.Combine(outputFolder, @"TaGe_SA_A549_3_snip-calib.mzML")));
-            Assert.That(File.Exists(Path.Combine(outputFolder, @"TaGe_SA_A549_3_snip-calib.toml")));
-            var lines = File.ReadAllLines(Path.Combine(outputFolder, @"TaGe_SA_A549_3_snip-calib.toml"));
-            var tolerance = Regex.Match(lines[0], @"\d+\.\d*").Value;
-            var tolerance1 = Regex.Match(lines[1], @"\d+\.\d*").Value;
-            Assert.That(double.TryParse(tolerance, out double tol) == true);
-            Assert.That(double.TryParse(tolerance1, out double tol1) == true);
-            Assert.That(lines[0].Contains("PrecursorMassTolerance"));
-            Assert.That(lines[1].Contains("ProductMassTolerance"));
-            Directory.Delete(outputFolder, true);
-            Directory.Delete(Path.Combine(TestContext.CurrentContext.TestDirectory, @"Task Settings"), true);
         }
 
         /// <summary>

@@ -1,0 +1,38 @@
+<UserControl x:Class="MetaMorpheusGUI.IdentificationFilterControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:local="clr-namespace:MetaMorpheusGUI"
+             mc:Ignorable="d"
+             d:DesignHeight="30" d:DesignWidth="450">
+
+    <!-- Identification filter and its threshold: GuiFunctions.Util.TaskWindowIdentificationFilter -->
+    <StackPanel Orientation="Horizontal">
+        <Label Content="Identification filter:" Width="150" />
+        <ComboBox x:Name="IdentificationFilterComboBox" Width="125" DisplayMemberPath="Label" SelectedValuePath="Filter"
+                  ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
+            <ComboBox.ItemContainerStyle>
+                <Style TargetType="ComboBoxItem">
+                    <Setter Property="ToolTip" Value="{Binding Description}" />
+                    <Setter Property="ToolTipService.ShowDuration" Value="999999" />
+                </Style>
+            </ComboBox.ItemContainerStyle>
+            <ComboBox.ToolTip>
+                <TextBlock MaxWidth="600" TextWrapping="Wrap">
+                    The value that decides whether a match or peptide counts as identified. Point at a choice in the list for what it means. Unless a task names one, the PEP q-value bottom-up, and the q-value notch for top-down and RNA.
+                    <LineBreak />
+                    <Run x:Name="TaskNoteRun" />
+                </TextBlock>
+            </ComboBox.ToolTip>
+        </ComboBox>
+        <Label Content="at most" Margin="5 0 0 0" />
+        <local:DoubleTextBoxControl x:Name="FilterThresholdTextBox" Width="45" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
+            <TextBox.ToolTip>
+                <TextBlock MaxWidth="600" TextWrapping="Wrap">
+                    The most the chosen value can be for a match or peptide to count as identified: above 0, at most 1. 0.01 by default. 1 keeps every match.
+                </TextBlock>
+            </TextBox.ToolTip>
+        </local:DoubleTextBoxControl>
+    </StackPanel>
+</UserControl>

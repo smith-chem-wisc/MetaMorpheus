@@ -97,6 +97,12 @@ namespace EngineLayer
         public int MaxTrainingRounds { get; set; } = 1;
 
         /// <summary>
+        /// True when <see cref="ComputePEPValuesForAllPSMs"/> gave up before training (a training group lacked positive or
+        /// negative examples). No PEP was assigned then: every PEP keeps the value it had.
+        /// </summary>
+        public bool TrainingFailed { get; private set; }
+
+        /// <summary>
         /// Stop when a round grows the accepted target count by less than this fraction. 0.001 = 0.1%.
         /// </summary>
         public double TrainingImprovementTolerance { get; set; } = 0.001;
@@ -354,6 +360,7 @@ namespace EngineLayer
             // It also guarantees that each held-out fold, which is evaluated against these same labels, has both classes.
             if (!allGroupsHavePositiveAndNegativeTrainingExamples)
             {
+                TrainingFailed = true;
                 return "Posterior error probability analysis failed. This can occur for small data sets when some sample groups are missing positive or negative training examples." +
                     $" Training q-value cutoff {QValueCutoff} ({(UsePeptideLevelQValueForTraining ? "peptide" : "PSM")} level); positives/negatives per group: " +
                     string.Join(", ", roundZeroData.Select(g => $"{g.Count(p => p.Label)}/{g.Count(p => !p.Label)}")) +
@@ -793,8 +800,8 @@ namespace EngineLayer
 
         /// <summary>
         /// Target peptides whose peptide-level PEP q-value is below <paramref name="qValueCutoff"/>, computed
-        /// the way <see cref="FdrAnalysisEngine"/> computes the reported one: the PEP-best match per full
-        /// sequence (ties broken by the default comparer), fractional target and decoy counts per hypothesis
+        /// the way <see cref="FdrAnalysisEngine"/> computes the reported one: the best-scoring match per full
+        /// sequence, the one PEP trains on, ranked by its PEP, fractional target and decoy counts per hypothesis
         /// as in CalculateQValue, and q = min over the tail of (decoys + 1) / targets as in PepQValueInverted.
         /// Reads the matches' current PEP. For reporting and the stopping decision only -- never labels.
         /// <remarks>
@@ -807,10 +814,9 @@ namespace EngineLayer
         {
             var peptides = psms
                 .Where(p => p != null)
+                .CollapseToPeptides(filterAtPeptideLevel: true)
                 .OrderBy(p => p.FdrInfo.PEP)
                 .ThenByDescending(p => p)
-                .GroupBy(p => p.FullSequence)
-                .Select(g => g.First())
                 .ToList();
 
             var q = new double[peptides.Count];
@@ -1587,7 +1593,12 @@ namespace EngineLayer
             }
         }
 
-        private static double GetCifuentesMobility(IBioPolymerWithSetMods pwsm)
+        /// <summary>
+        /// The predicted electrophoretic mobility PEP compares a CZE file's matches against (the Cifuentes and Poppe
+        /// model: basic residues, less modifications that remove a charge, over mass^0.411). PEP scales it by 100.
+        /// Public so MetaDraw can plot the same value.
+        /// </summary>
+        public static double GetCifuentesMobility(IBioPolymerWithSetMods pwsm)
         {
             int charge = 1 + pwsm.BaseSequence.Count(f => f == 'K') + pwsm.BaseSequence.Count(f => f == 'R') + pwsm.BaseSequence.Count(f => f == 'H') - CountModificationsThatShiftMobility(pwsm.AllModsOneIsNterminus.Values.AsEnumerable());// the 1 + is for N-terminal
 

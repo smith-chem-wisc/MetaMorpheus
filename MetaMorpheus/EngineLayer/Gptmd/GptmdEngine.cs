@@ -12,6 +12,7 @@ using System.Collections.Concurrent;
 using MassSpectrometry;
 using Omics.Fragmentation;
 using System.Threading;
+using EngineLayer.SpectrumMatch;
 
 namespace EngineLayer.Gptmd
 {
@@ -96,7 +97,14 @@ namespace EngineLayer.Gptmd
             int maxThreadsPerFile = CommonParameters.MaxThreadsToUsePerFile;
 
             // Keep psms if they are below q value notch threshold, or notch ambiguous results with hypothesis below threshold. 
-            var psms = AllIdentifications.Where(b => b.FdrInfo.QValueNotch <= QValueNotchThreshold || (Math.Abs(b.FdrInfo.QValueNotch - 2) < 0.001 && b.BestMatchingBioPolymersWithSetMods.Any(p => p.QValueNotch.HasValue && p.QValueNotch <= QValueNotchThreshold))).ToList();
+            var psms = FilteredPsms.Filter(AllIdentifications, null,
+                includeDecoys: true,
+                includeContaminants: true,
+                includeAmbiguous: true,
+                includeAmbiguousMods: true,
+                includeNotchAmbiguous: true,
+                filterType: FilterType.QValueNotch,
+                filterThreshold: QValueNotchThreshold).FilteredPsmsList;
             if (psms.Any() == false)
             {
                 return new GptmdResults(this, ModDictionary, 0);
@@ -153,7 +161,8 @@ namespace EngineLayer.Gptmd
                                 if (!ModFits(mod, pepWithSetMods.Parent, pepSeqIndex + 1, pepWithSetMods.Length, indexInProtein))
                                     continue;
                                 if (pepSeqIndex == pepWithSetMods.Length - 1
-                                    && (cleavageBlocking ??= CleavageBlockingFor(pepWithSetMods, GptmdModifications)).Blocks(mod, indexInProtein))
+                                    && (cleavageBlocking ??= CleavageBlockingFor(pepWithSetMods, GptmdModifications)).Blocks(mod, indexInProtein)
+                                    && !CleavageBlockingModifications.MayFormAfterDigestion(mod))
                                     continue;
 
                                 var newPep = pepWithSetMods.Localize(pepSeqIndex, mod.MonoisotopicMass.Value);
@@ -285,7 +294,7 @@ namespace EngineLayer.Gptmd
                     if (toIndex == peptide.Length - 1 && fitting.Count > 0)
                     {
                         var policy = cleavageBlocking ??= CleavageBlockingFor(peptide, GptmdModifications);
-                        fitting = fitting.Where(m => !policy.Blocks(m, indexInProtein)).ToList();
+                        fitting = fitting.Where(m => !policy.Blocks(m, indexInProtein) || CleavageBlockingModifications.MayFormAfterDigestion(m)).ToList();
                     }
                     if (!offered && fitting.Count == 0)
                         continue;
@@ -466,6 +475,7 @@ namespace EngineLayer.Gptmd
         /// Blocks(mod, residue) on the peptide's last residue is true when the modification there would block the
         /// cleavage that made the peptide's C-terminus -- trypsin does not cut after an acetylated lysine, so a tryptic
         /// peptide cannot end in one. GPTMD then must not localize it there, and tries the peptide's other residues instead.
+        /// Carbamylation is the exception, as in digestion: urea also adds it after the cut (MayFormAfterDigestion).
         /// </summary>
         /// <remarks>
         /// The search's digestion drops exactly these peptidoforms when RespectCleavageBlockingModifications is on, and

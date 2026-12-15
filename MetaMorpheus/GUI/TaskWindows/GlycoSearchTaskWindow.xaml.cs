@@ -64,6 +64,49 @@ namespace MetaMorpheusGUI
 
         internal GlycoSearchTask TheTask { get; private set; }
 
+        /// <summary> The precursor mass difference acceptor criteria the glyco window offers. </summary>
+        private static readonly MassDiffAcceptorType[] GuiMassDiffAcceptorTypes =
+        {
+            MassDiffAcceptorType.Exact,
+            MassDiffAcceptorType.OneMM,
+            MassDiffAcceptorType.TwoMM,
+            MassDiffAcceptorType.PlusOrMinusThreeMM, // the only one that also searches a precursor picked lighter than the monoisotopic peak
+        };
+
+        /// <summary>
+        /// Adds a radio button for one criterion, worded and explained exactly as in the classic search's
+        /// "Precursor Mass Difference Acceptor Criterion" (labels and tool tips come from its view model).
+        /// </summary>
+        private void AddMassDiffAcceptorChoice(MassDiffAcceptorType type)
+        {
+            MassDifferenceAcceptorTypeViewModel classic = new MassDifferenceAcceptorSelectionViewModel(MassDiffAcceptorType.Exact, "")
+                .MonoMassDiffAcceptorTypes.First(m => m.Type == type);
+            MassDiffAcceptorPanel.Children.Add(new RadioButton
+            {
+                Content = classic.Label,
+                ToolTip = classic.ToolTip,
+                Tag = type,
+                GroupName = "GlycoMassDiffAcceptor",
+                Margin = new Thickness(2, 1, 2, 1),
+            });
+        }
+
+        /// <summary>
+        /// Checks the task's criterion. A task file can hold a supported criterion this window does not list
+        /// (for example +- 3 missed monoisotopic peaks); it is added so opening and saving the task keeps it.
+        /// </summary>
+        private void SelectMassDiffAcceptorChoice(MassDiffAcceptorType type)
+        {
+            if (!MassDiffAcceptorPanel.Children.OfType<RadioButton>().Any(r => (MassDiffAcceptorType)r.Tag == type))
+            {
+                AddMassDiffAcceptorChoice(type);
+            }
+            foreach (RadioButton choice in MassDiffAcceptorPanel.Children.OfType<RadioButton>())
+            {
+                choice.IsChecked = (MassDiffAcceptorType)choice.Tag == type;
+            }
+        }
+
         private void PopulateChoices()
         {
             ChildScanDissociationTypeComboBox.Items.Add("Null");
@@ -75,6 +118,11 @@ namespace MetaMorpheusGUI
 
             cbbPrecusorMsTl.Items.Add("Da");
             cbbPrecusorMsTl.Items.Add("ppm");
+
+            foreach (MassDiffAcceptorType type in GuiMassDiffAcceptorTypes)
+            {
+                AddMassDiffAcceptorChoice(type);
+            }
 
             CmbOGlycanDatabase.ItemsSource = GlobalVariables.OGlycanDatabasePaths.Select(p=> Path.GetFileName(p));
             CmbNGlycanDatabase.ItemsSource = GlobalVariables.NGlycanDatabasePaths.Select(p => Path.GetFileName(p));
@@ -133,9 +181,11 @@ namespace MetaMorpheusGUI
             TbMaxOGlycanNum.Text = task._glycoSearchParameters.MaximumOGlycanAllowed.ToString(CultureInfo.InvariantCulture);
             TbMaxGlycanBoxMass.Text = task._glycoSearchParameters.MaximumGlycanBoxMass.ToString(CultureInfo.InvariantCulture);
             CkbOxoniumIonFilt.IsChecked = task._glycoSearchParameters.OxoniumIonFilt;
+            IdentificationFilterControl.Load(task.CommonParameters, GuiGlobalParamsViewModel.Instance.IsRnaMode);
             TbCustomOxoniumThreshold.Text = task._glycoSearchParameters.CustomOxoniumThreshold.ToString(CultureInfo.InvariantCulture);
 
             txtTopNum.Text = task._glycoSearchParameters.GlycoSearchTopNum.ToString(CultureInfo.InvariantCulture);
+            SelectMassDiffAcceptorChoice(task._glycoSearchParameters.MassDiffAcceptorType);
             CmbOGlycanDatabase.SelectedItem = task._glycoSearchParameters.OGlycanDatabasefile;
             CmbNGlycanDatabase.SelectedItem = task._glycoSearchParameters.NGlycanDatabasefile;
 
@@ -207,6 +257,7 @@ namespace MetaMorpheusGUI
                 SearchModeWarningTextBlock.Text = searchModeWarning;
                 SearchModeWarningTextBlock.Visibility = searchModeWarning == null ? Visibility.Collapsed : Visibility.Visible;
                 initiatorMethionineBehaviorComboBox.SelectedIndex = (int)digestionParams.InitiatorMethionineBehavior;
+                CheckBoxRespectCleavageBlockingModifications.IsChecked = digestionParams.RespectCleavageBlockingModifications;
             }
             maxModificationIsoformsTextBox.Text = task.CommonParameters.DigestionParams.MaxModificationIsoforms.ToString(CultureInfo.InvariantCulture);
             TxtBoxMaxModPerPep.Text = task.CommonParameters.DigestionParams.MaxMods.ToString(CultureInfo.InvariantCulture);
@@ -335,7 +386,7 @@ namespace MetaMorpheusGUI
             if (!TaskValidator.CheckTaskSettingsValidity(PrecusorMsTlTextBox.Text, productMassToleranceTextBox.Text, productMassTolerance_LowResTextBox.Text, missedCleavagesTextBox.Text,
                 maxModificationIsoformsTextBox.Text, MinPeptideLengthTextBox.Text, MaxPeptideLengthTextBox.Text, maxThreadsTextBox.Text, minScoreAllowed.Text,
                 fieldNotUsed, fieldNotUsed, fieldNotUsed, DeconHostViewModel.PrecursorDeconvolutionParameters.MaxAssumedChargeState.ToString(), TopNPeaksTextBox.Text, MinRatioTextBox.Text, null, null, numberOfDatabaseSearchesTextBox.Text, TxtBoxMaxModPerPep.Text, 
-                fieldNotUsed, null, null, null))
+                fieldNotUsed, IdentificationFilterControl.ThresholdText, null))
             {
                 return;
             }
@@ -376,6 +427,7 @@ namespace MetaMorpheusGUI
 
             TheTask._glycoSearchParameters.SelectedGlycans = GlycanSelectionViewModel.ToSelectedGlycans();
             TheTask._glycoSearchParameters.GlycoSearchTopNum = int.Parse(txtTopNum.Text, CultureInfo.InvariantCulture);
+            TheTask._glycoSearchParameters.MassDiffAcceptorType = (MassDiffAcceptorType)MassDiffAcceptorPanel.Children.OfType<RadioButton>().First(r => r.IsChecked == true).Tag;
             TheTask._glycoSearchParameters.MaximumOGlycanAllowed = int.Parse(TbMaxOGlycanNum.Text, CultureInfo.InvariantCulture);
             TheTask._glycoSearchParameters.MaximumGlycanBoxMass = double.Parse(TbMaxGlycanBoxMass.Text, CultureInfo.InvariantCulture);
             TheTask._glycoSearchParameters.OxoniumIonFilt = CkbOxoniumIonFilt.IsChecked.Value;
@@ -430,12 +482,14 @@ namespace MetaMorpheusGUI
             int MaxModPerPep = (int.Parse(TxtBoxMaxModPerPep.Text, CultureInfo.InvariantCulture));
             InitiatorMethionineBehavior InitiatorMethionineBehavior = ((InitiatorMethionineBehavior)initiatorMethionineBehaviorComboBox.SelectedIndex);
             // Semi-specific peptides (SearchModeType Semi, terminus Both) or fully specific ones; never seeds, which a glyco search cannot use
-            // Every other digestion setting (SILAC, cleavage-blocking modifications, ...) is kept from the loaded task.
+            // Every other digestion setting (SILAC, ...) is kept from the loaded task. There is no
+            // cleavage-promoting box: a glyco search digests before it places glycans, so that setting stops a glycoprotease cutting.
             DigestionParams digestionParamsToSave = TaskWindowDigestionParams.ForSave(TheTask.CommonParameters.DigestionParams,
                 protease.Name, MaxMissedCleavages, MinPeptideLength, MaxPeptideLength, MaxModificationIsoforms,
                 maxModsForPeptides: MaxModPerPep,
                 initiatorMethionineBehavior: InitiatorMethionineBehavior,
-                searchMode: TaskWindowSearchMode.ForSemiSpecificChoice(SemiSpecificCheckBox.IsChecked == true));
+                searchMode: TaskWindowSearchMode.ForSemiSpecificChoice(SemiSpecificCheckBox.IsChecked == true),
+                respectCleavageBlockingModifications: CheckBoxRespectCleavageBlockingModifications.IsChecked.Value);
 
             Tolerance ProductMassTolerance;
             if (productMassToleranceComboBox.SelectedIndex == 0)
@@ -506,6 +560,7 @@ namespace MetaMorpheusGUI
             else if (Prosit2020iRTTMTRadioButton.IsChecked == true) rtPredictorModelName = RTPredictorNames.Prosit2020iRTTMT;
             else rtPredictorModelName = RTPredictorNames.Chronologer; // default
 
+            var savedFilter = IdentificationFilterControl.ForSave();
             CommonParameters commonParamsToSave = new CommonParameters(
                 precursorMassTolerance: PrecursorMassTolerance,
                 taskDescriptor: OutputFileNameTextBox.Text != "" ? OutputFileNameTextBox.Text : "GlycoSearchTask",
@@ -514,6 +569,8 @@ namespace MetaMorpheusGUI
                 doPrecursorDeconvolution: doPrecursorDeconvolution,
                 useProvidedPrecursorInfo: useProvidedPrecursorInfo,
                 digestionParams: digestionParamsToSave,
+                identificationFilter: savedFilter.IdentificationFilter,
+                filterThreshold: savedFilter.FilterThreshold,
                 trimMs1Peaks: trimMs1.IsChecked.Value,
                 trimMsMsPeaks: trimMsMs.IsChecked.Value,
                 numberOfPeaksToKeepPerWindow: int.Parse(TopNPeaksTextBox.Text),

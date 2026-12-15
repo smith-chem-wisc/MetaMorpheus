@@ -1,12 +1,16 @@
+using EngineLayer;
 using GuiFunctions.Util;
+using Nett;
 using NUnit.Framework;
 using Omics.Digestion;
 using Omics.Fragmentation;
 using Proteomics.ProteolyticDigestion;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using TaskLayer;
 using Transcriptomics.Digestion;
 
 namespace Test.GuiTests
@@ -20,7 +24,7 @@ namespace Test.GuiTests
     /// pressing Save changed the search without a word:</para>
     /// <list type="bullet">
     /// <item><description>every window reset <see cref="DigestionParams.RespectCleavageBlockingModifications"/> to false
-    /// (no window has a control for it);</description></item>
+    /// (no window had a control for it);</description></item>
     /// <item><description>the crosslink window reset <see cref="DigestionParams.MaxModsForPeptide"/> to 2 (it has no control
     /// for it);</description></item>
     /// <item><description>the calibration window showed the loaded <see cref="DigestionParams.InitiatorMethionineBehavior"/>
@@ -73,41 +77,104 @@ namespace Test.GuiTests
         }
 
         /// <summary>
-        /// Each window's call to <see cref="TaskWindowDigestionParams.ForSave"/>, with the window's controls showing what the
-        /// loaded task holds (the user opened the task and changed nothing). Mirrors SaveButton_Click in each window.
+        /// Each window's call to <see cref="TaskWindowDigestionParams.ForSave"/>, given the loaded task and what the window's
+        /// cleavage-blocking and cleavage-promoting boxes show; every other control shows what the loaded task holds.
+        /// Mirrors SaveButton_Click in each window.
         /// </summary>
-        private static readonly Dictionary<string, Func<DigestionParams, DigestionParams>> WindowSaves = new()
+        private static readonly Dictionary<string, Func<DigestionParams, bool, bool, DigestionParams>> WindowSaves = new()
         {
-            ["Calibrate"] = loaded => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
-                loaded.MaxMissedCleavages, loaded.MinLength, loaded.MaxLength, loaded.MaxModificationIsoforms,
-                maxModsForPeptides: loaded.MaxMods,
-                initiatorMethionineBehavior: loaded.InitiatorMethionineBehavior),
-
-            ["GPTMD"] = loaded => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
-                loaded.MaxMissedCleavages, loaded.MinLength, loaded.MaxLength, loaded.MaxModificationIsoforms,
-                maxModsForPeptides: loaded.MaxMods,
-                initiatorMethionineBehavior: loaded.InitiatorMethionineBehavior),
-
-            ["Glyco"] = loaded => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
+            ["Calibrate"] = (loaded, blockingBox, promotingBox) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
                 loaded.MaxMissedCleavages, loaded.MinLength, loaded.MaxLength, loaded.MaxModificationIsoforms,
                 maxModsForPeptides: loaded.MaxMods,
                 initiatorMethionineBehavior: loaded.InitiatorMethionineBehavior,
-                searchMode: TaskWindowSearchMode.ForSemiSpecificChoice(TaskWindowSearchMode.IsSemiSpecific(loaded))),
+                respectCleavageBlockingModifications: blockingBox,
+                respectCleavagePromotingModifications: promotingBox),
+
+            ["GPTMD"] = (loaded, blockingBox, promotingBox) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
+                loaded.MaxMissedCleavages, loaded.MinLength, loaded.MaxLength, loaded.MaxModificationIsoforms,
+                maxModsForPeptides: loaded.MaxMods,
+                initiatorMethionineBehavior: loaded.InitiatorMethionineBehavior,
+                respectCleavageBlockingModifications: blockingBox,
+                respectCleavagePromotingModifications: promotingBox),
+
+            // the glyco window has no cleavage-promoting box
+            ["Glyco"] = (loaded, blockingBox, _) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
+                loaded.MaxMissedCleavages, loaded.MinLength, loaded.MaxLength, loaded.MaxModificationIsoforms,
+                maxModsForPeptides: loaded.MaxMods,
+                initiatorMethionineBehavior: loaded.InitiatorMethionineBehavior,
+                searchMode: TaskWindowSearchMode.ForSemiSpecificChoice(TaskWindowSearchMode.IsSemiSpecific(loaded)),
+                respectCleavageBlockingModifications: blockingBox),
 
             // the crosslink window has no control for MaxModsForPeptide
-            ["Crosslink"] = loaded => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
+            ["Crosslink"] = (loaded, blockingBox, promotingBox) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
                 loaded.MaxMissedCleavages, loaded.MinLength, loaded.MaxLength, loaded.MaxModificationIsoforms,
-                initiatorMethionineBehavior: loaded.InitiatorMethionineBehavior),
+                initiatorMethionineBehavior: loaded.InitiatorMethionineBehavior,
+                respectCleavageBlockingModifications: blockingBox,
+                respectCleavagePromotingModifications: promotingBox),
 
-            ["Search"] = loaded => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
+            ["Search"] = (loaded, blockingBox, promotingBox) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
                 loaded.MaxMissedCleavages, loaded.MinLength, loaded.MaxLength, loaded.MaxModificationIsoforms,
                 maxModsForPeptides: loaded.MaxMods,
                 initiatorMethionineBehavior: loaded.InitiatorMethionineBehavior,
                 searchMode: (loaded.SearchModeType, loaded.FragmentationTerminus),
-                generateUnlabeledProteinsForSilac: loaded.GeneratehUnlabeledProteinsForSilac),
+                generateUnlabeledProteinsForSilac: loaded.GeneratehUnlabeledProteinsForSilac,
+                respectCleavageBlockingModifications: blockingBox,
+                respectCleavagePromotingModifications: promotingBox),
         };
 
         private static IEnumerable<string> Windows() => WindowSaves.Keys;
+
+        /// <summary>
+        /// A new task of the kind each window edits, and how that task is read back from its settings file (as MainWindow opens it).
+        /// </summary>
+        private static readonly Dictionary<string, (Func<MetaMorpheusTask> NewTask, Func<string, MetaMorpheusTask> Reopen)> TaskEditedBy = new()
+        {
+            ["Calibrate"] = (() => new CalibrationTask(), toml => Toml.ReadFile<CalibrationTask>(toml, MetaMorpheusTask.tomlConfig)),
+            ["GPTMD"] = (() => new GptmdTask(), toml => Toml.ReadFile<GptmdTask>(toml, MetaMorpheusTask.tomlConfig)),
+            ["Glyco"] = (() => new GlycoSearchTask(), toml => Toml.ReadFile<GlycoSearchTask>(toml, MetaMorpheusTask.tomlConfig)),
+            ["Crosslink"] = (() => new XLSearchTask(), toml => Toml.ReadFile<XLSearchTask>(toml, MetaMorpheusTask.tomlConfig)),
+            ["Search"] = (() => new SearchTask(), toml => Toml.ReadFile<SearchTask>(toml, MetaMorpheusTask.tomlConfig)),
+        };
+
+        // Every box each window shows (the glyco window has no cleavage-promoting box), ticked and unticked.
+        private static IEnumerable<TestCaseData> TickingAndUntickingEachBox() =>
+            from window in TaskEditedBy.Keys
+            from box in window == "Glyco" ? new[] { "Blocking" } : new[] { "Blocking", "Promoting" }
+            from ticked in new[] { true, false }
+            select new TestCaseData(window, box, ticked);
+
+        /// <summary>
+        /// The user opens a task, ticks (or unticks) "Respect cleavage-blocking modifications" or "Respect cleavage-promoting
+        /// modifications" and saves. The settings file holds what the box showed, and reopening it shows the box the same way
+        /// (UpdateFieldsFromTask reads it from the task's digestion parameters).
+        /// </summary>
+        [Test]
+        [TestCaseSource(nameof(TickingAndUntickingEachBox))]
+        public static void ACleavageBox_IsSavedToTheSettingsFile_AndShownAgainOnReopening(string window, string box, bool ticked)
+        {
+            var (newTask, reopen) = TaskEditedBy[window];
+            bool blocking = box == "Blocking";
+            var loaded = new DigestionParams("StcE-trypsin", respectCleavageBlockingModifications: blocking && !ticked,
+                respectCleavagePromotingModifications: !blocking && !ticked);
+            MetaMorpheusTask task = newTask();
+            task.CommonParameters = new CommonParameters(digestionParams: WindowSaves[window](loaded, blocking && ticked, !blocking && ticked));
+
+            string toml = Path.Combine(TestContext.CurrentContext.TestDirectory, $"ACleavageBox_{window}_{box}_{ticked}.toml");
+            try
+            {
+                Toml.WriteFile(task, toml, MetaMorpheusTask.tomlConfig);
+                Assert.That(File.ReadAllLines(toml),
+                    Has.One.Match($@"^\s*RespectCleavage{box}Modifications = {ticked.ToString().ToLowerInvariant()}$"));
+
+                var reopened = (DigestionParams)reopen(toml).CommonParameters.DigestionParams;
+                bool shown = blocking ? reopened.RespectCleavageBlockingModifications : reopened.RespectCleavagePromotingModifications;
+                Assert.That(shown, Is.EqualTo(ticked), $"the {window} window does not show the {box} box the way it was saved");
+            }
+            finally
+            {
+                File.Delete(toml);
+            }
+        }
 
         /// <summary>
         /// Opening a task in any window and saving it without touching anything gives back the same digestion settings. The
@@ -117,14 +184,15 @@ namespace Test.GuiTests
         [TestCaseSource(nameof(Windows))]
         public static void OpeningAndSavingATask_KeepsEveryDigestionSetting(string window)
         {
-            Func<DigestionParams, DigestionParams> save = WindowSaves[window];
+            Func<DigestionParams, bool, bool, DigestionParams> save = WindowSaves[window];
             var loaded = new DigestionParams("trypsin", maxMissedCleavages: 3, minPeptideLength: 8, maxPeptideLength: 40,
                 maxModificationIsoforms: 512, initiatorMethionineBehavior: InitiatorMethionineBehavior.Cleave,
                 maxModsForPeptides: 5, searchModeType: CleavageSpecificity.Semi, fragmentationTerminus: FragmentationTerminus.Both,
                 generateUnlabeledProteinsForSilac: false, keepNGlycopeptide: true, keepOGlycopeptide: true,
-                respectCleavageBlockingModifications: true);
+                respectCleavageBlockingModifications: true, respectCleavagePromotingModifications: true);
 
-            AssertSameSettings(save(loaded), loaded, $"the {window} window changed a setting the user did not touch");
+            AssertSameSettings(save(loaded, loaded.RespectCleavageBlockingModifications, loaded.RespectCleavagePromotingModifications), loaded,
+                $"the {window} window changed a setting the user did not touch");
         }
 
         /// <summary>
@@ -141,7 +209,9 @@ namespace Test.GuiTests
                 maxModsForPeptides: 1,
                 initiatorMethionineBehavior: InitiatorMethionineBehavior.Retain,
                 searchMode: (CleavageSpecificity.Full, FragmentationTerminus.Both),
-                generateUnlabeledProteinsForSilac: true);
+                generateUnlabeledProteinsForSilac: true,
+                respectCleavageBlockingModifications: true,
+                respectCleavagePromotingModifications: true);
 
             Assert.That(saved.SpecificProtease.Name, Is.EqualTo("Arg-C"));
             Assert.That(saved.MaxMissedCleavages, Is.EqualTo(1));
@@ -152,6 +222,8 @@ namespace Test.GuiTests
             Assert.That(saved.InitiatorMethionineBehavior, Is.EqualTo(InitiatorMethionineBehavior.Retain));
             Assert.That(saved.SearchModeType, Is.EqualTo(CleavageSpecificity.Full));
             Assert.That(saved.GeneratehUnlabeledProteinsForSilac, Is.True);
+            Assert.That(saved.RespectCleavageBlockingModifications, Is.True);
+            Assert.That(saved.RespectCleavagePromotingModifications, Is.True);
         }
 
         /// <summary>
