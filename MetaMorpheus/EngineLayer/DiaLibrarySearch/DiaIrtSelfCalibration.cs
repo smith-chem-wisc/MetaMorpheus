@@ -120,13 +120,14 @@ public static class DiaIrtSelfCalibration
     /// DIA-NN's signal share stays off as well: it was benchmarked in the main search only, and in calibration it moved the
     /// anchors and cost HF-X 1.5% on seed 0. The network is <see cref="CalibrationNetworkLayers"/>. Calibration only picks
     /// anchors, so it has no use for the tree blend or the neighbour evidence, and it stays on the candidate rule and features it was tuned with, without the summed core.
+    /// Candidate spacing stays at the half width and peptidoform evidence off: both were benchmarked in the main search only, as is protein support.
     /// </summary>
     public static DiaLibrarySearchParameters CalibrationParameters(DiaLibrarySearchParameters parameters) =>
         parameters with { DiaNnFragmentFilter = false, Ms1Offset = null, Ms1TolerancePpm = Math.Max(parameters.Ms1TolerancePpm, CalibrationMs1TolerancePpm), DiaNnSignalShare = false,
             InterferenceExplainedFragments = CalibrationInterferenceExplainedFragments, ClassifierNetworkLayers = [.. CalibrationNetworkLayers],
             ClassifierTreeBlend = false, CandidatePeaksFromSummedCore = false, NeighbourEvidence = false, FragmentIntensities = null, IrtComposition = null,
             MaxToleranceCoElution = false, Ms1TightCorrelation = false, SqrtCoElution = false, Ms1PeakEnvelopeTight = false, Ms1PeakSignalFraction = false, Ms1PeakPoints = false, Ms1PeakFeatures = false,
-            QuantifyPrecursors = false };
+            Ms1InterpolatedTraces = false, CandidateApexSpacingScans = null, PeptidoformEvidence = false, ProteinSupport = false, QuantifyPrecursors = false };
 
     /// <summary>
     /// MS1 tolerance during calibration, before the run's offset is known: wide enough for an error that drifts up to 3 ppm off
@@ -186,11 +187,14 @@ public static class DiaIrtSelfCalibration
             throw new MetaMorpheusException("Could not calibrate retention time: the run has no DIA MS2 scans.");
 
         // Only targets with a library time set the range: a missing one reads as NaN, which a sort puts below every
-        // number, so a few percent of them made the first pass's window NaN
+        // number, so a few percent of them made the first pass's window NaN. Only those the search keeps count, so the range
+        // and the first pass's sample are sized from what is searched
         double[] targetIrts = library.QueryMzWindow(0, float.MaxValue).ToArray()
-            .Where(e => e.IsDecoy == 0 && float.IsFinite(e.Irt)).Select(e => (double)e.Irt).Order().ToArray();
+            .Where(e => e.IsDecoy == 0 && float.IsFinite(e.Irt) && (parameters.SearchedPrecursors is null || parameters.SearchedPrecursors[e.PrecursorIdx]))
+            .Select(e => (double)e.Irt).Order().ToArray();
         if (targetIrts.Length == 0)
-            throw new MetaMorpheusException("Could not calibrate retention time: the library holds no target precursors with a library time.");
+            throw new MetaMorpheusException("Could not calibrate retention time: the library holds no target precursors with a library time" +
+                (parameters.SearchedPrecursors is null ? "." : " within the search's peptide lengths."));
 
         double lowIrt = targetIrts[(int)(0.02 * (targetIrts.Length - 1))];
         double highIrt = targetIrts[(int)(0.98 * (targetIrts.Length - 1))];

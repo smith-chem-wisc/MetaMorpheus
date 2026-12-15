@@ -570,14 +570,13 @@ namespace Test.MetaDraw
 
                 // Checks to see if the stationary sequence updated with the new positioning
                 string modifiedBaseSeq = psm.BaseSeq.Substring(MetaDrawSettings.FirstAAonScreenIndex, MetaDrawSettings.NumberOfAAOnScreen);
-                string fullSequence = modifiedBaseSeq;
-                var modDictionary = peptide.AllModsOneIsNterminus.Where(p => p.Key - 1 >= MetaDrawSettings.FirstAAonScreenIndex
-                    && p.Key - 1 < (MetaDrawSettings.FirstAAonScreenIndex + MetaDrawSettings.NumberOfAAOnScreen)).OrderByDescending(p => p.Key);
-                foreach (var mod in modDictionary)
-                {
-                    // if modification is within the visible region
-                    fullSequence = fullSequence.Insert(mod.Key - 1 - MetaDrawSettings.FirstAAonScreenIndex, "[" + mod.Value.ModificationType + ":" + mod.Value.IdWithMotif + "]");
-                }
+
+                // The window shows residues FirstAAonScreenIndex + 1 to FirstAAonScreenIndex + NumberOfAAOnScreen (one-based),
+                // keyed one more in AllModsOneIsNterminus; the N-terminal mod (key 1) shows only when the window starts at the first residue.
+                int first = MetaDrawSettings.FirstAAonScreenIndex;
+                int last = first + MetaDrawSettings.NumberOfAAOnScreen;
+                var expectedModCount = peptide.AllModsOneIsNterminus.Keys
+                    .Count(key => key == 1 ? first == 0 : key - 1 > first && key - 1 <= last);
 
                 List<MatchedFragmentIon> matchedIons = psm.MatchedIons.Where(p =>
                 {
@@ -592,7 +591,6 @@ namespace Test.MetaDraw
 
                 var expectedBaseSequence = modifiedBaseSeq.Length;
                 var expectedIonAnnotations = matchedIons.Count;
-                var expectedModCount = fullSequence.Count(p => p == '[');
                 var expectedNumberCount = startAA.Length + endAA.Length;
                 var expectedNumberLineConnectorCount = 2;
 
@@ -1763,6 +1761,77 @@ namespace Test.MetaDraw
 
             //test no errors
             Assert.That(errors == null || !errors.Any());
+        }
+
+        [Test]
+        public static void DisplayPsmWithNTerminalAndResidueMods()
+        {
+            // [Common Biological:Acetylation on X]SDKPDM[Common Variable:Oxidation on M]AEIEK...: the N-terminal
+            // mod's text used to be prepended before the residue mods were inserted at base-sequence positions,
+            // so the oxidation landed inside the acetylation's brackets and the segment could not be parsed.
+            var metadrawLogic = new MetaDrawLogic();
+            metadrawLogic.SpectraFilePaths.Add(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\InternalTest.mgf"));
+            metadrawLogic.SpectralMatchResultFilePaths.Add(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\SequenceCoverageTestPSM.psmtsv"));
+            Assert.That(metadrawLogic.LoadFiles(true, true), Is.Empty);
+
+            var psm = metadrawLogic.FilteredListOfPsms.First();
+            Assert.That(psm.FullSequence, Does.StartWith("[Common Biological:Acetylation on X]SDKPDM[Common Variable:Oxidation on M]"));
+
+            MetaDrawSettings.FirstAAonScreenIndex = 0;
+            MetaDrawSettings.NumberOfAAOnScreen = psm.BaseSeq.Length;
+            MetaDrawSettings.DrawMatchedIons = true;
+            MetaDrawSettings.DisplayInternalIons = false;
+            var stationaryCanvas = new Canvas();
+            var scrollableCanvas = new Canvas();
+            var sequenceAnnotationCanvas = new Canvas();
+
+            Assert.DoesNotThrow(() => metadrawLogic.DisplaySequences(stationaryCanvas, scrollableCanvas, sequenceAnnotationCanvas, psm));
+
+            // every residue drawn, and both modifications drawn as circles
+            foreach (var canvas in new[] { metadrawLogic.ScrollableSequence.SequenceDrawingCanvas, sequenceAnnotationCanvas, metadrawLogic.StationarySequence.SequenceDrawingCanvas })
+                Assert.That(canvas.Children.OfType<Ellipse>().Count(), Is.EqualTo(2));
+            Assert.That(sequenceAnnotationCanvas.Children.OfType<TextBlock>().Count(), Is.EqualTo(psm.BaseSeq.Length));
+        }
+
+        [Test]
+        public static void FullSequenceOfRangeKeepsEveryModOnItsResidue()
+        {
+            var psm = SpectrumMatchTsvReader.ReadTsv<PsmFromTsv>(
+                Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\SequenceCoverageTestPSM.psmtsv"), out _)[0];
+            var mods = psm.ToBioPolymerWithSetMods().AllModsOneIsNterminus;
+            string baseSeq = psm.BaseSeq;
+            const string acetyl = "[Common Biological:Acetylation on X]";
+            const string oxidation = "[Common Variable:Oxidation on M]";
+
+            // the whole match gives back its own full sequence
+            Assert.That(DrawnSequence.FullSequenceOfRange(baseSeq, mods, 0, baseSeq.Length), Is.EqualTo(psm.FullSequence));
+
+            // first annotation segment: N-terminal mod in front, oxidation after M, not inside the acetylation
+            Assert.That(DrawnSequence.FullSequenceOfRange(baseSeq, mods, 0, 10), Is.EqualTo(acetyl + "SDKPDM" + oxidation + "AEIE"));
+
+            // a later segment carries neither
+            Assert.That(DrawnSequence.FullSequenceOfRange(baseSeq, mods, 10, 10), Is.EqualTo(baseSeq.Substring(10, 10)));
+
+            // a window ending on M keeps M's mod; one starting just after M does not show it in front
+            Assert.That(DrawnSequence.FullSequenceOfRange(baseSeq, mods, 0, 6), Is.EqualTo(acetyl + "SDKPDM" + oxidation));
+            Assert.That(DrawnSequence.FullSequenceOfRange(baseSeq, mods, 6, 4), Is.EqualTo("AEIE"));
+            Assert.That(DrawnSequence.FullSequenceOfRange(baseSeq, mods, 1, 5), Is.EqualTo("DKPDM" + oxidation));
+        }
+
+        [Test]
+        public static void FullSequenceOfRangeWritesTheCTerminalModOnlyAtTheEnd()
+        {
+            var acetylation = GlobalVariables.AllModsKnownDictionary["Acetylation on X"];
+            var oxidation = GlobalVariables.AllModsKnownDictionary["Oxidation on M"];
+            var mods = new Dictionary<int, Omics.Modifications.Modification> { [1] = acetylation, [3] = oxidation, ["PMEPTIDE".Length + 2] = acetylation };
+
+            string acetyl = $"[{acetylation.ModificationType}:{acetylation.IdWithMotif}]";
+            string ox = $"[{oxidation.ModificationType}:{oxidation.IdWithMotif}]";
+
+            Assert.That(DrawnSequence.FullSequenceOfRange("PMEPTIDE", mods, 0, 8), Is.EqualTo(acetyl + "PM" + ox + "EPTIDE-" + acetyl));
+            Assert.That(DrawnSequence.FullSequenceOfRange("PMEPTIDE", mods, 4, 4), Is.EqualTo("TIDE-" + acetyl));
+            Assert.That(DrawnSequence.FullSequenceOfRange("PMEPTIDE", mods, 4, 3), Is.EqualTo("TID"));
+            Assert.That(DrawnSequence.FullSequenceOfRange("PMEPTIDE", mods, 0, 8, includeCTerminalMod: false), Is.EqualTo(acetyl + "PM" + ox + "EPTIDE"));
         }
 
         [Test]
