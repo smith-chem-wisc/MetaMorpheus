@@ -214,6 +214,11 @@ namespace MetaMorpheusGUI
                     MessageBox.Show("Motif must contain exactly one uppercase letter", "Error", MessageBoxButton.OK, MessageBoxImage.Hand);
                     return true;
                 }
+                if (!ModificationMotif.TryGetMotif(motif, out _))
+                {
+                    MessageBox.Show("Motif must contain only letters", "Error", MessageBoxButton.OK, MessageBoxImage.Hand);
+                    return true;
+                }
             }
             else
             {
