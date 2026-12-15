@@ -452,6 +452,32 @@ namespace EngineLayer
             return builder.ToString(0, length);
         }
 
+        /// <summary>
+        /// The notch FDR columns of a match (cumulative target, cumulative decoy and q-value at its notch), as every match writer reports
+        /// them. A match whose tied hypotheses sit at different notches, never resolved by disambiguation, has no single notch value
+        /// (QValueNotch above 1), so it reports its best surviving hypothesis's; " " when no hypothesis has one.
+        /// </summary>
+        internal static (string CumulativeTargetNotch, string CumulativeDecoyNotch, string QValueNotch) NotchFdrColumns(SpectralMatch peptide, FdrAnalysis.FdrInfo fdrInfo, bool writePeptideLevelFdr)
+        {
+            // ambiguous notch, has never been resolved by our disambiguation, so take the best of the notches for the fdr columns.
+            if (peptide.Notch == null && fdrInfo.QValueNotch > 1)
+            {
+                var min = peptide.BestMatchingBioPolymersWithSetMods.MinBy(b => writePeptideLevelFdr ? b.PeptideQValueNotch : b.QValueNotch);
+
+                if (min != null && (writePeptideLevelFdr ? min.PeptideQValueNotch : min.QValueNotch).HasValue)
+                {
+                    return ((writePeptideLevelFdr ? min.PeptideCumulativeTargetNotch : min.CumulativeTargetNotch)!.Value.ToString("F6", CultureInfo.InvariantCulture),
+                            (writePeptideLevelFdr ? min.PeptideCumulativeDecoyNotch : min.CumulativeDecoyNotch)!.Value.ToString("F6", CultureInfo.InvariantCulture),
+                            (writePeptideLevelFdr ? min.PeptideQValueNotch : min.QValueNotch)!.Value.ToString("F6", CultureInfo.InvariantCulture));
+                }
+                return (" ", " ", " ");
+            }
+
+            return (fdrInfo.CumulativeTargetNotch.ToString("F6", CultureInfo.InvariantCulture),
+                    fdrInfo.CumulativeDecoyNotch.ToString("F6", CultureInfo.InvariantCulture),
+                    fdrInfo.QValueNotch.ToString("F6", CultureInfo.InvariantCulture));
+        }
+
         internal static void AddMatchScoreData(Dictionary<string, string> s, SpectralMatch peptide, bool writePeptideLevelFdr = false)
         {
             string spectralAngle = peptide == null ? " " : peptide.SpectralAngle.ToString("F4");
@@ -484,25 +510,7 @@ namespace EngineLayer
                 PEP = fdrInfo.PEP.ToString();
                 PEP_Qvalue = fdrInfo.PEP_QValue.ToString();
 
-                // ambiguous notch, has never been resolved by our disambiguation, so take the best of the notches for the fdr columns. 
-                if (peptide.Notch == null && fdrInfo.QValueNotch > 1)
-                {
-                    var min = peptide.BestMatchingBioPolymersWithSetMods.MinBy(b => writePeptideLevelFdr ? b.PeptideQValueNotch : b.QValueNotch);
-
-                    if (min != null && (writePeptideLevelFdr ? min.PeptideQValueNotch : min.QValueNotch).HasValue)
-                    {
-                        cumulativeTargetNotch = (writePeptideLevelFdr ? min.PeptideCumulativeTargetNotch : min.CumulativeTargetNotch)!.Value.ToString("F6", CultureInfo.InvariantCulture);
-                        cumulativeDecoyNotch = (writePeptideLevelFdr ? min.PeptideCumulativeDecoyNotch : min.CumulativeDecoyNotch)!.Value.ToString("F6", CultureInfo.InvariantCulture);
-                        qValueNotch = (writePeptideLevelFdr ? min.PeptideQValueNotch : min.QValueNotch)!.Value.ToString("F6", CultureInfo.InvariantCulture);
-                    }
-                    // else: leave values as " " (already initialized at line 336-338)
-                }
-                else
-                {
-                    cumulativeTargetNotch = fdrInfo.CumulativeTargetNotch.ToString("F6", CultureInfo.InvariantCulture);
-                    cumulativeDecoyNotch = fdrInfo.CumulativeDecoyNotch.ToString("F6", CultureInfo.InvariantCulture);
-                    qValueNotch = fdrInfo.QValueNotch.ToString("F6", CultureInfo.InvariantCulture);
-                }
+                (cumulativeTargetNotch, cumulativeDecoyNotch, qValueNotch) = NotchFdrColumns(peptide, fdrInfo, writePeptideLevelFdr);
             }
 
             s[SpectrumMatchFromTsvHeader.CumulativeTarget] = cumulativeTarget;
