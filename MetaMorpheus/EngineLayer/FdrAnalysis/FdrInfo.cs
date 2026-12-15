@@ -9,9 +9,9 @@
         public double QValue { get; set; }
         public double QValueNotch { get; set; }
         /// <summary>
-        /// The classifier's value: 1 minus the Platt-calibrated probability of the best hypothesis. Every ranking, q-value
-        /// and rule reads this one. It is calibrated to the rows the model trained on, not to the matches it scores, so it
-        /// is not reported as the PEP when <see cref="EstimatedPep"/> exists.
+        /// The classifier's value: 1 minus the probability it gives the best hypothesis, a fixed sigmoid of its raw score.
+        /// Every ranking, q-value and rule reads this one. The model is fitted to the rows it trained on, not to the matches
+        /// it scores, so this is not reported as the PEP when <see cref="EstimatedPep"/> exists.
         /// </summary>
         public double PEP { get; set; }
         public double PEP_QValue { get; set; }
