@@ -16,6 +16,7 @@ using Readers;
 using SpectralAveraging;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using EngineLayer.DatabaseLoading;
@@ -243,7 +244,7 @@ namespace Test
         public static void GlycoSpectralHeader()
         {
             string header = GlycoSpectralMatch.GetTabSepHeaderSingle().ToLower().Trim();
-            string expectedHeader = "File Name\tScan Number\tScan Retention Time\tPrecursor Scan Number\tPrecursor MZ\tPrecursor Charge\tPrecursor Mass\tProtein Accession\tOrganism Name\tProtein Name\tMissed Cleavages\tStart and End Residues In Protein\tBase Sequence\tFlanking Residues\tFull Sequence\tNumber of Mods\tPeptide Monoisotopic Mass\tScore\tRank\tMatched Ion Series\tMatched Ion Mass-To-Charge Ratios\tMatched Ion Mass Diff (Da)\tMatched Ion Mass Diff (Ppm)\tMatched Ion Intensities\tMatched Ion Counts\tDecoy/Contaminant/Target\tQValue\tPEP\tPEP_QValue\t".ToLower();
+            string expectedHeader = "File Name\tScan Number\tScan Retention Time\tPrecursor Scan Number\tPrecursor MZ\tPrecursor Charge\tPrecursor Mass\tProtein Accession\tOrganism Name\tProtein Name\tMissed Cleavages\tStart and End Residues In Protein\tBase Sequence\tFlanking Residues\tFull Sequence\tNumber of Mods\tPeptide Monoisotopic Mass\tNotch\tScore\tRank\tMatched Ion Series\tMatched Ion Mass-To-Charge Ratios\tMatched Ion Mass Diff (Da)\tMatched Ion Mass Diff (Ppm)\tMatched Ion Intensities\tMatched Ion Counts\tDecoy/Contaminant/Target\tQValue\tQValue Notch\tPEP\tPEP_QValue\t".ToLower();
             Assert.That(header.Equals(expectedHeader.Trim()));
         }
 
@@ -356,7 +357,7 @@ namespace Test
         public static void GlycoTest_MotifExist()
         {
             string baseSeq = "AFGQFFSPGEVIYNKTDRAG";
-            var exist = GlycoSpectralMatch.MotifExist(baseSeq, new string[] { "Nxt", "Nxs" });
+            var exist = GlycoSpectralMatch.MotifExist(new PeptideWithSetModifications(baseSeq, null), new string[] { "Nxt", "Nxs" });
             Assert.That(exist);
         }
 
@@ -816,8 +817,8 @@ namespace Test
             glycoSearchTask._glycoSearchParameters.WriteDecoys = true;
             glycoSearchTask._glycoSearchParameters.DecoyType = DecoyType.Reverse;
             glycoSearchTask.CommonParameters = new CommonParameters(dissociationType: DissociationType.HCD, trimMsMsPeaks: false, 
-                precursorMassTolerance: new PpmTolerance(6), productMassTolerance: new PpmTolerance(10), qValueThreshold: 1, 
-                pepQValueThreshold: 1, scoreCutoff: 1);
+                precursorMassTolerance: new PpmTolerance(6), productMassTolerance: new PpmTolerance(10),
+                identificationFilter: EngineLayer.SpectrumMatch.FilterType.QValueNotch, filterThreshold: 1, scoreCutoff: 1);
 
             DbForTask targetDbForTask = new(Path.Combine(TestContext.CurrentContext.TestDirectory, @"GlycoTestData\GlycoProteinFASTA_7proteins.fasta"), false);
             DbForTask dbContaminant = new DbForTask(Path.Combine(TestContext.CurrentContext.TestDirectory, @"GlycoTestData\P02649.fasta"), true);
@@ -1443,6 +1444,20 @@ namespace Test
 
             Assert.That(proteinGroupFields[0], Is.EqualTo("Q9GZM5"));
 
+            // each file's _QuantifiedPeaks.tsv holds that file's peaks only, as AllQuantifiedPeaks.tsv lists them
+            string[] allPeaks = File.ReadAllLines(Path.Combine(outputFolderWithTask, "AllQuantifiedPeaks.tsv"));
+            int fileNameColumn = Array.IndexOf(allPeaks[0].Split('\t'), "File Name");
+            Assert.That(fileNameColumn, Is.GreaterThanOrEqualTo(0));
+            foreach (string file in new[] { "171025_06subset_1", "171025_06subset_2" })
+            {
+                string[] expectedRows = allPeaks.Skip(1).Where(row => row.Split('\t')[fileNameColumn] == file).ToArray();
+                Assert.That(expectedRows, Is.Not.Empty, $"premise: {file} has quantified peaks");
+
+                string[] perFile = File.ReadAllLines(Path.Combine(outputFolderWithTask, "IndividualFileResults", file, file + "_QuantifiedPeaks.tsv"));
+                Assert.That(perFile[0], Is.EqualTo(allPeaks[0]), $"{file}: same header as AllQuantifiedPeaks.tsv");
+                Assert.That(perFile.Skip(1).ToArray(), Is.EqualTo(expectedRows), $"{file}: its own peaks only, in AllQuantifiedPeaks.tsv's order");
+            }
+
             File.Delete(experimentalDesignFilePath);
             Directory.Delete(outputFolder, true);
         }
@@ -1760,6 +1775,30 @@ namespace Test
             List<string> folderContents = Directory.GetFiles(Path.Combine(outputFolder,"Task")).Select(p => Path.GetFileName(p)).ToList();
             string spectrumLibrary = folderContents.Where(p => p.Contains("SpectralLibrary")).FirstOrDefault();
             Assert.That(spectrumLibrary.Contains(".msp"));
+
+            // The library holds the glycopeptides of AllPSMs.psmtsv, in its order. A glycopeptide's glycans are modifications
+            // on it, so its theoretical mass includes them: each is stored at that mass's m/z, which lies within the search's
+            // 10 ppm precursor tolerance of the m/z its scan measured.
+            string[] psmLines = File.ReadAllLines(Path.Combine(outputFolder, "Task", "AllPSMs.psmtsv"));
+            string[] header = psmLines[0].Split('\t');
+            int fullSequenceIndex = Array.IndexOf(header, SpectrumMatchFromTsvHeader.FullSequence);
+            int chargeIndex = Array.IndexOf(header, SpectrumMatchFromTsvHeader.PrecursorCharge);
+            int measuredMzIndex = Array.IndexOf(header, SpectrumMatchFromTsvHeader.PrecursorMz);
+            int massIndex = Array.IndexOf(header, SpectrumMatchFromTsvHeader.PeptideMonoMass);
+            List<string[]> psms = psmLines.Skip(1).Select(l => l.Split('\t')).Where(p => p[massIndex] != "---").ToList();
+            var stored = SpectralLibraryPrecursorMzTests.ReadMspPrecursors(Path.Combine(outputFolder, "Task", spectrumLibrary));
+            Assert.That(stored, Is.Not.Empty);
+            Assert.That(stored.Count, Is.EqualTo(psms.Count));
+            for (int i = 0; i < stored.Count; i++)
+            {
+                int charge = int.Parse(psms[i][chargeIndex], CultureInfo.InvariantCulture);
+                double theoreticalMz = Chemistry.ClassExtensions.ToMz(double.Parse(psms[i][massIndex], CultureInfo.InvariantCulture), charge);
+                double measuredMz = double.Parse(psms[i][measuredMzIndex], CultureInfo.InvariantCulture);
+                Assert.That(stored[i].Name, Is.EqualTo(psms[i][fullSequenceIndex]));
+                Assert.That(stored[i].Charge, Is.EqualTo(charge));
+                Assert.That(stored[i].PrecursorMz, Is.EqualTo(theoreticalMz).Within(1e-6));
+                Assert.That(Math.Abs(stored[i].PrecursorMz - measuredMz) / measuredMz * 1e6, Is.LessThan(10));
+            }
 
             Directory.Delete(outputFolder, true);
         }

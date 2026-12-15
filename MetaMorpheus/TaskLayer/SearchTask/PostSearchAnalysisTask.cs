@@ -20,6 +20,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using EngineLayer.DatabaseLoading;
 using MzLibUtil;
 using Omics.Digestion;
@@ -27,6 +28,7 @@ using Omics.BioPolymer;
 using Omics.Modifications;
 using Omics.SpectrumMatch;
 using EngineLayer.SpectrumMatch;
+using EngineLayer.Util;
 using Omics.Fragmentation;
 using MassSpectrometry.MzSpectra;
 using PredictionClients.Koina.AbstractClasses;
@@ -109,6 +111,7 @@ namespace TaskLayer
             ConstructResultsDictionary();
             DoMassDifferenceLocalizationAnalysis();
             ProteinAnalysis();
+            RecordSdrfProvenance();
             QuantificationAnalysis();
 
             ReportProgress(new ProgressEventArgs(100, "Done!", new List<string> { Parameters.SearchTaskId, "Individual Spectra Files" }));
@@ -154,17 +157,18 @@ namespace TaskLayer
                 WriteDigestionCountHistogram();
             }
 
-            if (Parameters.SearchParameters.WriteSdrf)
+            if (WritesSdrf)
             {
                 WriteSdrf();
             }
 
             WriteFlashLFQResults();
+            WriteQuantificationMethods();
 
             if (Parameters.BioPolymerList.Any((p => p.AppliedSequenceVariations.Count > 0)))
             {
                 // The variant tables re-run FDR on the variant matches alone. Their values must not outlive them:
-                // a chained TruncationSearchTask reads the whole-search FDR from these matches.
+                // the truncation search (AddTruncations) reads the whole-search FDR from these matches.
                 using (FdrInfoSnapshot.Take(Parameters.AllSpectralMatches))
                 {
                     WriteVariantResults();
@@ -577,7 +581,21 @@ namespace TaskLayer
             }
 
             // run parsimony
+            int ambiguousBeforeParsimony = Parameters.AllSpectralMatches.Count(p => p.FullSequence == null);
             ProteinParsimonyResults proteinAnalysisResults = (ProteinParsimonyResults)(new ProteinParsimonyEngine(Parameters.AllSpectralMatches, Parameters.SearchParameters.ModPeptidesAreDifferent, CommonParameters, this.FileSpecificParameters, new List<string> { Parameters.SearchTaskId }).Run());
+
+            // Parsimony trims each match to its parsimonious proteins, which can resolve a match that was ambiguous (no full
+            // sequence) when the peptide-level FDR picked each peptide's best-scoring match. A resolved match that now scores
+            // best is its peptide's row in the result files and the match protein FDR reads, but it carries no peptide-level
+            // values (FdrInfo's unset 2). Recalculate the q-values from the PEPs already trained, as DisambiguationEngine
+            // does after it removes hypotheses. Not for a semi- or non-specific search: its engine computed FDR separately
+            // for each FDR category (NonSpecificEnzymeSearchEngine.ResolveFdrCategorySpecificPsms), and recalculating over
+            // the pooled matches would replace those values.
+            if (Parameters.SearchParameters.SearchType != SearchType.NonSpecific
+                && Parameters.AllSpectralMatches.Count(p => p.FullSequence == null) < ambiguousBeforeParsimony)
+            {
+                CalculatePsmAndPeptideFdr(Parameters.AllSpectralMatches, doPep: false);
+            }
 
             // score protein groups and calculate FDR
             ProteinScoringAndFdrResults proteinScoringAndFdrResults = (ProteinScoringAndFdrResults)new ProteinScoringAndFdrEngine(
@@ -635,6 +653,37 @@ namespace TaskLayer
         }
 
         /// <summary>
+        /// Records in results.txt the SDRF this search read (the task's <see cref="SearchParameters.InputSdrfPath"/>, else the
+        /// SDRF beside the run's spectra files), by full path and sha256, and, when the run wrote the experimental design from
+        /// the SDRF beside the spectra files, which SDRF and how its condition was built (<see cref="SdrfForRun.Provenance"/>;
+        /// QuantProject, ruled 2026-11-07 and 2026-11-11). A reader of the results then knows what the grouping was read
+        /// from, and which part of it the user stated rather than the SDRF.
+        /// </summary>
+        private void RecordSdrfProvenance()
+        {
+            string input = InputSdrfPath;
+            if (!string.IsNullOrWhiteSpace(input))
+            {
+                string fullPath = Path.GetFullPath(input.Trim());
+                string line;
+                try
+                {
+                    line = $"Input SDRF: {fullPath} (sha256 {SdrfDesignMarker.Sha256Of(fullPath)}).";
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    line = $"Input SDRF: {fullPath}, which could not be read: {e.Message}";
+                }
+                Parameters.SearchTaskResults.AddTaskSummaryText(line);
+            }
+
+            if (!string.IsNullOrWhiteSpace(Parameters.RunSdrf?.Provenance))
+            {
+                Parameters.SearchTaskResults.AddTaskSummaryText(Parameters.RunSdrf.Provenance);
+            }
+        }
+
+        /// <summary>
         /// Runs isobaric (TMT/iTRAQ) quantification through mzLib's <see cref="QuantificationEngine"/>.
         /// </summary>
         /// <remarks>
@@ -668,6 +717,7 @@ namespace TaskLayer
             {
                 Warn($"No {GlobalVariables.TmtExperimentalDesignFileName} found next to the spectra files, so " +
                      "reporter ion intensities were written per PSM but not quantified per channel.");
+                _quantificationNotDone = $"there was no {GlobalVariables.TmtExperimentalDesignFileName} beside the spectra files, so the reporter intensities are in the .psmtsv files only";
                 return;
             }
 
@@ -677,6 +727,7 @@ namespace TaskLayer
             if (designErrors.Any())
             {
                 Warn("Error reading TMT design file: " + designErrors.First() + ". Skipping multiplex quantification");
+                _quantificationNotDone = $"{GlobalVariables.TmtExperimentalDesignFileName} could not be read (" + designErrors.First().TrimEnd('.') + ")";
                 return;
             }
 
@@ -712,6 +763,7 @@ namespace TaskLayer
             {
                 Warn("Could not build a quantification design from the TMT design file: " +
                      (projectionErrors.FirstOrDefault() ?? "unknown error") + ". Skipping multiplex quantification");
+                _quantificationNotDone = $"no design could be built from {GlobalVariables.TmtExperimentalDesignFileName} (" + (projectionErrors.FirstOrDefault() ?? "unknown error").TrimEnd('.') + ")";
                 return;
             }
             foreach (var warning in projectionWarnings)
@@ -719,7 +771,8 @@ namespace TaskLayer
 
             // includeAmbiguous: false is the unambiguous filter the design calls for. A PSM that could be
             // more than one peptide would otherwise have its channel intensities credited to whichever
-            // candidate happened to sort first.
+            // candidate happened to sort first. A PSM ambiguous only in where its modifications sit is kept here
+            // and decided once the groups are known, below: it is one peptide whatever the site.
             //
             // includeContaminants follows WriteContaminants, the same switch ProteinGroupIsWritten reads
             // below. Passing true unconditionally made the quantified set wider than the written set at
@@ -732,15 +785,36 @@ namespace TaskLayer
                 includeDecoys: false,
                 includeContaminants: includeContaminants,
                 includeAmbiguous: false,
-                includeAmbiguousMods: false,
+                includeAmbiguousMods: true,
                 includeHighQValuePsms: false);
 
             static bool CarriesReporterIons(SpectralMatch psm) =>
                 psm.IsobaricMassTagReporterIonIntensities is { Length: > 0 };
 
+            // Reporter ions come from the label. Intensities are read at the reporter m/z of every scan, so a
+            // peptide that carries no label -- a protein N-terminus acetylated before labelling, with no
+            // lysine -- has values too, and they are the signal of whatever was co-isolated with it.
+            // Quantifying such a match credits that signal to its peptide and protein. It is asked only of a
+            // match with one sequence, or with candidates that differ only in where their modifications sit
+            // (IsOnePeptide), so every candidate it names carries the same modifications.
+            static bool CarriesMultiplexLabel(SpectralMatch psm) =>
+                psm.GetIdentifiedBioPolymersWithSetMods().All(peptide => peptide.AllModsOneIsNterminus.Values
+                    .Any(mod => mod.ModificationType == "Multiplex Label"));
+
+            // A PSM ambiguous in its full sequence is kept only when it is ambiguous in nothing but where its
+            // modifications sit (mzLib quantifies it as a LocalizationAmbiguousPeptide); different peptides, or
+            // different modifications, stay out as before.
+            static bool IsOnePeptide(SpectralMatch psm) =>
+                psm.FullSequence != null || LocalizationAmbiguousPeptide.SiteFreeIdentityOrNull(psm) != null;
+
+            static bool IsQuantifiable(SpectralMatch psm) =>
+                CarriesReporterIons(psm) && IsOnePeptide(psm) && CarriesMultiplexLabel(psm);
+
             var filteredPsms = FilterMatches(Parameters.SearchParameters.WriteContaminants);
 
-            var quantifiablePsms = filteredPsms.Where(CarriesReporterIons).ToList();
+            var withReporterIons = filteredPsms.Where(CarriesReporterIons).Where(IsOnePeptide).ToList();
+            var quantifiablePsms = withReporterIons.Where(CarriesMultiplexLabel).ToList();
+            int unlabelledPsms = withReporterIons.Count - quantifiablePsms.Count;
 
             if (quantifiablePsms.Count == 0)
             {
@@ -748,13 +822,21 @@ namespace TaskLayer
                 // reporter-bearing match in a run can be a contaminant, and the plain wording then
                 // blames the data for what the filter above removed. Asked only on the way out, so a
                 // run that quantifies never pays for the second filter.
-                bool contaminantsCarriedThemAll = !Parameters.SearchParameters.WriteContaminants
-                    && FilterMatches(includeContaminants: true).Any(CarriesReporterIons);
+                bool contaminantsCarriedThemAll = unlabelledPsms == 0
+                    && !Parameters.SearchParameters.WriteContaminants
+                    && FilterMatches(includeContaminants: true).Any(IsQuantifiable);
 
-                Warn(contaminantsCarriedThemAll
+                Warn(unlabelledPsms > 0
+                    ? $"{unlabelledPsms} spectral match(es) carried reporter ion intensities, but none carried a " +
+                      "multiplex label modification, so none can be quantified by its channels. Is the label set " +
+                      "as a fixed modification? Skipping multiplex quantification"
+                    : contaminantsCarriedThemAll
                     ? "Every spectral match that carried reporter ion intensities was a contaminant, and " +
                       "contaminants are not being written. Skipping multiplex quantification"
                     : "No spectral matches carried reporter ion intensities. Skipping multiplex quantification");
+                _quantificationNotDone = unlabelledPsms > 0 ? "no spectral match with reporter ions carried the label"
+                    : contaminantsCarriedThemAll ? "every spectral match with reporter ions was a contaminant, and contaminants are not written"
+                    : "no spectral match carried reporter ions";
                 return;
             }
 
@@ -762,6 +844,7 @@ namespace TaskLayer
             {
                 Warn("Multiplex quantification needs protein groups, which this search did not produce " +
                      "(parsimony may be off). Skipping multiplex quantification");
+                _quantificationNotDone = "it needs protein groups, and this search made none (parsimony may be off)";
                 return;
             }
 
@@ -779,10 +862,28 @@ namespace TaskLayer
             {
                 Warn("No protein group survived the filters that decide what reaches AllProteinGroups.tsv, " +
                      "so there is nothing to quantify onto. Skipping multiplex quantification");
+                _quantificationNotDone = "no protein group passed the filters of the protein group table";
                 return;
             }
 
+            // A localization-ambiguous PSM is unique to the one group all its candidates belong to and counts for it,
+            // as in label-free quantification; one whose candidates span groups, or belong to none, would be credited
+            // by guessing which group it measured, so it is left out. Judged among every group, as the engine judges
+            // uniqueness.
+            var groupsOfPsm = new Dictionary<SpectralMatch, int>();
+            foreach (var proteinGroup in ProteinGroups)
+            {
+                foreach (var psm in proteinGroup.AllPsmsBelowOnePercentFDR.Cast<SpectralMatch>().Where(psm => psm.FullSequence == null))
+                {
+                    groupsOfPsm[psm] = groupsOfPsm.GetValueOrDefault(psm) + 1;
+                }
+            }
+            quantifiablePsms.RemoveAll(psm => psm.FullSequence == null && groupsOfPsm.GetValueOrDefault(psm) != 1);
+
+            // The peptide rows of single sequences. mzLib builds the localization-ambiguous rows from the PSMs
+            // themselves; listing their candidates here would add an empty row for each site.
             var peptides = quantifiablePsms
+                .Where(psm => psm.FullSequence != null)
                 .SelectMany(psm => psm.GetIdentifiedBioPolymersWithSetMods())
                 .Distinct()
                 .ToList();
@@ -832,10 +933,23 @@ namespace TaskLayer
             if (!results.Success)
             {
                 Warn("Multiplex quantification did not run: " + results.Summary);
+                _quantificationNotDone = "the quantification engine did not run (" + results.Summary.TrimEnd('.') + ")";
                 return;
             }
 
             Parameters.MultiplexQuantificationResults = results;
+            _multiplexFacts = new MultiplexQuantificationFacts
+            {
+                Tag = tag?.TagType.ToString() ?? Parameters.SearchParameters.MultiplexModId,
+                Channels = tag?.ChannelLabels.Count ?? 0,
+                Files = tmtFiles.Count,
+                Plexes = tmtFiles.Select(file => file.Plex).Distinct().Count(),
+                Filter = FilteredPsms.Describe(CommonParameters),
+                SpectralMatches = quantifiablePsms.Count,
+                Unlabelled = unlabelledPsms,
+                SharedPeptides = Parameters.SearchParameters.UseSharedPeptidesForLFQ,
+                ContaminantsWritten = Parameters.SearchParameters.WriteContaminants,
+            };
 
             // The engine drops any match it cannot attribute to exactly one full sequence, and counts them
             // rather than throwing. Reported here because the loss is otherwise invisible: the peptide and
@@ -848,6 +962,17 @@ namespace TaskLayer
                 Warn($"{results.AmbiguousSpectralMatchesExcluded} spectral match(es) were left out of " +
                      "multiplex quantification because they did not identify exactly one full sequence, so the " +
                      "peptide and protein tables total less than the reporter ion columns in the .psmtsv");
+            }
+
+            // Said now and in results.txt: the .psmtsv still shows these matches' reporter columns, so without
+            // the count the tables look as if they lost them.
+            if (unlabelledPsms > 0)
+            {
+                string unlabelled = $"{unlabelledPsms} spectral match(es) carried reporter ion intensities but no " +
+                    "multiplex label modification, and were left out of multiplex quantification: a peptide without " +
+                    "the label releases no reporter ions, so their values came from co-isolated peptides";
+                Warn(unlabelled);
+                Parameters.SearchTaskResults.AddTaskSummaryText(unlabelled);
             }
 
             // Rebuild the per-group column schema the engine's write-back invalidated: assigning
@@ -881,17 +1006,10 @@ namespace TaskLayer
         }
 
         /// <summary>
-        /// The q-value threshold a protein group is held to for output, which follows whichever filter
-        /// type the PSMs were filtered under. When PEP filtering was requested but the PSMs fell back to the
-        /// q-value, protein groups are held to the same threshold the PSMs were (the smaller of the two), not to
-        /// the q-value threshold, which the GUI sets to 1 when its PEP box is ticked.
+        /// The q-value threshold a protein group is held to for output: the threshold of the identification filter the
+        /// PSMs were filtered under.
         /// </summary>
-        private double ProteinGroupQValueThreshold(FilteredPsms filteredPsms) => filteredPsms.FilterType switch
-        {
-            FilterType.PepQValue => CommonParameters.PepQValueThreshold,
-            _ when filteredPsms.PepFilteringNotDone != null && !filteredPsms.FilteringNotPerformed => filteredPsms.FilterThreshold,
-            _ => CommonParameters.QValueThreshold
-        };
+        private static double ProteinGroupQValueThreshold(FilteredPsms filteredPsms) => filteredPsms.FilterThreshold;
 
         /// <summary>
         /// True when a protein group will be written to AllProteinGroups.tsv under the current search
@@ -909,6 +1027,34 @@ namespace TaskLayer
         /// label-free quantification has run.
         /// </summary>
         private Dictionary<string, string> _localizationAmbiguousNames = new();
+
+        /// <summary>What label-free quantification did, for <see cref="QuantificationMethods"/>; null until FlashLFQ is set up.</summary>
+        private LabelFreeQuantificationFacts _labelFreeFacts;
+
+        /// <summary>What isobaric quantification did, for <see cref="QuantificationMethods"/>; null unless it ran.</summary>
+        private MultiplexQuantificationFacts _multiplexFacts;
+
+        /// <summary>Why quantification was asked for and not done, in words that follow "not done:"; null otherwise.</summary>
+        private string _quantificationNotDone;
+
+        /// <summary>
+        /// Writes <see cref="QuantificationMethods.FileName"/> beside the quantification tables: how their quantities were made, or
+        /// why there are none. Every search asked to quantify writes it, so a folder without it was not written by this version.
+        /// </summary>
+        private void WriteQuantificationMethods()
+        {
+            var search = Parameters.SearchParameters;
+            if (!search.DoMultiplexQuantification && !search.DoLabelFreeQuantification)
+            {
+                return;
+            }
+            bool multiplex = search.DoMultiplexQuantification;
+            string text = QuantificationMethods.Text(GlobalVariables.MetaMorpheusVersion, multiplex ? null : _labelFreeFacts,
+                multiplex ? null : Parameters.FlashLfqResults, multiplex ? _multiplexFacts : null, _quantificationNotDone);
+            string path = Path.Combine(Parameters.OutputFolder, QuantificationMethods.FileName);
+            File.WriteAllText(path, text, new UTF8Encoding(false));
+            FinishedWritingFile(path, new List<string> { Parameters.SearchTaskId });
+        }
 
         /// <summary>
         /// The sequence label-free quantification knows a match by: its full sequence, or for a localization-ambiguous
@@ -979,6 +1125,7 @@ namespace TaskLayer
                     if (errors.Any())
                     {
                         Warn("Error reading experimental design file: " + errors.First() + ". Skipping quantification");
+                        _quantificationNotDone = "ExperimentalDesign.tsv could not be read (" + errors.First().TrimEnd('.') + ")";
                         return;
                     }
 
@@ -992,6 +1139,7 @@ namespace TaskLayer
                 else if (Parameters.SearchParameters.Normalize)
                 {
                     Warn("Could not find experimental design file at " + assumedExperimentalDesignPath + ", which is required for normalization. Skipping quantification");
+                    _quantificationNotDone = "normalization needs an ExperimentalDesign.tsv beside the spectra files, and there was none";
                     return;
                 }
                 else
@@ -1142,6 +1290,9 @@ namespace TaskLayer
                     .Select(QuantifiedSequence)
                     .Distinct()
                     .OrderBy(sequence => sequence, StringComparer.Ordinal));
+
+                // What is quantified, counted before SILAC makes a copy of each match for every label.
+                int quantifiedTargets = psmsForQuantification.Count(psm => !psm.IsDecoy);
 
                 //If SILAC (Pre-Quantification) preparation
                 //Setup variables
@@ -1335,6 +1486,21 @@ namespace TaskLayer
                     silent: true,
                     maxThreads: CommonParameters.MaxThreadsToUsePerFile);
 
+                _labelFreeFacts = new LabelFreeQuantificationFacts
+                {
+                    Settings = flashLfqEngine.FlashParams,
+                    Files = spectraFileInfo,
+                    DesignFromFile = File.Exists(assumedExperimentalDesignPath),
+                    Filter = FilteredPsms.Describe(CommonParameters),
+                    SpectralMatches = quantifiedTargets,
+                    Parsimony = Parameters.SearchParameters.DoParsimony,
+                    ModifiedPeptidesAreDifferent = Parameters.SearchParameters.ModPeptidesAreDifferent,
+                    NoOneHitWonders = Parameters.SearchParameters.NoOneHitWonders,
+                    SilacLabels = (allSilacLabels ?? new List<SilacLabel>()).Append(startLabel).Append(endLabel).Where(label => label != null)
+                        .Select(label => label.OriginalAminoAcid + " labelled with " + label.LabelChemicalFormula + " (" + label.MassDifference + " Da)").ToList(),
+                    ContaminantsWritten = Parameters.SearchParameters.WriteContaminants,
+                };
+
                 // FlashLFQ reads an empty list of peptides to report as "report every identified peptide". When no peptide
                 // passes the peptide-level q-value there is nothing to report, so FlashLFQ is not run, as when nothing
                 // was identified; otherwise every peptide that failed would be reported. SILAC passes no list.
@@ -1342,6 +1508,7 @@ namespace TaskLayer
                 if (noPeptidePasses && flashLFQIdentifications.Any())
                 {
                     Warn("No peptide passed the peptide-level q-value, so none was quantified.");
+                    _quantificationNotDone = "no peptide passed the peptide-level threshold";
                 }
                 else if (flashLFQIdentifications.Any())
                 {
@@ -1407,6 +1574,7 @@ namespace TaskLayer
                     Warn("Could not restore count-based occupancy after the quantification failure: " + resetException.Message);
                 }
 
+                _quantificationNotDone = "it failed (" + e.Message.TrimEnd('.') + ")";
                 EngineCrashed("Quantification", e);
             }
         }
@@ -1588,11 +1756,12 @@ namespace TaskLayer
                     .SelectMany(pwsm => pwsm.SpecificBioPolymer.AllModsOneIsNterminus.Values)
                     .Any(mod => mod.OriginalId.Equals(Parameters.MultiplexModification.OriginalId))))
             {
-                WritePsmPlusMultiplexIons(psms, filePath);
+                WritePsmPlusMultiplexIons(psms, filePath, writePeptideLevelResults);
             }
             else
             {
-                WritePsmsToTsv(psms, filePath, Parameters.SearchParameters.ModsToWriteSelection, writePeptideLevelResults);
+                WritePsmsToTsv(psms, filePath, Parameters.SearchParameters.ModsToWriteSelection, writePeptideLevelResults,
+                    CommonParameters.MaxThreadsToUsePerFile);
             }
         }
         private void WritePsmResults()
@@ -1605,24 +1774,44 @@ namespace TaskLayer
                 includeAmbiguous: true,
                 includeHighQValuePsms: Parameters.SearchParameters.WriteHighQValuePsms);
 
-            // write PSMs
+            // write PSMs; the Percolator file is written from the same sorted list, which it used to sort again the same way
+            List<SpectralMatch> sortedPsms = psmsForPsmResults.OrderByDescending(p => p).ToList();
             string writtenFile = Path.Combine(Parameters.OutputFolder, $"All{GlobalVariables.AnalyteType.GetSpectralMatchLabel()}s.{GlobalVariables.AnalyteType.GetSpectralMatchExtension()}");
-            WritePsmsToTsv(psmsForPsmResults.OrderByDescending(p => p).ToList(), writtenFile, writePeptideLevelResults: false);
+            WritePsmsToTsv(sortedPsms, writtenFile, writePeptideLevelResults: false);
             FinishedWritingFile(writtenFile, new List<string> { Parameters.SearchTaskId });
 
             // write PSMs for percolator
             // percolator native read format is .tab
             writtenFile = Path.Combine(Parameters.OutputFolder, $"All{GlobalVariables.AnalyteType.GetSpectralMatchLabel()}s_FormattedForPercolator.tab");
-            WritePsmsForPercolator(psmsForPsmResults.OrderByDescending(p => p).ToList(), writtenFile);
+            WritePsmsForPercolator(sortedPsms, writtenFile);
             FinishedWritingFile(writtenFile, new List<string> { Parameters.SearchTaskId });
 
             // write summary text
-            string psmResultsText = $"All target {GlobalVariables.AnalyteType.GetSpectralMatchLabel()}s with " + psmsForPsmResults.GetFilterTypeString() + " <= " + Math.Round(psmsForPsmResults.FilterThreshold, 2) + ": " + psmsForPsmResults.TargetPsmsAboveThreshold;
-            ResultsDictionary[("All", $"{GlobalVariables.AnalyteType.GetSpectralMatchLabel()}s")] = WithPepFilteringNotDone(psmsForPsmResults, psmResultsText);
+            string psmResultsText = $"All target {GlobalVariables.AnalyteType.GetSpectralMatchLabel()}s with " + psmsForPsmResults.GetFilterTypeString() + " <= " + psmsForPsmResults.FilterThreshold.ToString(CultureInfo.InvariantCulture) + ": " + psmsForPsmResults.TargetPsmsAboveThreshold;
+            psmResultsText = WithPepFilteringNotDone(psmsForPsmResults, psmResultsText);
+            if (SearchTask.FilterKeepsEveryMatch(CommonParameters) is string keepsEveryMatch)
+            {
+                psmResultsText = keepsEveryMatch + Environment.NewLine + psmResultsText;
+            }
+            ResultsDictionary[("All", $"{GlobalVariables.AnalyteType.GetSpectralMatchLabel()}s")] = psmResultsText;
             string precursorResultsText = $"All {GlobalVariables.AnalyteType.GetPrecursorLabel()}: " + Parameters.NumMs2SpectraPerFile.Select(f=>f.Value[1]).Sum();
             ResultsDictionary[("All", $"{GlobalVariables.AnalyteType.GetPrecursorLabel()}")] = precursorResultsText;
             string ms2ScanCountResultsText = $"All {GlobalVariables.AnalyteType.GetMs2ScanCountLabel()}: " + Parameters.NumMs2SpectraPerFile.Select(f => f.Value[0]).Sum();
             ResultsDictionary[("All", $"{GlobalVariables.AnalyteType.GetMs2ScanCountLabel()}")] = ms2ScanCountResultsText;
+
+            // Each file's precursor and MS2 scan counts are plain counts, not FDR results, so a search of two or more
+            // files writes them whether or not it writes the individual-file tables (WriteIndividualFiles). The per-file
+            // PSM, peptide and protein-group counts, which re-run FDR file by file, still come only with those tables.
+            if (Parameters.CurrentRawFileList.Count > 1)
+            {
+                foreach (var (fileName, counts) in Parameters.NumMs2SpectraPerFile)
+                {
+                    ResultsDictionary[(fileName, GlobalVariables.AnalyteType.GetPrecursorLabel())] =
+                        fileName + $" - {GlobalVariables.AnalyteType.GetPrecursorLabel()}: " + counts[1];
+                    ResultsDictionary[(fileName, GlobalVariables.AnalyteType.GetMs2ScanCountLabel())] =
+                        fileName + $" - {GlobalVariables.AnalyteType.GetMs2ScanCountLabel()}: " + counts[0];
+                }
+            }
         }
         private void WritePeptideResults()
         {
@@ -1642,7 +1831,7 @@ namespace TaskLayer
             FinishedWritingFile(writtenFile, new List<string> { Parameters.SearchTaskId });
 
             // write summary text
-            string peptideResultsText = $"All target {GlobalVariables.AnalyteType.GetUniqueFormLabel().ToLower()}s with " + peptidesForPeptideResults.GetFilterTypeString() + " <= " + Math.Round(peptidesForPeptideResults.FilterThreshold, 2) + ": " +
+            string peptideResultsText = $"All target {GlobalVariables.AnalyteType.GetUniqueFormLabel().ToLower()}s with " + peptidesForPeptideResults.GetFilterTypeString() + " <= " + peptidesForPeptideResults.FilterThreshold.ToString(CultureInfo.InvariantCulture) + ": " +
                 peptidesForPeptideResults.TargetPsmsAboveThreshold;
             ResultsDictionary[("All", GlobalVariables.AnalyteType.GetUniqueFormLabel())] = WithPepFilteringNotDone(peptidesForPeptideResults, peptideResultsText);
         }
@@ -1650,8 +1839,9 @@ namespace TaskLayer
         private bool _pepFilteringNotDoneWarned;
 
         /// <summary>
-        /// PEP filtering was requested but not done: the count line for results.txt, with the sentence saying what was
-        /// done instead just above it. The first such sentence is also a warning, once per search.
+        /// The PEP q-value filter judged some matches by the q-value notch, because PEP was not trained for them: the
+        /// count line for results.txt, all-files or per-file, with the sentence saying so just above it. The first such
+        /// sentence is also a warning, once per search.
         /// </summary>
         private string WithPepFilteringNotDone(FilteredPsms filtered, string countLine)
         {
@@ -1668,22 +1858,26 @@ namespace TaskLayer
         {
             Status($"Writing Individual {GlobalVariables.AnalyteType.GetSpectralMatchLabel()} results...", Parameters.SearchTaskId);
 
-            var psmsGroupedByFile = Parameters.AllSpectralMatches.GroupBy(p => p.FullFilePath);
-            foreach (var psmFileGroup in psmsGroupedByFile)
+            var psmsGroupedByFile = Parameters.AllSpectralMatches.GroupBy(p => p.FullFilePath).ToList();
+            PrepareOneAhead(psmsGroupedByFile, psmFileGroup =>
             {
-                // FDR Analysis is performed again for each file. File specific results show the results that would be 
+                // FDR Analysis is performed again for each file. File specific results show the results that would be
                 // generated by analyzing one file by itself. Therefore, the FDR info should change between AllResults and FileSpecific
-                string strippedFileName = Path.GetFileNameWithoutExtension(psmFileGroup.Key);
                 var psmsForThisFile = psmFileGroup.ToList();
                 CalculatePsmAndPeptideFdr(psmsForThisFile,"PSM", false);
-                var psmsToWrite = FilteredPsms.Filter(psmsForThisFile,
-                    CommonParameters, 
+                var filtered = FilteredPsms.Filter(psmsForThisFile,
+                    CommonParameters,
                     includeDecoys: Parameters.SearchParameters.WriteDecoys,
                     includeContaminants: Parameters.SearchParameters.WriteContaminants,
                     includeAmbiguous: true,
                     includeHighQValuePsms: Parameters.SearchParameters.WriteHighQValuePsms);
 
-                int count = psmsToWrite.Where(psm => psm.PsmFdrInfo.PEP <= 0.01).Count();
+                int count = filtered.Where(psm => psm.PsmFdrInfo.PEP <= 0.01).Count();
+                return filtered;
+            },
+            (psmFileGroup, psmsToWrite) =>
+            {
+                string strippedFileName = Path.GetFileNameWithoutExtension(psmFileGroup.Key);
 
                 // write PSMs
                 string writtenFile = Path.Combine(Parameters.IndividualResultsOutputFolder, strippedFileName + $"_{GlobalVariables.AnalyteType.GetSpectralMatchLabel()}s.{GlobalVariables.AnalyteType.GetSpectralMatchExtension()}");
@@ -1696,20 +1890,17 @@ namespace TaskLayer
                 FinishedWritingFile(writtenFile, new List<string> { Parameters.SearchTaskId, "Individual Spectra Files", psmFileGroup.Key });
 
                 // write summary text
-                string psmResultsText = strippedFileName + $" - Target {GlobalVariables.AnalyteType.GetSpectralMatchLabel()}s with " + psmsToWrite.GetFilterTypeString() + " <= " + Math.Round(psmsToWrite.FilterThreshold, 2) + ": " + psmsToWrite.TargetPsmsAboveThreshold;
-                ResultsDictionary[(strippedFileName, $"{GlobalVariables.AnalyteType.GetSpectralMatchLabel()}s")] = psmResultsText;
-                string precursorResultsText = strippedFileName + $" - {GlobalVariables.AnalyteType.GetPrecursorLabel()}: " + Parameters.NumMs2SpectraPerFile[strippedFileName][1];
-                ResultsDictionary[(strippedFileName, $"{GlobalVariables.AnalyteType.GetPrecursorLabel()}")] = precursorResultsText;
-                string ms2ScanCountResultsText = strippedFileName + $" - {GlobalVariables.AnalyteType.GetMs2ScanCountLabel()}: " + Parameters.NumMs2SpectraPerFile[strippedFileName][0];
-                ResultsDictionary[(strippedFileName, $"{GlobalVariables.AnalyteType.GetMs2ScanCountLabel()}")] = ms2ScanCountResultsText;
-            }
+                string psmResultsText = strippedFileName + $" - Target {GlobalVariables.AnalyteType.GetSpectralMatchLabel()}s with " + psmsToWrite.GetFilterTypeString() + " <= " + psmsToWrite.FilterThreshold.ToString(CultureInfo.InvariantCulture) + ": " + psmsToWrite.TargetPsmsAboveThreshold;
+                ResultsDictionary[(strippedFileName, $"{GlobalVariables.AnalyteType.GetSpectralMatchLabel()}s")] = WithPepFilteringNotDone(psmsToWrite, psmResultsText);
+                // this file's precursor and MS2 scan counts are written by WritePsmResults, for every file
+            });
         }
         private void WriteIndividualPeptideResults()
         {
             Status($"Writing Individual {GlobalVariables.AnalyteType} results...", Parameters.SearchTaskId);
 
-            var peptidesGroupedByFile = Parameters.AllSpectralMatches.GroupBy(p => p.FullFilePath);
-            foreach (var psmFileGroup in peptidesGroupedByFile)
+            var peptidesGroupedByFile = Parameters.AllSpectralMatches.GroupBy(p => p.FullFilePath).ToList();
+            PrepareOneAhead(peptidesGroupedByFile, psmFileGroup =>
             {
                 var peptideFileGroup = psmFileGroup
                     .OrderByDescending(p => p)
@@ -1717,17 +1908,20 @@ namespace TaskLayer
                     .Select(group => group.FirstOrDefault())
                     .ToList();
 
-                // FDR Analysis is performed again for each file. File specific results show the results that would be 
+                // FDR Analysis is performed again for each file. File specific results show the results that would be
                 // generated by analyzing one file by itself. Therefore, the FDR info should change between AllResults and FileSpecific
-                string strippedFileName = Path.GetFileNameWithoutExtension(psmFileGroup.Key);
                 CalculatePsmAndPeptideFdr(peptideFileGroup, "peptide", false);
-                var peptidesToWrite = FilteredPsms.Filter(peptideFileGroup,
+                return FilteredPsms.Filter(peptideFileGroup,
                     CommonParameters,
                     includeDecoys: Parameters.SearchParameters.WriteDecoys,
                     includeContaminants: Parameters.SearchParameters.WriteContaminants,
                     includeAmbiguous: true,
                     includeHighQValuePsms: Parameters.SearchParameters.WriteHighQValuePsms,
                     filterAtPeptideLevel: true);
+            },
+            (psmFileGroup, peptidesToWrite) =>
+            {
+                string strippedFileName = Path.GetFileNameWithoutExtension(psmFileGroup.Key);
 
                 // write PSMs
                 string writtenFile = Path.Combine(Parameters.IndividualResultsOutputFolder, strippedFileName + $"_{GlobalVariables.AnalyteType}s.{GlobalVariables.AnalyteType.GetSpectralMatchExtension()}");
@@ -1735,11 +1929,59 @@ namespace TaskLayer
                 FinishedWritingFile(writtenFile, new List<string> { Parameters.SearchTaskId, "Individual Spectra Files", psmFileGroup.Key });
 
                 // write summary text
-                string peptideResultsText = strippedFileName + $" - Target {GlobalVariables.AnalyteType.GetUniqueFormLabel().ToLower()}s with " + peptidesToWrite.GetFilterTypeString() + " <= " + Math.Round(peptidesToWrite.FilterThreshold, 2) + ": " +
+                string peptideResultsText = strippedFileName + $" - Target {GlobalVariables.AnalyteType.GetUniqueFormLabel().ToLower()}s with " + peptidesToWrite.GetFilterTypeString() + " <= " + peptidesToWrite.FilterThreshold.ToString(CultureInfo.InvariantCulture) + ": " +
                                         peptidesToWrite.TargetPsmsAboveThreshold;
-                ResultsDictionary[(strippedFileName, GlobalVariables.AnalyteType.GetUniqueFormLabel())] = peptideResultsText;
-            }
+                ResultsDictionary[(strippedFileName, GlobalVariables.AnalyteType.GetUniqueFormLabel())] = WithPepFilteringNotDone(peptidesToWrite, peptideResultsText);
+            });
+        }
 
+        /// <summary>
+        /// Runs <paramref name="prepare"/> for each item on another thread, one item ahead of <paramref name="write"/>, which
+        /// runs on this thread. Each sees the items in order and one at a time: preparations never overlap each other, and
+        /// neither do writes, so for the individual-file tables a file's FDR (the preparation) overlaps only the writing of
+        /// the file before it. Files share no spectral matches, and the FDR engines still finish, and report to the task's
+        /// results, in file order. The preparing thread takes this thread's culture. A failure is thrown as itself, and a
+        /// preparation still running behind a failed write is waited for, so nothing changes the matches after this returns.
+        /// </summary>
+        internal static void PrepareOneAhead<TItem, TPrepared>(IReadOnlyList<TItem> items, Func<TItem, TPrepared> prepare,
+            Action<TItem, TPrepared> write)
+        {
+            CultureInfo culture = CultureInfo.CurrentCulture;
+            CultureInfo uiCulture = CultureInfo.CurrentUICulture;
+            Task<TPrepared> Start(TItem item) => Task.Run(() =>
+            {
+                var own = (CultureInfo.CurrentCulture, CultureInfo.CurrentUICulture);
+                CultureInfo.CurrentCulture = culture;
+                CultureInfo.CurrentUICulture = uiCulture;
+                try
+                {
+                    return prepare(item);
+                }
+                finally
+                {
+                    CultureInfo.CurrentCulture = own.Item1;
+                    CultureInfo.CurrentUICulture = own.Item2;
+                }
+            });
+
+            Task<TPrepared> next = items.Count > 0 ? Start(items[0]) : null;
+            try
+            {
+                for (int i = 0; i < items.Count; i++)
+                {
+                    TPrepared prepared = next.GetAwaiter().GetResult();
+                    next = i + 1 < items.Count ? Start(items[i + 1]) : null;
+                    write(items[i], prepared);
+                }
+            }
+            catch
+            {
+                if (next != null)
+                {
+                    try { next.Wait(); } catch { }
+                }
+                throw;
+            }
         }
         private void UpdateSpectralLibrary()
         {
@@ -1750,11 +1992,15 @@ namespace TaskLayer
                     includeDecoys: false,
                     includeContaminants: false,
                     includeAmbiguous: false,
+                    // a library spectrum is named by its full sequence: a match with none (two or more sites or forms) has no spectrum
+                    includeAmbiguousMods: false,
                     includeHighQValuePsms: false);
 
 
             //group psms by peptide and charge, then write highest scoring PSM to dictionary
+            //a psm whose candidates differ in mass has no one precursor m/z to store (see SpectralMatch.ToLibrarySpectrum)
             Dictionary<(string, int), SpectralMatch> psmSeqChargeDictionary = peptidesForSpectralLibrary
+                .Where(p => p.BioPolymerWithSetModsMonoisotopicMass.HasValue)
                 .GroupBy(p => (p.FullSequence, p.ScanPrecursorCharge))
                 .ToDictionary(
                     // Key is a (FullSequence, Charge) tuple
@@ -1779,12 +2025,7 @@ namespace TaskLayer
                         }
                         else
                         {
-                            updatedLibrarySpectra.Add(new LibrarySpectrum(
-                                bestPsm.FullSequence,
-                                bestPsm.ScanPrecursorMonoisotopicPeakMz,
-                                bestPsm.ScanPrecursorCharge,
-                                bestPsm.MatchedFragmentIons,
-                                bestPsm.ScanRetentionTime));
+                            updatedLibrarySpectra.Add(bestPsm.ToLibrarySpectrum());
                         }
                         // once the spectrum is added, it is removed from the dictionary
                         // later we will add the remaining spectra to the updated library
@@ -1799,12 +2040,7 @@ namespace TaskLayer
                 // if we don't a spectrum in the original library, we add it to the updated library
                 foreach (var bestPsm in psmSeqChargeDictionary.Values)
                 {
-                    updatedLibrarySpectra.Add(new LibrarySpectrum(
-                        bestPsm.FullSequence,
-                        bestPsm.ScanPrecursorMonoisotopicPeakMz,
-                        bestPsm.ScanPrecursorCharge,
-                        bestPsm.MatchedFragmentIons,
-                        bestPsm.ScanRetentionTime));
+                    updatedLibrarySpectra.Add(bestPsm.ToLibrarySpectrum());
                 }
 
                 string updatedSpectralLibrary = UpdateSpectralLibrary(updatedLibrarySpectra, Parameters.OutputFolder);
@@ -1830,21 +2066,21 @@ namespace TaskLayer
                     includeDecoys: false,
                     includeContaminants: false,
                     includeAmbiguous: false,
+                    // a library spectrum is named by its full sequence: a match with none (two or more sites or forms) has no spectrum
+                    includeAmbiguousMods: false,
                     includeHighQValuePsms: false);
 
                 //group psms by peptide and charge, the psms having same sequence and same charge will be in the same group
-                var fullSeqChargeGrouping = peptidesForSpectralLibrary.GroupBy(p => (p.FullSequence, p.ScanPrecursorCharge));
+                //a psm whose candidates differ in mass has no one precursor m/z to store (see SpectralMatch.ToLibrarySpectrum)
+                var fullSeqChargeGrouping = peptidesForSpectralLibrary
+                    .Where(p => p.BioPolymerWithSetModsMonoisotopicMass.HasValue)
+                    .GroupBy(p => (p.FullSequence, p.ScanPrecursorCharge));
                 List<LibrarySpectrum> spectraLibrary = new();
                 foreach (var matchGroup in fullSeqChargeGrouping)
                 {
                     SpectralMatch bestPsm = matchGroup.MaxBy(p => p.Score);
                     if (bestPsm == null) continue;
-                    spectraLibrary.Add(new LibrarySpectrum(
-                        bestPsm.FullSequence,
-                        bestPsm.ScanPrecursorMonoisotopicPeakMz,
-                        bestPsm.ScanPrecursorCharge,
-                        bestPsm.MatchedFragmentIons,
-                        bestPsm.ScanRetentionTime));
+                    spectraLibrary.Add(bestPsm.ToLibrarySpectrum());
                 }
 
                 WriteSpectrumLibrary(spectraLibrary, Parameters.OutputFolder);
@@ -1863,7 +2099,11 @@ namespace TaskLayer
             }
 
             string fileName = $"All{GlobalVariables.AnalyteType.GetBioPolymerLabel()}Groups.tsv";
-            if (Parameters.SearchParameters.DoLabelFreeQuantification)
+            // Named by the quantification that runs. A multiplex search returns from QuantificationAnalysis before
+            // label-free quantification, so its table keeps the plain name even when DoLabelFreeQuantification is on (the
+            // search task window turns it on whenever any quantification is chosen, multiplex included); its intensities
+            // are the per-channel columns, and ProteinGroupQuantification.tsv beside it says it was quantified.
+            if (Parameters.SearchParameters.DoLabelFreeQuantification && !Parameters.SearchParameters.DoMultiplexQuantification)
             {
                 fileName = $"AllQuantified{GlobalVariables.AnalyteType.GetBioPolymerLabel()}Groups.tsv";
             }
@@ -1889,13 +2129,13 @@ namespace TaskLayer
 
 
             // Build the protein results summary text
-            // Add "(1% FDR)" suffix only when using q-value filtering with the standard 0.01 threshold for clarity
-            string fdrSuffix = filteredPsms.FilterType == FilterType.QValue && Math.Abs(filteredPsms.FilterThreshold - 0.01) < 0.0001 ? " (1% FDR)" : "";
+            // Add "(1% FDR)" suffix only at the standard 0.01 threshold, for clarity
+            string fdrSuffix = filteredPsms.FilterThreshold == 0.01 ? " (1% FDR)" : "";
             
             // Count protein groups that pass the configured filter threshold
             // This uses the same threshold that was used for PSM and peptide filtering to ensure consistency
             int proteinGroupCount = ProteinGroups.Count(b => b.QValue <= filteredPsms.FilterThreshold && !b.IsDecoy);
-            string proteinResultsText = $"All target {GlobalVariables.AnalyteType.GetBioPolymerLabel().ToLower()} groups with " + filteredPsms.GetFilterTypeString() + " <= " + Math.Round(filteredPsms.FilterThreshold, 2) + fdrSuffix + ": " + proteinGroupCount;
+            string proteinResultsText = $"All target {GlobalVariables.AnalyteType.GetBioPolymerLabel().ToLower()} groups with " + filteredPsms.GetFilterTypeString() + " <= " + filteredPsms.FilterThreshold.ToString(CultureInfo.InvariantCulture) + fdrSuffix + ": " + proteinGroupCount;
             ResultsDictionary[("All", $"{GlobalVariables.AnalyteType.GetBioPolymerLabel()}s")] = proteinResultsText;
 
 
@@ -1956,7 +2196,8 @@ namespace TaskLayer
                     CommonParameters,
                     this.FileSpecificParameters,
                     new List<string> { Parameters.SearchTaskId, "Individual Spectra Files", fullFilePath },
-                    labelPeptidesUniqueToOneGroup: false // each subset keeps the search's labels
+                    labelPeptidesUniqueToOneGroup: false, // each subset keeps the search's labels
+                    peptideFdrPsms: Parameters.AllSpectralMatches // each peptide's values are on its best match in the whole search
                     ).Run();
 
                 subsetProteinGroupsForThisFile = subsetProteinScoringAndFdrResults.SortedAndScoredProteinGroups;
@@ -1984,7 +2225,7 @@ namespace TaskLayer
                 {
                     // write summary text
                     string fileProteinResultsText = strippedFileName + $" - Target {GlobalVariables.AnalyteType.GetBioPolymerLabel().ToLower()} groups with " + filteredPsmsByFile.GetFilterTypeString() + " <= " 
-                        + Math.Round(filteredPsmsByFile.FilterThreshold, 2) + ": " + subsetProteinGroupsForThisFile.Count(b => b.QValue <= filteredPsmsByFile.FilterThreshold && !b.IsDecoy);
+                        + filteredPsmsByFile.FilterThreshold.ToString(CultureInfo.InvariantCulture) + ": " + subsetProteinGroupsForThisFile.Count(b => b.QValue <= filteredPsmsByFile.FilterThreshold && !b.IsDecoy);
                     ResultsDictionary[(strippedFileName, $"{GlobalVariables.AnalyteType.GetBioPolymerLabel()}s")] = fileProteinResultsText;
 
                     // write result files
@@ -2015,7 +2256,8 @@ namespace TaskLayer
                         CommonParameters.DigestionParams.MaxMissedCleavages,
                         mzidFilePath,
                         Parameters.SearchParameters.IncludeModMotifInMzid,
-                        IsSemiSpecificForMzIdentMl(CommonParameters.DigestionParams));
+                        IsSemiSpecificForMzIdentMl(CommonParameters.DigestionParams),
+                        identificationFilter: filteredPsmsByFile);
 
                     FinishedWritingFile(mzidFilePath, new List<string> { Parameters.SearchTaskId, "Individual Spectra Files", fullFilePath });
                 }
@@ -2158,7 +2400,7 @@ namespace TaskLayer
                 {
                     foreach (var file in Parameters.FlashLfqResults.Peaks)
                     {
-                        WritePeakQuantificationResultsToTsv(Parameters.FlashLfqResults, Parameters.IndividualResultsOutputFolder,
+                        WriteIndividualFilePeaksToTsv(file.Value, Parameters.IndividualResultsOutputFolder,
                             file.Key.FilenameWithoutExtension + "_QuantifiedPeaks", new List<string> { Parameters.SearchTaskId, "Individual Spectra Files", file.Key.FullFilePathWithExtension });
                     }
                 }
@@ -2176,15 +2418,13 @@ namespace TaskLayer
                                                 string.Join('\t', reporterIonLabels);
                 output.WriteLine(headerWithReporterIons);
 
-                // Pre-allocate StringBuilder for reuse
-                var sb = new StringBuilder(256);
-
                 // pre-allocate zero array for efficiency
                 var zeroIntensityString = String.Join('\t', Enumerable.Repeat("0", reporterIonLabels.Count));
 
-                foreach (var psm in psms)
+                // each row is built on its own, so rows can be built on several threads (OrderedLines)
+                string Row(SpectralMatch psm)
                 {
-                    sb.Clear();
+                    var sb = new StringBuilder(256);
                     sb.Append(psm.ToString(Parameters.SearchParameters.ModsToWriteSelection, writePeptideLevelResults).Trim());
                     sb.Append('\t');
 
@@ -2201,8 +2441,10 @@ namespace TaskLayer
                         sb.Append(zeroIntensityString);
                     }
 
-                    output.WriteLine(sb.ToString());
+                    return sb.ToString();
                 }
+
+                OrderedLines.Write(output, psms as IReadOnlyList<SpectralMatch> ?? psms.ToList(), Row, CommonParameters.MaxThreadsToUsePerFile);
             }
         }
         private void CompressIndividualFileResults()
@@ -2527,15 +2769,11 @@ namespace TaskLayer
         {
             using (StreamWriter output = new StreamWriter(writtenFileForPercolator))
             {
-                string searchType;
-                if (psmList.Where(p => p != null).Any() && psmList[0].DigestionParams.DigestionAgent.Name != null && psmList[0].DigestionParams.DigestionAgent.Name == "top-down")
-                {
-                    searchType = "top-down";
-                }
-                else
-                {
-                    searchType = "standard";
-                }
+                // The feature set PEP trained on (RNA searches wrote the protein set before). Search tasks never
+                // hold crosslink matches, so this is the standard, top-down or RNA set.
+                string searchType = psmList.FirstOrDefault(p => p != null) is SpectralMatch first
+                    ? FdrAnalysisEngine.GetPepSearchType(first)
+                    : "standard";
 
                 string header = "SpecId\tLabel\tScanNr\t";
                 header += String.Join("\t", PsmData.trainingInfos[searchType]);
@@ -2688,6 +2926,26 @@ namespace TaskLayer
             var peaksPath = Path.Combine(outputFolder, fileName + ".tsv");
 
             flashLFQResults.WriteResults(peaksPath, null, null, null, true);
+
+            FinishedWritingFile(peaksPath, nestedIds);
+        }
+
+        /// <summary>
+        /// Writes one spectra file's quantified peaks: the rows AllQuantifiedPeaks.tsv holds for that file, with its
+        /// header and in its order (FlashLfqResults.WriteResults sorts each file's peaks by intensity, highest first).
+        /// </summary>
+        private void WriteIndividualFilePeaksToTsv(List<ChromatographicPeak> peaks, string outputFolder, string fileName, List<string> nestedIds)
+        {
+            var peaksPath = Path.Combine(outputFolder, fileName + ".tsv");
+
+            using (StreamWriter output = new StreamWriter(peaksPath))
+            {
+                output.WriteLine(ChromatographicPeak.TabSeparatedHeader);
+                foreach (var peak in peaks.OrderByDescending(p => p.Intensity))
+                {
+                    output.WriteLine(peak.ToString());
+                }
+            }
 
             FinishedWritingFile(peaksPath, nestedIds);
         }
