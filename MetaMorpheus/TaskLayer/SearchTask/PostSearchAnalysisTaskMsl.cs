@@ -112,10 +112,22 @@ namespace TaskLayer
                     try
                     {
                         using var library = MslLibrary.Load(current);
-                        var predictLongPeptideIrt = LongPeptideIrtPredictor(KnownIrt(library.GetAllEntries(includeDecoys: false)), report);
-                        Status("Updating library retention times...", Parameters.SearchTaskId);
-                        report.Times = library.UpdateRetentionTimesAndSave(runs, predictIrt, timesPath, predictLongPeptideIrt);
-                        current = timesPath;
+                        int inMinutes = MeasuredInMinutes(library.GetAllEntries(includeDecoys: false));
+                        if (inMinutes > 0)
+                        {
+                            // mzLib refuses such a library, whatever the files: said here, so that the warning can say what to do
+                            report.TimesNotUpdated = $"the library has {inMinutes} measured {(inMinutes == 1 ? "time" : "times")} in run minutes, " +
+                                "which cannot be put on the iRT scale";
+                            Warn($"The library's retention times were not updated: {report.TimesNotUpdated}. The spectra were updated. " +
+                                "Every update of this library will leave its times alone until those entries have iRT times or none.");
+                        }
+                        else
+                        {
+                            var predictLongPeptideIrt = LongPeptideIrtPredictor(KnownIrt(library.GetAllEntries(includeDecoys: false)), report);
+                            Status("Updating library retention times...", Parameters.SearchTaskId);
+                            report.Times = library.UpdateRetentionTimesAndSave(runs, predictIrt, timesPath, predictLongPeptideIrt);
+                            current = timesPath;
+                        }
                     }
                     catch (OperationCanceledException) when (GlobalVariables.StopLoops)
                     {
@@ -273,6 +285,10 @@ namespace TaskLayer
             return known;
         }
 
+        /// <summary>How many entries hold a measured time in run minutes, which mzLib's retention-time update refuses.</summary>
+        private static int MeasuredInMinutes(IEnumerable<MslLibraryEntry> targets) =>
+            targets.Count(e => e.RtIsCalibrated && e.RtStatus != MslFormat.RetentionTimeStatus.None && double.IsFinite(e.RetentionTime));
+
         /// <summary>The library's target entries for <paramref name="keys"/>, before the update.</summary>
         private static Dictionary<(string, int), MslLibraryEntry> EntriesFor(IEnumerable<MslLibraryEntry> entries,
             IEnumerable<(string, int)> keys)
@@ -358,6 +374,8 @@ namespace TaskLayer
                     text.Append($"; {Times.Filled + Times.FilledChallenged} filled, {Times.Confirmed} confirmed, {Times.Challenged} challenged, " +
                         $"{Times.ReplacedSecondStrike + Times.ReplacedAndStruckAgain + Times.ReplacedTiebreak} replaced" +
                         (Times.OnlyConfirmations ? "; this search disagreed with the library too often, so it only confirmed times" : "") + ".");
+                    if (notCalibrated.Count < Times.Runs.Count)
+                        text.Append(" Do not update this library with the same files again: it does not record them, and their times would confirm themselves.");
                 }
                 else
                     text.Append($" Retention times not updated: {TimesNotUpdated}.");

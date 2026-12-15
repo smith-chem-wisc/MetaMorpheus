@@ -148,6 +148,7 @@ namespace Test
             Assert.That(summary, Does.Contain("Spectral library updated as .msl"));
             Assert.That(summary, Does.Contain($"{Peptides.Count - 1} added, 1 replaced, 6 kept"));
             Assert.That(summary, Does.Contain("2 of 2 files calibrated"));
+            Assert.That(summary, Does.Contain("Do not update this library with the same files again"));
             Assert.That(summary, Does.Contain("Predicted times given to 2 targets never measured and 1 decoys; 2 have none."), "none for NoPrediction and InTheVoid");
         }
 
@@ -184,6 +185,29 @@ namespace Test
             string summary = task.Parameters.SearchTaskResults.ToString();
             Assert.That(summary, Does.Contain("Retention times not updated: HttpRequestException: Koina is unreachable"));
             Assert.That(summary, Does.Contain("No predicted times given: the predictor was unavailable"));
+        }
+
+        [Test]
+        public void ALibraryWithMeasuredTimesInMinutes_KeepsThem_AndIsNotSaidToUpdateNextTime()
+        {
+            string library = Path.Combine(_folder, "minutes.msl");
+            var inMinutes = Entry(KeptElsewhere, 4, 55.5, MslFormat.RetentionTimeStatus.Confirmed);
+            inMinutes.RtIsCalibrated = true; // run minutes, as mzLib marks them
+            MslLibrary.Save(library, new List<MslLibraryEntry> { inMinutes });
+            var task = TaskUpdating(library, sequences => sequences.Select(PredictedIrt).ToArray());
+
+            task.UpdateSpectralLibrary();
+
+            using (var written = MslLibrary.Load(Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single()))
+            {
+                var kept = written.GetAllEntries().Single(e => e.FullSequence == KeptElsewhere);
+                Assert.That(kept.RetentionTime, Is.EqualTo(55.5).Within(1e-4));
+                Assert.That(kept.RtIsCalibrated, Is.True);
+                Assert.That(written.GetAllEntries().Count(), Is.GreaterThan(1), "the search's spectra went in");
+            }
+            Assert.That(_warnings.Single(), Does.Contain("1 measured time in run minutes").And.Contain("Every update of this library"));
+            Assert.That(_warnings.Single(), Does.Not.Contain("can update the library again"));
+            Assert.That(task.Parameters.SearchTaskResults.ToString(), Does.Contain("Retention times not updated: the library has 1 measured time in run minutes"));
         }
 
         [Test]
