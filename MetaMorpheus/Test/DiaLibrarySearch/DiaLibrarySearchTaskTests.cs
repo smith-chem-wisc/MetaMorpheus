@@ -1712,23 +1712,33 @@ public class DiaLibrarySearchTaskTests
 
     /// <summary>
     /// A library with no decoys gives the search nothing to estimate an FDR from. It is refused once, before any run is
-    /// calibrated (not run by run, as each calibration found it), saying what to give instead.
+    /// calibrated (not run by run, as each calibration found it), saying what to give instead. PredictProteinsNotInLibrary
+    /// does not get it past: the decoys predicted with the added proteins are theirs, and say nothing of the given targets.
+    /// It is refused before Koina is asked.
     /// </summary>
-    [Test]
-    public void ALibraryWithoutDecoysIsRefusedOnceSayingWhatToGiveInstead()
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ALibraryWithoutDecoysIsRefusedOnceSayingWhatToGiveInstead(bool predictProteinsNotInLibrary)
     {
-        string folder = Path.Combine(_directory, "nodecoys");
+        string folder = Path.Combine(_directory, "nodecoys" + predictProteinsNotInLibrary);
         Directory.CreateDirectory(folder);
         var run = SyntheticDiaRun.Build(50, _ => true, withDecoys: false);
         string mzml = WriteRunMzml(folder, run);
         string library = run.WriteLibrary(folder);
         string output = Path.Combine(folder, "output", "Task1");
         Directory.CreateDirectory(output);
+        var models = new CannedProsit();
+        var task = new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { PredictProteinsNotInLibrary = predictProteinsNotInLibrary })
+            { PredictionModels = () => (models.Intensity, models.Irt) };
+        var databases = new List<DbForTask> { new(library, false) };
+        if (predictProteinsNotInLibrary)
+            databases.Add(new DbForTask(WriteProteins(folder, Proteins(20)), false));
         MetaMorpheusException? e = null;
 
-        var warnings = WarningsOf(() => e = Assert.Throws<MetaMorpheusException>(() => new DiaLibrarySearchTask().RunTask(output, [new DbForTask(library, false)], [mzml], "Task1")));
+        var warnings = WarningsOf(() => e = Assert.Throws<MetaMorpheusException>(() => task.RunTask(output, databases, [mzml], "Task1")));
 
         Assert.That(e!.Message, Does.Contain($"{Path.GetFileName(library)} holds no decoys").And.Contain("protein database"));
+        Assert.That(models.Calls, Is.Zero, "refused before Koina is asked");
         Assert.That(warnings, Has.None.Contains("is skipped"), "refused once, not run by run");
     }
 }

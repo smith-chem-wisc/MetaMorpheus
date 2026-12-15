@@ -329,9 +329,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         Status("Loading library...", taskId);
         using var library = OpenLibrary(libraryPath);
         // Refused once here, rather than by every run's calibration in turn
-        if (library.DecoyCount == 0)
-            throw new MetaMorpheusException($"{Path.GetFileName(libraryPath)} holds no decoys, so the search cannot estimate its FDR. Give a library that includes " +
-                "decoy precursors, or give no library and a protein database (FASTA or XML) to predict one from, complete with targets and decoys.");
+        RefuseWithoutDecoys(library, libraryPath);
         // The search's peptide lengths keep the library's precursors, in calibration and in the search
         var (searched, outsideTheLengths) = SearchedByLength(library, CommonParameters.DigestionParams);
         if (searched is not null)
@@ -489,6 +487,14 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         "are predicted, complete with decoys: Prosit 2025 spectra and retention times through Koina (network access required), the times put on the " +
         "library's iRT scale. They are searched with the library.";
 
+    /// <summary>Refuses a library with no decoys: they are what the search estimates its FDR from.</summary>
+    private static void RefuseWithoutDecoys(MslLibrary library, string path)
+    {
+        if (library.DecoyCount == 0)
+            throw new MetaMorpheusException($"{Path.GetFileName(path)} holds no decoys, so the search cannot estimate its FDR. Give a library that includes " +
+                "decoy precursors, or give no library and a protein database (FASTA or XML) to predict one from, complete with targets and decoys.");
+    }
+
     /// <summary>
     /// <see cref="DiaLibrarySearchTaskParameters.PredictProteinsNotInLibrary"/>: the proteins no target of the given library
     /// names, predicted as <see cref="PredictLibrary"/> predicts a library, their times put on the given library's iRT scale
@@ -503,7 +509,11 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         summary = null;
         List<MslLibraryEntry> targets;
         using (var given = MslLibrary.LoadIndexOnly(libraryPath))
+        {
+            // Before the merge: the decoys predicted with the added proteins would hide that the given targets have none
+            RefuseWithoutDecoys(given, libraryPath);
             targets = Enumerable.Range(0, given.PrecursorCount).Select(i => given.GetEntry(i, includeFragments: false)!).Where(e => !e.IsDecoy).ToList();
+        }
         var named = targets.SelectMany(e => (e.ProteinAccession ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries)).ToHashSet();
         var lacked = proteins.Where(p => !named.Contains(p.Accession)).ToList();
         if (lacked.Count == 0)
