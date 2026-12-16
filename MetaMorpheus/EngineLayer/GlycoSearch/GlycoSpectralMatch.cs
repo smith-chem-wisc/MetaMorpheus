@@ -29,6 +29,13 @@ namespace EngineLayer.GlycoSearch
         public static GlycanBox[] GlycanBoxes { get; set; }
 
         public List<LocalizationGraph> LocalizationGraphs { get; set; }  //Graph-based Localization information.
+
+        /// <summary>
+        /// Graphs of the same glycans as <see cref="LocalizationGraphs"/> on other residue types (a glycan on S rather than T)
+        /// that scored lower. Their sites are candidates too, so the site probabilities are shared among both lists. Let go of
+        /// once the probabilities are computed.
+        /// </summary>
+        public List<LocalizationGraph> LowerScoringSiteVariants { get; set; }
         public List<Route> Routes { get; set; } //Localized modification sites and modfication ID.
 
         public double ScanInfo_p { get; set; }  //Scan P value, Used for Localization probability calculation. Ref PhosphoRS paper.

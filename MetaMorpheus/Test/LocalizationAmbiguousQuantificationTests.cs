@@ -1101,6 +1101,12 @@ namespace Test
             var common = new CommonParameters(digestionParams: Digestion, filterThreshold: 1);
             new FdrAnalysisEngine(matches, 1, common, new List<(string, CommonParameters)>(), new List<string>(), doPEP: false).Run();
             matches.ForEach(m => m.PsmFdrInfo.PepTrained = m.PeptideFdrInfo.PepTrained = true);
+            // matches[0] is P1's, matches[4] P3's best. The PSM-level estimate differs, so reporting it instead would show
+            foreach (var match in new[] { matches[0], matches[4] })
+            {
+                match.PsmFdrInfo.EstimatedPep = 0.3;
+                match.PeptideFdrInfo.EstimatedPep = match == matches[0] ? 0.07 : 0.04;
+            }
 
             int timesRead = 0;
             IEnumerable<SpectralMatch> Counted()
@@ -1109,7 +1115,7 @@ namespace Test
                 foreach (var match in matches)
                     yield return match;
             }
-            Dictionary<string, (double Pep, double PepQValue, double QValue)> GroupsOf(string file, PeptideFdrValues values)
+            Dictionary<string, (double Pep, double PepQValue, double QValue, double? EstimatedPep)> GroupsOf(string file, PeptideFdrValues values)
             {
                 var groups = peptidesOf.Select(p => new ProteinGroup(new HashSet<Omics.IBioPolymer> { p.Key }, new(p.Value), new(p.Value))).ToList();
                 var engine = new ProteinScoringAndFdrEngine(groups, matches.Where(m => m.FullFilePath == file).ToList(), noOneHitWonders: false,
@@ -1117,7 +1123,7 @@ namespace Test
                     new List<(string, CommonParameters)>(), new List<string>(), labelPeptidesUniqueToOneGroup: false, peptideFdrValues: values);
                 Assume.That(engine.RankingFilter, Is.EqualTo(FilterType.PepQValue), "ranked by PEP, so the site-ambiguous values are read");
                 return ((ProteinScoringAndFdrResults)engine.Run()).SortedAndScoredProteinGroups
-                    .ToDictionary(g => g.ProteinGroupName, g => (g.BestPeptidePEP, g.BestPeptidePepQValue, g.QValue));
+                    .ToDictionary(g => g.ProteinGroupName, g => (g.BestPeptidePEP, g.BestPeptidePepQValue, g.QValue, g.BestPeptideEstimatedPEP));
             }
 
             var shared = new PeptideFdrValues(Counted());
@@ -1133,6 +1139,8 @@ namespace Test
             Assert.That(b, Is.EquivalentTo(GroupsOf("b.mzML", new PeptideFdrValues(matches))));
             Assert.That(a["P3"].Pep, Is.EqualTo(0.02), "P3's best match is in the other file");
             Assert.That(a["P1"].PepQValue, Is.LessThan(1), "P1's identity has a value of its own, not the unset 2");
+            Assert.That(a["P1"].EstimatedPep, Is.EqualTo(0.07), "and keeps the stored peptide-level estimate beside it");
+            Assert.That(a["P3"].EstimatedPep, Is.EqualTo(0.04), "read off its best match, in the other file");
         }
     }
 }

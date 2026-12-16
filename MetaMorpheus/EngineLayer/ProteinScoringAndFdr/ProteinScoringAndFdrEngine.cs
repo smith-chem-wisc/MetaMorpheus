@@ -43,9 +43,10 @@ namespace EngineLayer
         /// (see <see cref="ProteinGroup.ConstructSubsetProteinGroup"/>), so the per-file tables agree with the combined one.
         /// </param>
         /// <param name="peptideFdrValues">
-        /// Each peptide's PEP and peptide-level PEP q-value, off its best-scoring match; null for those of the matches that
-        /// score the groups. A per-file call passes the whole search's: the search's peptide-level FDR gave its values to the
-        /// peptide's best-scoring match in the whole search, which another file can hold. One object serves every file.
+        /// Each peptide's PEP and its peptide-level PEP q-value and estimated PEP, off its best-scoring match; null for those
+        /// of the matches that score the groups. A per-file call passes the whole search's: the search's peptide-level FDR
+        /// gave its values to the peptide's best-scoring match in the whole search, which another file can hold. One object
+        /// serves every file.
         /// </param>
         public ProteinScoringAndFdrEngine(List<ProteinGroup> proteinGroups, IList<SpectralMatch> filteredPsms, bool noOneHitWonders, bool treatModPeptidesAsDifferentPeptides, bool mergeIndistinguishableProteinGroups,
             CommonParameters commonParameters, List<(string fileName, CommonParameters fileSpecificParameters)> fileSpecificParameters, List<string> nestedIds,
@@ -308,6 +309,11 @@ namespace EngineLayer
                     peptidePep.TryGetValue(PeptideFdrValues.PeptideKey(psm), out var peptide) ? peptide.Pep : psm.FdrInfo.PEP);
                 pg.BestPeptidePepQValue = bestPeptidePsms.Min(psm =>
                     peptidePep.TryGetValue(PeptideFdrValues.PeptideKey(psm), out var peptide) ? peptide.PepQValue : psm.PeptideFdrInfo?.PEP_QValue ?? 2);
+                // Reported, never ranked on. Min skips the matches without an estimate and is null when none has one. A group
+                // whose peptides have no peptide-level estimate reports the PSM-level one, not the classifier's value.
+                pg.BestPeptideEstimatedPEP = bestPeptidePsms.Min(psm =>
+                        peptidePep.TryGetValue(PeptideFdrValues.PeptideKey(psm), out var peptide) ? peptide.EstimatedPep : psm.PeptideFdrInfo?.EstimatedPep)
+                    ?? bestPeptidePsms.Min(psm => psm.PsmFdrInfo.EstimatedPep);
             }
         }
 

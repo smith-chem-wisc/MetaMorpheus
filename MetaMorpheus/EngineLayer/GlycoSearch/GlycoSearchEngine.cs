@@ -866,6 +866,7 @@ namespace EngineLayer.GlycoSearch
             double bestLocalizedScore = 0;
 
             List<LocalizationGraph> localizationGraphs = new List<LocalizationGraph>(); // if we also have ETD, then we will search the localization
+            List<LocalizationGraph> allGraphs = new List<LocalizationGraph>(); // every box tried, to find the best boxes' site variants afterwards
 
             // These depend on the peptide alone, so every glycan box tried below shares them.
             string[] modPosMotifs = modPos.Values.ToArray();
@@ -883,6 +884,8 @@ namespace EngineLayer.GlycoSearch
                     siteFragments ??= GlycoPeptides.GetSiteFragmentMasses(GetProducts(), modPos.Keys.ToArray());
                     LocalizationGraph localizationGraph = new LocalizationGraph(modPos, GlycanBoxes[iDLow], GlycanBoxes[iDLow].ChildGlycanBoxes, iDLow);
                     LocalizationGraph.LocalizeOGlycan(localizationGraph, localizationScan, toleranceForLocalizationScan, GetProducts(), siteFragments); //create the localization graph with the glycan mass and the possible glycosite.
+
+                    allGraphs.Add(localizationGraph);
 
                     double currentLocalizationScore = localizationGraph.TotalScore;
                     if (currentLocalizationScore > bestLocalizedScore) //Try to find the best glycanBox with the highest score.
@@ -910,6 +913,10 @@ namespace EngineLayer.GlycoSearch
 
                 if (psmGlyco.Score > scoreCutOff)
                 {
+                    // The same glycans on the other residue type lost on score, sometimes by a sliver of one ion's intensity.
+                    // Without them, a candidate site on that residue would get no probability at all.
+                    psmGlyco.LowerScoringSiteVariants = allGraphs.Except(localizationGraphs)
+                        .Where(g => localizationGraphs.Any(best => ((GlycanBox)best.ModBox).HasSameGlycansAs((GlycanBox)g.ModBox))).ToList();
                     possibleMatches.Add(psmGlyco);
                 }
             }
