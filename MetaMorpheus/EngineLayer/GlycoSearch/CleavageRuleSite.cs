@@ -6,8 +6,9 @@ namespace EngineLayer.GlycoSearch
 {
     /// <summary>
     /// A protein residue where a cut the protease made says a glycan must be (OpeRATOR at P1', StcE at P2), or must not be
-    /// (IMPa at P1), with what the identifications say about it. The rule is checked against the spectra here, never
-    /// enforced: occupancy varies between molecules, and a peptide end can be made by something other than the protease.
+    /// (IMPa at P1, when that is an S or T), with what the identifications say about it. The rule is checked against the
+    /// spectra here, never enforced: occupancy varies between molecules, and a peptide end can be made by something other
+    /// than the protease.
     /// </summary>
     public class CleavageRuleSite
     {
@@ -38,7 +39,7 @@ namespace EngineLayer.GlycoSearch
             for (int i = 0; i < list.Count; i++)
             {
                 var (peptide, agent, _) = list[i];
-                foreach (var (residue, requirement) in peptide.GetCleavageConditions(agent, GlycoSpectralMatch.InitiatorMethionineRetained(peptide)))
+                foreach (var (residue, requirement) in GlycoSpectralMatch.CleavageConditions(peptide, agent))
                 {
                     var key = (peptide.Parent.Accession, residue, requirement.IsForbidden);
                     if (!sites.TryGetValue(key, out var entry))

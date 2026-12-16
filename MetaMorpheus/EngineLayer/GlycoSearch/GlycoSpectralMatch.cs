@@ -428,22 +428,29 @@ namespace EngineLayer.GlycoSearch
 
         /// <summary>
         /// The cleavage conditions inside the peptide as two-based site keys, with whether each forbids a glycan; null when
-        /// there are none or the candidate peptides disagree. A glycan forbidden on a residue other than S or T, which cannot
-        /// carry one, is no condition: every placement meets it, so it is no reason for two candidates to disagree.
+        /// there are none or the candidate peptides disagree.
         /// </summary>
         public static List<(int Key, bool IsForbidden)> CleavageConditionsInside(IEnumerable<DigestionProduct> peptides, DigestionAgent agent)
         {
-            var conditions = peptides.Select(p => p.GetCleavageConditions(agent, InitiatorMethionineRetained(p))
+            var conditions = peptides.Select(p => CleavageConditions(p, agent)
                     .Where(c => c.OneBasedResidue >= p.OneBasedStartResidue && c.OneBasedResidue <= p.OneBasedEndResidue)
-                    .Where(c => !c.Requirement.IsForbidden || p.Parent.BaseSequence[c.OneBasedResidue - 1] is 'S' or 'T')
                     .Select(c => (Key: c.OneBasedResidue - p.OneBasedStartResidue + 2, c.Requirement.IsForbidden))
                     .OrderBy(c => c.Key).ToList())
                 .ToList();
             return conditions.Count == 0 || conditions[0].Count == 0 || conditions.Any(c => !c.SequenceEqual(conditions[0])) ? null : conditions[0];
         }
 
+        /// <summary>
+        /// What the cuts at the peptide's ends say about O-glycans, for the rule and its report alike. A glycan forbidden on a
+        /// residue other than S or T, which cannot carry one, is left out: every placement meets it, so it is no reason for two
+        /// candidates to disagree, and no call could be against it.
+        /// </summary>
+        public static IEnumerable<(int OneBasedResidue, CleavageRequirement Requirement)> CleavageConditions(DigestionProduct peptide, DigestionAgent agent) =>
+            peptide.GetCleavageConditions(agent, InitiatorMethionineRetained(peptide))
+                .Where(c => !c.Requirement.IsForbidden || peptide.Parent.BaseSequence[c.OneBasedResidue - 1] is 'S' or 'T');
+
         /// <summary>True when the peptide was digested keeping the initiator Met, so a peptide starting after it was cut there.</summary>
-        public static bool InitiatorMethionineRetained(DigestionProduct peptide) =>
+        private static bool InitiatorMethionineRetained(DigestionProduct peptide) =>
             peptide is PeptideWithSetModifications { DigestionParams: DigestionParams { InitiatorMethionineBehavior: InitiatorMethionineBehavior.Retain } };
 
         public static bool MeetsCleavageConditions(Route route, List<(int Key, bool IsForbidden)> conditions) =>

@@ -83,6 +83,18 @@ namespace Test
             }));
         }
 
+        /// <summary>
+        /// GSGATGG: IMPa cuts before T5 only without a glycan on A4, but an Ala cannot carry one, so no call could be against
+        /// it. Only T5 is a site.
+        /// </summary>
+        [Test]
+        public static void AnIMPaCutAfterAnAla_ImpliesNoForbiddenResidue()
+        {
+            var protein = new Protein("GSGATGG", "P1");
+            var sites = CleavageRuleSite.Find(new[] { Psm(protein, "IMPa", 1, 4, 3) }); // a glycan on S2 (key 3)
+            Assert.That(sites.Select(Row), Is.EqualTo(new[] { "T5 required implied 1, agreeing 0, against 0, others with 0, without 0" }));
+        }
+
         /// <summary>MTSTGGG from T2: only with the initiator Met kept did OpeRATOR cut before T2, so only then does T2 need a glycan.</summary>
         [Test]
         [TestCase(InitiatorMethionineBehavior.Retain, "T2 required implied 1, agreeing 1, against 0, others with 0, without 0")]
