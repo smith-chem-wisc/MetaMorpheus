@@ -1035,7 +1035,8 @@ namespace MetaMorpheusGUI
                 }
 
                 if (TaskWindowCleavagePromoting.RecommendTickingTheBox((DigestionAgent)ProteaseComboBox.SelectedItem,
-                        CheckBoxRespectCleavagePromotingModifications.IsChecked == true, GetSearchModeType())
+                        CheckBoxRespectCleavagePromotingModifications.IsChecked == true,
+                        TaskWindowSearchMode.ForSearchTypeChoice(GetSearchModeType(), _loadedSemiSpecificClassicOrModern, (DigestionAgent)ProteaseComboBox.SelectedItem)) // the mode Save writes
                     && UpdateGUISettings.UseOGlycoproteaseRecommendedSettings())
                 {
                     CheckBoxRespectCleavagePromotingModifications.IsChecked = true;
