@@ -124,6 +124,10 @@ namespace TaskLayer
                 CommonParameters indexParams = RaisePartitionsToFitMemory(proteinList, combinedParams, fixedModifications,
                     variableModifications, null, null, null, 30000.0, ref decidedPartitions);
 
+                // Round 2 has only peptide ids from round 1 (the alpha peptides), so it must see each partition's index
+                // in the same order. Recorded per partition in round 1 and checked in round 2, as GlycoSearchTask does.
+                int[] peptideOrderFingerprints = new int[indexParams.TotalPartitions];
+
                 //First round search.
                 for (int currentPartition = 0; currentPartition < indexParams.TotalPartitions; currentPartition++)
                 {
@@ -168,6 +172,7 @@ namespace TaskLayer
                         XlSearchParameters.XlQuench_NH2, XlSearchParameters.XlQuench_Tris, thisId, candidates, -1, null, precursorss);
 
                     crosslinkSearch1stRound.FirstRoundSearch();
+                    peptideOrderFingerprints[currentPartition] = IndexingEngine.PeptideOrderFingerprint(peptideIndex);
 
                     ReportProgress(new ProgressEventArgs(100, "Done with search " + (currentPartition + 1) + "/" + indexParams.TotalPartitions + "!", thisId));
                     if (GlobalVariables.StopLoops) { break; }
@@ -176,6 +181,9 @@ namespace TaskLayer
                 //Pair the crosslink between two partitions.
                 for (int currentPartition = 0; currentPartition < indexParams.TotalPartitions; currentPartition++)
                 {
+                    // round 1 may have stopped before recording every partition's fingerprint
+                    if (GlobalVariables.StopLoops) { break; }
+
                     List<PeptideWithSetModifications> peptideIndex_a = null;
 
                     List<Protein> proteinListSubset_a = proteinList.GetRange(currentPartition * proteinList.Count() / indexParams.TotalPartitions, ((currentPartition + 1) * proteinList.Count() / indexParams.TotalPartitions) - (currentPartition * proteinList.Count() / indexParams.TotalPartitions));
@@ -188,6 +196,18 @@ namespace TaskLayer
 
                     List<int>[] precursorIndex_a = null;
                     GenerateIndexes_PeptideOnly(indexEngine_a, dbFilenameList, ref peptideIndex_a, ref precursorIndex_a, proteinList, taskId);
+
+                    // A rebuild, or a different cache folder, can hold the same peptides in a different order: mass ties
+                    // are broken by digestion order, which depends on the thread count, and the thread count is not part
+                    // of the cache key. Round 1's ids would then point at other peptides and report wrong crosslinks
+                    // without any error, so stop instead. The beta peptides are looked up by mass, not by id, so
+                    // peptideIndex_b needs no check.
+                    if (IndexingEngine.PeptideOrderFingerprint(peptideIndex_a) != peptideOrderFingerprints[currentPartition])
+                    {
+                        throw new MetaMorpheusException($"The peptide index for partition {currentPartition + 1} of {indexParams.TotalPartitions} " +
+                            "changed between the two rounds of the crosslink search, so the first round's candidates no longer point at the right " +
+                            $"peptides. Delete the {IndexFolderName} folder next to the database and run the search again.");
+                    }
 
                     for (int nextPartition = 0; nextPartition < indexParams.TotalPartitions; nextPartition++)
                     {
