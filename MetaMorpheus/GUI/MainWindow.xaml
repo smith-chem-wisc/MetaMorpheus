@@ -489,6 +489,17 @@
                                Visibility="{Binding Source={x:Static guiFunctions:GuiGlobalParamsViewModel.Instance}, Path=IsRnaMode, Converter={StaticResource CollapseOnRnaModeConverter}}">
                         <Run Text="● The " />
 
+                        <Hyperlink NavigateUri="https://github.com/smith-chem-wisc/MetaMorpheus/wiki/DIA-Library-Search-Task"
+                                   RequestNavigate="Hyperlink_RequestNavigate">
+                            DIA search
+                        </Hyperlink>
+
+                        <Run Text=" task identifies peptides in data-independent acquisition data, with a spectral library or one it predicts;" />
+
+                        <LineBreak />
+
+                        <Run Text="● The " />
+
                         <Hyperlink NavigateUri="https://pubs.acs.org/doi/10.1021/acs.jproteome.8b00141"
                                    RequestNavigate="Hyperlink_RequestNavigate">
                             XL search
