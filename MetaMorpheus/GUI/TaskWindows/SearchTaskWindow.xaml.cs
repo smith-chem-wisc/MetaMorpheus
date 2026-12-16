@@ -39,10 +39,10 @@ namespace MetaMorpheusGUI
         private readonly ObservableCollection<ModTypeForLoc> LocalizeModTypeForTreeViewObservableCollection = new ObservableCollection<ModTypeForLoc>();
         private readonly ObservableCollection<ModTypeForGrid> ModSelectionGridItems = new ObservableCollection<ModTypeForGrid>();
         private readonly ObservableCollection<SilacInfoForDataGrid> StaticSilacLabelsObservableCollection = new ObservableCollection<SilacInfoForDataGrid>();
-        private bool AutomaticallyAskAndOrUpdateParametersBasedOnProtease = true;
+        private bool AutomaticallyAskAndOrUpdateParametersBasedOnProtease = true; // false only while the constructor shows the task's own settings
         private CustomFragmentationWindow CustomFragmentationWindow;
         private MassDifferenceAcceptorSelectionViewModel _massDifferenceAcceptorViewModel;
-        private FragmentationParamsViewModel _fragmentationParamsViewModel; // null until UpdateFieldsFromTask has shown the rest of the task
+        private FragmentationParamsViewModel _fragmentationParamsViewModel;
         private RnaTerminalCapsViewModel _rnaTerminalCapsViewModel;
         private string _defaultMultiplexType = "TMT10";
         private DeconHostViewModel DeconHostViewModel;
@@ -904,7 +904,7 @@ namespace MetaMorpheusGUI
 
         private void NonSpecificUsingNonSpecific(object sender, RoutedEventArgs e)
         {
-            if (_fragmentationParamsViewModel == null)
+            if (!AutomaticallyAskAndOrUpdateParametersBasedOnProtease)
             {
                 return; // opening a task: show its own settings, not this search type's defaults
             }
@@ -1063,7 +1063,7 @@ namespace MetaMorpheusGUI
                 }
             }
 
-            if (_fragmentationParamsViewModel != null // null while opening a task, whose own MaxFragmentSize is shown
+            if (AutomaticallyAskAndOrUpdateParametersBasedOnProtease // not while opening a task, whose own MaxFragmentSize is shown
                 && !ClassicSearchRadioButton.IsChecked.Value && MaxPeptideLengthTextBox.Text.Length != 0)
             {
                 //trim maxFragmentMass to reduce index size ( reduces index size on disc and makes reading/writing faster)
@@ -1077,7 +1077,7 @@ namespace MetaMorpheusGUI
 
         private void SemiSpecificUpdate(object sender, RoutedEventArgs e)
         {
-            if (_fragmentationParamsViewModel == null)
+            if (!AutomaticallyAskAndOrUpdateParametersBasedOnProtease)
             {
                 return; // opening a task: show its own settings, not this search type's defaults
             }
