@@ -64,7 +64,7 @@
                 <!-- What the task does with the databases it is given -->
                 <GroupBox Header="Library" DockPanel.Dock="Top">
                     <TextBlock TextWrapping="Wrap" Margin="5">
-                        Give one .msl spectral library, with its decoys, in the database list: only its spectra are searched, and a protein database beside it adds none (it is used to infer protein groups).
+                        Give one .msl spectral library, with its decoys, in the database list: only its spectra are searched. A protein database beside it is used to infer protein groups, and adds spectra only if you choose to predict the proteins the library lacks (below).
                         <LineBreak />
                         Give no .msl and a protein database (FASTA or XML) instead: a library is predicted from it, complete with targets and decoys, through Koina (network access required; a proteome takes tens of minutes). It is written to the output folder as DiaPredictedLibrary.msl, which later searches can be given as their library.
                     </TextBlock>
