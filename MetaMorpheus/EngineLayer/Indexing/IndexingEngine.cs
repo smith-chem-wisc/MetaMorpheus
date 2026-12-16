@@ -29,6 +29,19 @@ namespace EngineLayer.Indexing
 
         private const int FragmentBinsPerDalton = 1000;
 
+        /// <summary>Spacing of nominal-mass peptide fragments, used to discretize low-resolution (LowCID) spectra.</summary>
+        public const double LowResolutionBinWidth = 1.0005079;
+
+        private static double RoundToLowResolutionMass(double neutralMass) =>
+            Math.Round(neutralMass / LowResolutionBinWidth) * LowResolutionBinWidth;
+
+        /// <summary>
+        /// The fragment-index bin of a neutral mass in a LowCID search. Searches must use this rather than their
+        /// own arithmetic so that an observed peak lands in the same bin as the theoretical fragment indexed for it.
+        /// </summary>
+        public static int LowResolutionFragmentBin(double neutralMass) =>
+            (int)Math.Round(RoundToLowResolutionMass(neutralMass) * FragmentBinsPerDalton);
+
         // keyed on a file's path, length and last write time; see ContentHash
         private static readonly ConcurrentDictionary<string, string> ContentHashes = new();
         private readonly List<IBioPolymer> BioPolymerList;
@@ -616,7 +629,7 @@ namespace EngineLayer.Indexing
             //if low res round
             if (CommonParameters.DissociationType == MassSpectrometry.DissociationType.LowCID)
             {
-                theoreticalFragmentMass = Math.Round(theoreticalFragmentMass / 1.0005079, 0) * 1.0005079;
+                theoreticalFragmentMass = RoundToLowResolutionMass(theoreticalFragmentMass);
             }
 
             if (theoreticalFragmentMass < MaxFragmentSize && theoreticalFragmentMass > 0)
