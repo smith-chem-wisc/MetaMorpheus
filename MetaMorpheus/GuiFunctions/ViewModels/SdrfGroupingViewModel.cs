@@ -49,8 +49,7 @@ public class SdrfGroupingViewModel : BaseViewModel
     public static readonly SdrfDesignWording Wording = new()
     {
         ReportHint = HintFor,
-        HowToStateAnotherGrouping = "Use SDRF GROUPING in the spectra files tab to state another, or delete the design file to make it "
-            + "again from every factor value column.",
+        HowToStateAnotherGrouping = "Use SDRF GROUPING in the spectra files tab to state another, or to go back to every factor value column.",
     };
 
     public SdrfGroupingViewModel() : this(Array.Empty<string>(), null)
@@ -132,12 +131,16 @@ public class SdrfGroupingViewModel : BaseViewModel
     /// <summary>Whether <see cref="UnknownFactorIsOwnCondition"/> can be stated: not with one condition.</summary>
     public bool UnknownFactorCanBeStated => !UsesOneCondition;
 
-    /// <summary>The grouping as <see cref="SdrfAutomaticDesign.ResolveOnAddingFiles"/> reads it.</summary>
+    /// <summary>
+    /// The grouping as <see cref="SdrfAutomaticDesign.ResolveOnAddingFiles"/> reads it. The window always states one, the
+    /// default included, so it replaces a grouping kept with the design.
+    /// </summary>
     public SdrfDesignStatements Statements => new()
     {
         ConditionColumns = UsesChosenColumns ? FactorColumns.Where(c => c.IsChosen).Select(c => c.Name).ToList() : new List<string>(),
         SingleCondition = UsesOneCondition ? SingleCondition.Trim() : null,
         UnknownFactorIsOwnCondition = !UsesOneCondition && UnknownFactorIsOwnCondition,
+        EveryFactorValueColumn = UsesEveryFactorColumn,
     };
 
     /// <summary>False, with the message to show, when the grouping cannot be stated as it is.</summary>

@@ -28,8 +28,8 @@ namespace Test.GuiTests
             Assert.That(vm.FactorColumns.Select(c => (c.Name, c.IsChosen)), Is.EqualTo(new[] { ("genotype", false), ("treatment", false) }));
             Assert.That(vm.Validate(out string error), Is.True, error);
             var statements = vm.Statements;
-            Assert.That((statements.ConditionColumns.Count, statements.SingleCondition, statements.UnknownFactorIsOwnCondition),
-                Is.EqualTo((0, (string)null, false)));
+            Assert.That((statements.ConditionColumns.Count, statements.SingleCondition, statements.UnknownFactorIsOwnCondition,
+                statements.EveryFactorValueColumn), Is.EqualTo((0, (string)null, false, true)));
         }
 
         [Test]
@@ -75,15 +75,15 @@ namespace Test.GuiTests
 
             vm.FactorColumns[0].IsChosen = true;
             Assert.That(vm.Validate(out error), Is.True, error);
-            Assert.That(vm.Statements.ConditionColumns, Is.EqualTo(new[] { "genotype" }));
+            Assert.That((vm.Statements.ConditionColumns, vm.Statements.EveryFactorValueColumn), Is.EqualTo((new[] { "genotype" }, false)));
 
             vm.UnknownFactorIsOwnCondition = true;
             vm.UsesOneCondition = true;
             vm.SingleCondition = "  survey ";
             Assert.That(vm.UnknownFactorCanBeStated, Is.False);
             var statements = vm.Statements;
-            Assert.That((statements.ConditionColumns.Count, statements.SingleCondition, statements.UnknownFactorIsOwnCondition),
-                Is.EqualTo((0, "survey", false)), "one condition states neither columns nor unknown factors");
+            Assert.That((statements.ConditionColumns.Count, statements.SingleCondition, statements.UnknownFactorIsOwnCondition,
+                statements.EveryFactorValueColumn), Is.EqualTo((0, "survey", false, false)), "one condition states neither columns nor unknown factors");
         }
 
         /// <summary>The three choices are radio buttons: choosing one tells the window all three, and the box only one condition disables.</summary>

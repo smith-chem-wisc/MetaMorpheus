@@ -667,15 +667,15 @@ namespace Test
         }
 
         /// <summary>
-        /// Two samples, both biological replicate 1, with two factor columns: genotype (WT, KO) and treatment (DMSO for
-        /// both). Every grouping these tests state keeps the two samples in different conditions; one condition, or
-        /// treatment alone, would make them duplicates, which is refused (QP-S45).
+        /// Two samples, both biological replicate 1 unless <paramref name="koReplicate"/> says otherwise, with two factor columns:
+        /// genotype (WT, KO) and treatment (DMSO for both). With one replicate number, one condition or treatment alone would
+        /// make them duplicates, which is refused (QP-S45).
         /// </summary>
-        private static void WriteTwoFactorSdrf(string folder) =>
+        private static void WriteTwoFactorSdrf(string folder, string koReplicate = "1") =>
             WriteSdrf(folder, "deposit.sdrf.tsv", LabelFreeHeader.Append("factor value[treatment]").ToArray(), new[]
             {
                 new[] { "WT 1", "Mus musculus", "liver", "1", "run a1.raw", "label free sample", "1", "1", "a1.raw", "WT", "DMSO" },
-                new[] { "KO 1", "Mus musculus", "liver", "1", "run b1.raw", "label free sample", "1", "1", "b1.raw", "KO", "DMSO" },
+                new[] { "KO 1", "Mus musculus", "liver", koReplicate, "run b1.raw", "label free sample", "1", "1", "b1.raw", "KO", "DMSO" },
             });
 
         /// <summary>A grouping stated now replaces the one kept, and the marker keeps the new one.</summary>
@@ -1535,6 +1535,45 @@ namespace Test
             Assert.That(Resolve(folder, spectra, SearchTasks(new SearchTask()), console), Is.EqualTo(Continue), string.Join("\n", console));
             Assert.That(console, Has.Some.StartWith(UsedAgain));
             Assert.That(Conditions(folder, spectra), Is.EquivalentTo(new[] { "WT", "KO" }));
+        }
+
+        /// <summary>
+        /// Every factor value column, chosen in SDRF GROUPING, replaces a grouping kept with the design: it is a grouping
+        /// stated, not nothing stated, which would use the kept one again (zhuoxinshi's and Alexander-Sol's reviews of #3038).
+        /// The marker then keeps none, so Run uses every column too.
+        /// </summary>
+        [TestCase("columns")]
+        [TestCase("one condition")]
+        [TestCase("unknown factors")]
+        public static void EveryFactorColumnChosenInTheWindowReplacesAKeptGrouping(string kept)
+        {
+            string folder = NewFolder("GuiGroupReset_" + kept.Replace(" ", ""));
+            var spectra = Spectra(folder, "a1.mzML", "b1.mzML");
+            WriteTwoFactorSdrf(folder, koReplicate: "2"); // one condition needs two replicates
+            SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, kept switch
+            {
+                "columns" => new SdrfDesignStatements { ConditionColumns = new[] { "genotype" } },
+                "one condition" => new SdrfDesignStatements { SingleCondition = "all" },
+                _ => new SdrfDesignStatements { UnknownFactorIsOwnCondition = true },
+            }, null);
+            Assert.That(SdrfDesignMarker.ReadFrom(folder)?.StatesGrouping, Is.True, "a grouping is kept to start from");
+
+            var window = GuiFunctions.SdrfGroupingViewModel.ForSpectraFolder(folder, out string whyNot);
+            Assert.That(window, Is.Not.Null, whyNot);
+            window.UsesEveryFactorColumn = true;
+            window.UnknownFactorIsOwnCondition = false;
+            Assert.That(window.Validate(out string error), Is.True, error);
+            var outcome = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, window.Statements, GuiFunctions.SdrfGroupingViewModel.Wording);
+
+            Assert.That(outcome.Refusal, Is.Null, string.Join("\n", outcome.Messages));
+            Assert.That(outcome.Messages, Has.None.StartWith(UsedAgain));
+            Assert.That(Conditions(folder, spectra), Is.EquivalentTo(new[] { "WT_DMSO", "KO_DMSO" }));
+            Assert.That(SdrfDesignMarker.ReadFrom(folder).StatesGrouping, Is.False);
+
+            var console = new List<string>();
+            Assert.That(Resolve(folder, spectra, SearchTasks(new SearchTask()), console), Is.EqualTo(Continue), string.Join("\n", console));
+            Assert.That(console, Has.None.StartWith(UsedAgain));
+            Assert.That(Conditions(folder, spectra), Is.EquivalentTo(new[] { "WT_DMSO", "KO_DMSO" }));
         }
 
         /// <summary>

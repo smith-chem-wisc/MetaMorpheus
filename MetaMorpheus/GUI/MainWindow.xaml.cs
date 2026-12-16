@@ -1779,7 +1779,11 @@ namespace MetaMorpheusGUI
             }
 
             NoteDroppedDesignFiles();
-            MakeDesignFromSdrf(null);
+            // A run reads its design only when it quantifies, so nothing dropped during one touches it (nor is added: AddPreRunFile).
+            if (RunTasksButton.IsEnabled)
+            {
+                MakeDesignFromSdrf(null);
+            }
             SeedTmtExperimentalDesign();
             UpdateGuiOnPreRunChange();
         }

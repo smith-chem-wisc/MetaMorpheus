@@ -13,18 +13,26 @@ namespace TaskLayer
     /// What the user stated about an SDRF's design, outside the SDRF: the condition (columns, one condition, or files
     /// whose factor nobody stated as their own condition) and where each file's plex is written. The command line fills
     /// it from its --sdrf... switches. A grouping left empty here is the one stated when MetaMorpheus last wrote the
-    /// design, kept in its <see cref="SdrfDesignMarker"/>, or else every factor value column.
+    /// design, kept in its <see cref="SdrfDesignMarker"/>, or else every factor value column; <see cref="EveryFactorValueColumn"/>
+    /// states that default, so that a kept grouping is not used again.
     /// </summary>
     public sealed record SdrfDesignStatements
     {
         public IReadOnlyList<string> ConditionColumns { get; init; } = Array.Empty<string>();
         public string SingleCondition { get; init; }
         public bool UnknownFactorIsOwnCondition { get; init; }
+
+        /// <summary>
+        /// The condition is every factor value column, stated, with no <see cref="ConditionColumns"/> or <see cref="SingleCondition"/>.
+        /// SDRF GROUPING in the GUI always states a grouping; the command line has no switch for this one.
+        /// </summary>
+        public bool EveryFactorValueColumn { get; init; }
         public string PlexColumn { get; init; }
         public string PlexPattern { get; init; }
         public string SinglePlex { get; init; }
 
-        internal bool StatesGrouping => ConditionColumns.Any() || SingleCondition != null || UnknownFactorIsOwnCondition;
+        internal bool StatesGrouping =>
+            EveryFactorValueColumn || ConditionColumns.Any() || SingleCondition != null || UnknownFactorIsOwnCondition;
     }
 
     /// <summary>
