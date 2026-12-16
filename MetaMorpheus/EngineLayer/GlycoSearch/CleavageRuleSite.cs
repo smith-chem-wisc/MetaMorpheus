@@ -54,31 +54,38 @@ namespace EngineLayer.GlycoSearch
                 }
             }
 
-            foreach (var (key, (site, impliers)) in sites)
+            // Each Level 1 PSM looks up the sites among its own residues.
+            for (int i = 0; i < list.Count; i++)
             {
-                for (int i = 0; i < list.Count; i++)
+                var (peptide, _, glycosylated) = list[i];
+                if (glycosylated is null)
                 {
-                    var (peptide, _, glycosylated) = list[i];
-                    if (glycosylated is null || peptide.Parent.Accession != key.Accession
-                        || key.Residue < peptide.OneBasedStartResidue || key.Residue > peptide.OneBasedEndResidue)
+                    continue;
+                }
+                for (int residue = peptide.OneBasedStartResidue; residue <= peptide.OneBasedEndResidue; residue++)
+                {
+                    bool hasGlycan = glycosylated.Contains(residue);
+                    foreach (bool isForbidden in new[] { false, true })
                     {
-                        continue;
-                    }
-                    bool hasGlycan = glycosylated.Contains(key.Residue);
-                    if (impliers.Contains(i))
-                    {
-                        if (hasGlycan != site.IsForbidden)
-                            site.ImpliersAgreeing++;
+                        if (!sites.TryGetValue((peptide.Parent.Accession, residue, isForbidden), out var entry))
+                        {
+                            continue;
+                        }
+                        if (entry.Impliers.Contains(i))
+                        {
+                            if (hasGlycan != isForbidden)
+                                entry.Site.ImpliersAgreeing++;
+                            else
+                                entry.Site.ImpliersAgainst++;
+                        }
+                        else if (hasGlycan)
+                        {
+                            entry.Site.OthersWithGlycan++;
+                        }
                         else
-                            site.ImpliersAgainst++;
-                    }
-                    else if (hasGlycan)
-                    {
-                        site.OthersWithGlycan++;
-                    }
-                    else
-                    {
-                        site.OthersWithout++;
+                        {
+                            entry.Site.OthersWithout++;
+                        }
                     }
                 }
             }

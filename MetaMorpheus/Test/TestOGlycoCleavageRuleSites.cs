@@ -51,6 +51,25 @@ namespace Test
             Assert.That(sites.Select(Row), Is.EqualTo(new[] { "T5 required implied 3, agreeing 1, against 1, others with 1, without 0" }));
         }
 
+        /// <summary>The same peptide in two proteins: each protein's site counts its own PSMs only.</summary>
+        [Test]
+        public static void ASite_CountsOnlyItsOwnProteinsPsms()
+        {
+            var one = new Protein("RPPITQSSL", "P1");
+            var two = new Protein("RPPITQSSL", "P2");
+            var sites = CleavageRuleSite.Find(new[]
+            {
+                Psm(one, "StcE", 1, 6, 6),    // P1: ends at the cut, with a glycan on T5
+                Psm(two, "StcE", 1, 6, 5),    // P2: ends at the cut, with it on I4 instead
+                Psm(two, "StcE", 1, 9, 6),    // P2: no cut, with a glycan on T5
+            });
+            Assert.That(sites.Select(s => s.ProteinAccession + " " + Row(s)), Is.EqualTo(new[]
+            {
+                "P1 T5 required implied 1, agreeing 1, against 0, others with 0, without 0",
+                "P2 T5 required implied 1, agreeing 0, against 1, others with 1, without 0",
+            }));
+        }
+
         /// <summary>GSGSTGG: IMPa cuts before T5 only without a glycan on S4.</summary>
         [Test]
         public static void AnIMPaCut_ImpliesARequiredAndAForbiddenResidue()
