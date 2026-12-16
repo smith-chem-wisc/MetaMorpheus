@@ -1748,6 +1748,61 @@ public class DiaLibrarySearchTaskTests
     }
 
     /// <summary>
+    /// With a library given, the proteins it lacks are predicted for each digestion, as a whole library is: the Lys-C|P run,
+    /// which allows no missed cleavage, gets two pieces of a protein in one peptide only across a KP, and the trypsin run gets
+    /// them all. Each run's library holds everything given, and the lacked proteins are found in both runs. Lys-C|P's decoys
+    /// are reversed, beside the given library's permuted ones.
+    /// </summary>
+    [Test]
+    public void TheProteinsAGivenLibraryLacksArePredictedForEachDigestion()
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(_directory, "lackedperdigestion")).FullName;
+        var proteins = Proteins(150);
+        string fasta = WriteProteins(folder, proteins);
+        var run = SyntheticDiaRun.Plant(PredictFrom(proteins, new CannedProsit(), out _), e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0, withMs1: true);
+        string given = Path.Combine(folder, "given.msl");
+        var givenEntries = PredictFrom(proteins.Take(100).ToList(), new CannedProsit(), out _);
+        MslLibrary.Save(given, givenEntries);
+        var lacked = proteins.Skip(100).Select(p => p.Accession).ToHashSet();
+        List<string> runs = [WriteRun(folder, "plain", run), WriteRun(folder, "lysC", run, "Protease = \"Lys-C|P\"", "MaxMissedCleavages = 0")];
+        string output = Directory.CreateDirectory(Path.Combine(folder, "output", "Task1")).FullName;
+        var models = new CannedProsit();
+        var warnings = WarningsOf(() => new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { PredictProteinsNotInLibrary = true }) { PredictionModels = () => (models.Intensity, models.Irt) }
+            .RunTask(output, [new DbForTask(given, false), new DbForTask(fasta, false)], runs, "Task1"));
+
+        List<string> TwoPieces(string library)
+        {
+            var entries = EntriesOf(output, library);
+            Assert.That(Precursors(givenEntries), Is.SubsetOf(Precursors(entries)), $"{library}: everything given is kept");
+            var added = entries.Where(e => !e.IsDecoy && lacked.Contains(e.ProteinAccession)).Select(e => e.BaseSequence).ToList();
+            Assert.That(added.Select(s => s.Length), Has.Some.EqualTo(12), library);
+            return added.Where(s => s.Length == 24).ToList();
+        }
+        Assert.That(TwoPieces("DiaLibraryWithPredictedProteins_trypsin.msl"), Has.Some.Not.Contains("KP"));
+        Assert.That(TwoPieces("DiaLibraryWithPredictedProteins_Lys-C_P.msl"), Has.All.Contains("KP"));
+        Assert.That(warnings, Has.One.Contains("only the proteins it lacks are predicted for that protease"));
+        var table = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
+        table.LoadResults();
+        Assert.That(table.Results.Where(r => r.Label == "T" && lacked.Contains(r.ProteinAccession)).Select(r => r.FileName).Distinct().Count(), Is.EqualTo(2),
+            "the lacked proteins are found in both runs");
+    }
+
+    /// <summary>
+    /// Where a search's libraries hold both kinds of decoy, a reversed one's protein takes the permuted one's name, so a
+    /// protein has one decoy. A given library's own names are kept: permuted already, or with no prefix.
+    /// </summary>
+    [TestCase("DECOY_P00001", "DECOY_P00001_f1")]
+    [TestCase("DECOY_P00001_f1", "DECOY_P00001_f1")]
+    [TestCase("DECOY_P00001_f2", "DECOY_P00001_f2")]
+    [TestCase("P00001", "P00001")]
+    [TestCase("P1", "P1")]
+    [TestCase("DECOY_", "DECOY_")]
+    public void AReversedDecoyProteinTakesThePermutedOnesName(string accession, string expected)
+    {
+        Assert.That(DiaLibrarySearchTask.PermutedDecoyAccession(accession), Is.EqualTo(expected));
+    }
+
+    /// <summary>
     /// A library is called too large by its size, whatever setting made it so, and by the memory free to build it in. The
     /// task asks before Koina does any work, and the same proteins with more memory free are predicted without a word.
     /// </summary>

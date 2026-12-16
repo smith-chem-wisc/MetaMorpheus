@@ -347,11 +347,11 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             throw new MetaMorpheusException($"A DIA library search needs exactly one .msl library; {libraries.Count} spectral libraries were given.");
 
         // With PredictProteinsNotInLibrary, the proteins a given library lacks are predicted for each group too
-        bool addLacked = !predict && Parameters.PredictProteinsNotInLibrary;
+        bool addLacked = !predict && Parameters.PredictProteinsNotInLibrary && proteinDatabases.Count > 0;
         var groups = GroupRuns(currentRawFileList, fileSettingsList, predict || addLacked);
         if (!predict)
             foreach (var group in groups.Where(g => !g.Settings.DigestionParams.DigestionAgent.Equals(CommonParameters.DigestionParams.DigestionAgent)))
-                Warn($"{group.Name}: the given library is searched as it is, whatever protease the file's own settings name. The peptide lengths, FDR and protein inference follow the file's settings.");
+                Warn($"{group.Name}: the given library is searched as it is, whatever protease the file's own settings name{(addLacked ? "; only the proteins it lacks are predicted for that protease" : "")}. The peptide lengths, FDR and protein inference follow the file's settings.");
         // One threshold for every step, the search's identification filter threshold (MetaMorpheus #2982). Every filter
         // reads a DIA q-value: the search computes no PEP.
         double qValueThreshold = CommonParameters.FilterThreshold;
@@ -492,7 +492,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             passingPeptides.AddRange(peptides.Where(p => (Parameters.WriteDecoys || !p.Peptide.IsDecoy) && p.Peptide.QValue <= qValueThreshold)
                 .Select(p => (p.Peptide, PeptideRow(p.Peptide, p.Precursor, p.Run, library, contaminantAccessions))));
             if (proteins is not null && Parameters.DoParsimony)
-                peptideSets.Add(PeptideSetOf(peptides, library, group.Settings, firstRun!, mixedDecoys && predicted![g].Decoys == DiaLibraryDecoys.Reversed));
+                peptideSets.Add(PeptideSetOf(peptides, library, group.Settings, firstRun!, mixedDecoys));
         }
         if (!anySearched && skipped.Count > 0)
             throw new MetaMorpheusException("No run could be searched. " +
@@ -868,20 +868,31 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         }
     }
 
+    /// <summary>
+    /// A reversed decoy protein's accession (DECOY_&lt;accession&gt;) as a permuted one's. One that is already a permuted one's,
+    /// as in a given library, or has no decoy prefix, is left as it is.
+    /// </summary>
+    internal static string PermutedDecoyAccession(string accession)
+    {
+        const string prefix = "DECOY_";
+        return accession.Length > prefix.Length && accession.StartsWith(prefix, StringComparison.Ordinal) && !EntrapmentAccession.TryParse(accession, out _, out _, "DECOY")
+            ? EntrapmentAccession.Format(accession[prefix.Length..], fold: 1, "DECOY") : accession;
+    }
+
     /// <summary>One group's peptides for protein inference, with the proteins its library records, read while the library is open.</summary>
     /// <param name="runPath">
     /// The path given to the stand-in spectral matches. The groups pool every run and nothing is read per run, so any run
     /// searched will do; the first is used.
     /// </param>
     /// <param name="renameDecoys">
-    /// Whether reversed decoy proteins (DECOY_&lt;accession&gt;) take the name a permuted one has, because other libraries of
-    /// the search hold permuted decoys: a target protein then has one decoy protein over every library, not one per kind.
+    /// Whether reversed decoy proteins take the name a permuted one has (<see cref="PermutedDecoyAccession"/>), because the
+    /// search's libraries hold both kinds: a target protein then has one decoy protein over every library, not one per kind.
     /// </param>
     private DiaPeptideSet PeptideSetOf(List<(DiaPeptideMatch Peptide, DiaPrecursorMatch Precursor, string Run)> peptides, MslLibrary library,
         CommonParameters settings, string runPath, bool renameDecoys)
     {
         string[] Accessions(MslLibraryEntry? entry) => (entry?.ProteinAccession ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries)
-            .Select(a => renameDecoys && entry!.IsDecoy ? EntrapmentAccession.Format(a["DECOY_".Length..], fold: 1, "DECOY") : a).ToArray();
+            .Select(a => renameDecoys && entry!.IsDecoy ? PermutedDecoyAccession(a) : a).ToArray();
         var matches = peptides.Select(p => p.Peptide).ToList();
         // Every entry, seen or not: the groups are fixed by what the library records, before the data
         if (Parameters.ProteinGroupsFromLibrary)
