@@ -23,11 +23,15 @@ public class DiaLibrarySearchTaskParameters
 {
     /// <summary>
     /// Fragment m/z tolerance, ppm. 20 by default, for Orbitrap MS2; set 10 for Orbitrap Astral MS2, which gained 2.5-13% on
-    /// PXD071205's 5-min runs (see <see cref="DiaLibrarySearchParameters.FragmentTolerancePpm"/>).
+    /// PXD071205's 5-min runs (see <see cref="DiaLibrarySearchParameters.FragmentTolerancePpm"/>). A file's own
+    /// ProductMassTolerance takes its place for that file.
     /// </summary>
     public double FragmentTolerancePpm { get; set; } = new DiaLibrarySearchParameters().FragmentTolerancePpm;
 
-    /// <summary>MS1 precursor m/z tolerance, ppm, around the run's calibrated MS1 offset.</summary>
+    /// <summary>
+    /// MS1 precursor m/z tolerance, ppm, around the run's calibrated MS1 offset. A file's own PrecursorMassTolerance takes
+    /// its place for that file.
+    /// </summary>
     public double Ms1TolerancePpm { get; set; } = new DiaLibrarySearchParameters().Ms1TolerancePpm;
 
     /// <summary>Seed for the classifier, so a search can be repeated exactly.</summary>

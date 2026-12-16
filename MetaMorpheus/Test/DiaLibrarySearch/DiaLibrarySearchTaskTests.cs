@@ -1729,11 +1729,9 @@ public class DiaLibrarySearchTaskTests
             _ => new DiaLibrarySearchTaskParameters(),
         };
 
-        Assert.That(DiaLibrarySearchTask.PredictionUnsupported(commonParameters, [], parameters, model), Does.Contain(said));
-        Assert.That(DiaLibrarySearchTask.PredictionUnsupported(new CommonParameters(), [], new DiaLibrarySearchTaskParameters(), model), Is.Null, "the defaults can be predicted");
-        Assert.That(DiaLibrarySearchTask.PredictionUnsupported(new CommonParameters(dissociationType: DissociationType.CID), [], new DiaLibrarySearchTaskParameters(), model), Is.Null);
-        Assert.That(DiaLibrarySearchTask.PredictionUnsupported(new CommonParameters(), [DissociationType.ETD], new DiaLibrarySearchTaskParameters(), model), Does.Contain("ETD"),
-            "a file's own fragmentation counts too");
+        Assert.That(DiaLibrarySearchTask.PredictionUnsupported(commonParameters, parameters, model), Does.Contain(said));
+        Assert.That(DiaLibrarySearchTask.PredictionUnsupported(new CommonParameters(), new DiaLibrarySearchTaskParameters(), model), Is.Null, "the defaults can be predicted");
+        Assert.That(DiaLibrarySearchTask.PredictionUnsupported(new CommonParameters(dissociationType: DissociationType.CID), new DiaLibrarySearchTaskParameters(), model), Is.Null);
     }
 
     /// <summary>The task refuses an unpredictable search before asking Koina, and says to give it an .msl library instead.</summary>

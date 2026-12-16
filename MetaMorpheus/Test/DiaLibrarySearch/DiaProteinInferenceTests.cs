@@ -344,6 +344,46 @@ public class DiaProteinInferenceTests
         Assert.That(a.AllPeptides.Select(p => p.FullSequence), Is.EquivalentTo(new[] { "KLLLLL", "REEEEE" }));
     }
 
+    /// <summary>
+    /// Runs digested differently are inferred together, as DDA infers a search's proteases together. Each set's peptides are
+    /// placed by that set's own digestion, so EEEEER, which Glu-C does not make, counts for the trypsin set only. One
+    /// protein holds its peptides from both, and so does its decoy protein, which both libraries name by one accession. The
+    /// lowest score of either set is the one every score is shifted by.
+    /// </summary>
+    [Test]
+    public void PeptidesOfTwoDigestionsAreInferredTogether()
+    {
+        var gluC = new CommonParameters(digestionParams: new DigestionParams("Glu-C", maxMissedCleavages: 4, minPeptideLength: 5));
+        static IReadOnlyList<string> DecoyOfA(string _) => ["DECOY_A_f1"];
+        var tryptic = new DiaPeptideSet([Peptide("EEEEER", 0.001, score: -3, index: 0), Peptide("QQQQQR", 0.001, score: 2, isDecoy: true, index: 1)], Parameters, "trypsin.raw", DecoyOfA);
+        var byGluC = new DiaPeptideSet([Peptide("LLLLLKE", 0.001, score: 4, index: 0), Peptide("EEEEER", 0.001, score: 1, index: 1), Peptide("QQQQQE", 0.001, score: 3, isDecoy: true, index: 2)],
+            gluC, "gluC.raw", DecoyOfA);
+
+        var result = DiaProteinInference.Infer([tryptic, byGluC], Targets, Parameters, [], []);
+
+        Assert.That(result.ProteinGroups.Select(g => g.ProteinGroupName), Is.EquivalentTo(new[] { "A", "DECOY_A_f1" }));
+        IEnumerable<(string, string)> PeptidesOf(string group) => result.ProteinGroups.Single(g => g.ProteinGroupName == group).AllPeptides
+            .Select(p => (p.FullSequence, p.DigestionParams.DigestionAgent.Name));
+        Assert.That(PeptidesOf("A"), Is.EquivalentTo(new[] { ("EEEEER", "trypsin"), ("LLLLLKE", "Glu-C") }));
+        Assert.That(PeptidesOf("DECOY_A_f1"), Is.EquivalentTo(new[] { ("QQQQQR", "trypsin"), ("QQQQQE", "Glu-C") }));
+        Assert.That(result.UnmappedTargets, Is.EqualTo(1), "EEEEER, in the Glu-C set");
+        Assert.That(result.SpectralMatches.Select(m => (m.FullFilePath, m.Score)), Is.EquivalentTo(new[] { ("trypsin.raw", 1.0), ("trypsin.raw", 6.0), ("gluC.raw", 8.0), ("gluC.raw", 7.0) }));
+    }
+
+    /// <summary>Groups fixed from the library take every set's library entries, and each set's peptides keep its own digestion.</summary>
+    [Test]
+    public void GroupsFixedFromTwoLibrariesHoldBothDigestionsPeptides()
+    {
+        var gluC = new CommonParameters(digestionParams: new DigestionParams("Glu-C", minPeptideLength: 5));
+        var tryptic = new DiaPeptideSet([Peptide("EEEEER", 0.001)], Parameters, "trypsin.raw", LibraryProteins: [new("EEEEER", false, ["A"])]);
+        var byGluC = new DiaPeptideSet([Peptide("LLLLLKE", 0.001)], gluC, "gluC.raw", LibraryProteins: [new("LLLLLKE", false, ["A"])]);
+
+        var group = DiaProteinInference.Infer([tryptic, byGluC], Targets, Parameters, [], []).ProteinGroups.Single();
+
+        Assert.That(group.ProteinGroupName, Is.EqualTo("A"));
+        Assert.That(group.AllPeptides.Select(p => (p.FullSequence, p.DigestionParams.DigestionAgent.Name)), Is.EquivalentTo(new[] { ("EEEEER", "trypsin"), ("LLLLLKE", "Glu-C") }));
+    }
+
     [Test]
     public void ADecoyWhoseTargetNoProteinYieldsIsCounted()
     {
