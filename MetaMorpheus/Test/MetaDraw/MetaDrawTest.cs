@@ -570,14 +570,13 @@ namespace Test.MetaDraw
 
                 // Checks to see if the stationary sequence updated with the new positioning
                 string modifiedBaseSeq = psm.BaseSeq.Substring(MetaDrawSettings.FirstAAonScreenIndex, MetaDrawSettings.NumberOfAAOnScreen);
-                string fullSequence = modifiedBaseSeq;
-                var modDictionary = peptide.AllModsOneIsNterminus.Where(p => p.Key - 1 >= MetaDrawSettings.FirstAAonScreenIndex
-                    && p.Key - 1 < (MetaDrawSettings.FirstAAonScreenIndex + MetaDrawSettings.NumberOfAAOnScreen)).OrderByDescending(p => p.Key);
-                foreach (var mod in modDictionary)
-                {
-                    // if modification is within the visible region
-                    fullSequence = fullSequence.Insert(mod.Key - 1 - MetaDrawSettings.FirstAAonScreenIndex, "[" + mod.Value.ModificationType + ":" + mod.Value.IdWithMotif + "]");
-                }
+
+                // The window shows residues FirstAAonScreenIndex + 1 to FirstAAonScreenIndex + NumberOfAAOnScreen (one-based),
+                // keyed one more in AllModsOneIsNterminus; the N-terminal mod (key 1) shows only when the window starts at the first residue.
+                int first = MetaDrawSettings.FirstAAonScreenIndex;
+                int last = first + MetaDrawSettings.NumberOfAAOnScreen;
+                var expectedModCount = peptide.AllModsOneIsNterminus.Keys
+                    .Count(key => key == 1 ? first == 0 : key - 1 > first && key - 1 <= last);
 
                 List<MatchedFragmentIon> matchedIons = psm.MatchedIons.Where(p =>
                 {
@@ -592,7 +591,6 @@ namespace Test.MetaDraw
 
                 var expectedBaseSequence = modifiedBaseSeq.Length;
                 var expectedIonAnnotations = matchedIons.Count;
-                var expectedModCount = fullSequence.Count(p => p == '[');
                 var expectedNumberCount = startAA.Length + endAA.Length;
                 var expectedNumberLineConnectorCount = 2;
 
@@ -1766,6 +1764,77 @@ namespace Test.MetaDraw
         }
 
         [Test]
+        public static void DisplayPsmWithNTerminalAndResidueMods()
+        {
+            // [Common Biological:Acetylation on X]SDKPDM[Common Variable:Oxidation on M]AEIEK...: the N-terminal
+            // mod's text used to be prepended before the residue mods were inserted at base-sequence positions,
+            // so the oxidation landed inside the acetylation's brackets and the segment could not be parsed.
+            var metadrawLogic = new MetaDrawLogic();
+            metadrawLogic.SpectraFilePaths.Add(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\InternalTest.mgf"));
+            metadrawLogic.SpectralMatchResultFilePaths.Add(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\SequenceCoverageTestPSM.psmtsv"));
+            Assert.That(metadrawLogic.LoadFiles(true, true), Is.Empty);
+
+            var psm = metadrawLogic.FilteredListOfPsms.First();
+            Assert.That(psm.FullSequence, Does.StartWith("[Common Biological:Acetylation on X]SDKPDM[Common Variable:Oxidation on M]"));
+
+            MetaDrawSettings.FirstAAonScreenIndex = 0;
+            MetaDrawSettings.NumberOfAAOnScreen = psm.BaseSeq.Length;
+            MetaDrawSettings.DrawMatchedIons = true;
+            MetaDrawSettings.DisplayInternalIons = false;
+            var stationaryCanvas = new Canvas();
+            var scrollableCanvas = new Canvas();
+            var sequenceAnnotationCanvas = new Canvas();
+
+            Assert.DoesNotThrow(() => metadrawLogic.DisplaySequences(stationaryCanvas, scrollableCanvas, sequenceAnnotationCanvas, psm));
+
+            // every residue drawn, and both modifications drawn as circles
+            foreach (var canvas in new[] { metadrawLogic.ScrollableSequence.SequenceDrawingCanvas, sequenceAnnotationCanvas, metadrawLogic.StationarySequence.SequenceDrawingCanvas })
+                Assert.That(canvas.Children.OfType<Ellipse>().Count(), Is.EqualTo(2));
+            Assert.That(sequenceAnnotationCanvas.Children.OfType<TextBlock>().Count(), Is.EqualTo(psm.BaseSeq.Length));
+        }
+
+        [Test]
+        public static void FullSequenceOfRangeKeepsEveryModOnItsResidue()
+        {
+            var psm = SpectrumMatchTsvReader.ReadTsv<PsmFromTsv>(
+                Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\SequenceCoverageTestPSM.psmtsv"), out _)[0];
+            var mods = psm.ToBioPolymerWithSetMods().AllModsOneIsNterminus;
+            string baseSeq = psm.BaseSeq;
+            const string acetyl = "[Common Biological:Acetylation on X]";
+            const string oxidation = "[Common Variable:Oxidation on M]";
+
+            // the whole match gives back its own full sequence
+            Assert.That(DrawnSequence.FullSequenceOfRange(baseSeq, mods, 0, baseSeq.Length), Is.EqualTo(psm.FullSequence));
+
+            // first annotation segment: N-terminal mod in front, oxidation after M, not inside the acetylation
+            Assert.That(DrawnSequence.FullSequenceOfRange(baseSeq, mods, 0, 10), Is.EqualTo(acetyl + "SDKPDM" + oxidation + "AEIE"));
+
+            // a later segment carries neither
+            Assert.That(DrawnSequence.FullSequenceOfRange(baseSeq, mods, 10, 10), Is.EqualTo(baseSeq.Substring(10, 10)));
+
+            // a window ending on M keeps M's mod; one starting just after M does not show it in front
+            Assert.That(DrawnSequence.FullSequenceOfRange(baseSeq, mods, 0, 6), Is.EqualTo(acetyl + "SDKPDM" + oxidation));
+            Assert.That(DrawnSequence.FullSequenceOfRange(baseSeq, mods, 6, 4), Is.EqualTo("AEIE"));
+            Assert.That(DrawnSequence.FullSequenceOfRange(baseSeq, mods, 1, 5), Is.EqualTo("DKPDM" + oxidation));
+        }
+
+        [Test]
+        public static void FullSequenceOfRangeWritesTheCTerminalModOnlyAtTheEnd()
+        {
+            var acetylation = GlobalVariables.AllModsKnownDictionary["Acetylation on X"];
+            var oxidation = GlobalVariables.AllModsKnownDictionary["Oxidation on M"];
+            var mods = new Dictionary<int, Omics.Modifications.Modification> { [1] = acetylation, [3] = oxidation, ["PMEPTIDE".Length + 2] = acetylation };
+
+            string acetyl = $"[{acetylation.ModificationType}:{acetylation.IdWithMotif}]";
+            string ox = $"[{oxidation.ModificationType}:{oxidation.IdWithMotif}]";
+
+            Assert.That(DrawnSequence.FullSequenceOfRange("PMEPTIDE", mods, 0, 8), Is.EqualTo(acetyl + "PM" + ox + "EPTIDE-" + acetyl));
+            Assert.That(DrawnSequence.FullSequenceOfRange("PMEPTIDE", mods, 4, 4), Is.EqualTo("TIDE-" + acetyl));
+            Assert.That(DrawnSequence.FullSequenceOfRange("PMEPTIDE", mods, 4, 3), Is.EqualTo("TID"));
+            Assert.That(DrawnSequence.FullSequenceOfRange("PMEPTIDE", mods, 0, 8, includeCTerminalMod: false), Is.EqualTo(acetyl + "PM" + ox + "EPTIDE"));
+        }
+
+        [Test]
         public static void IonsWithNoTerminusTest() //if internal fragments are selected using TerminusType == None, then "M" and "D" ions get lumped in and cause a crash
         {
             // load results into metadraw
@@ -2403,9 +2472,91 @@ namespace Test.MetaDraw
         public static void PlotNamesDoNotChange()
         {
             var plotNames = PlotModelStat.PlotNames;
-            Assert.That(plotNames.Count, Is.EqualTo(16));
+            Assert.That(plotNames.Count, Is.EqualTo(17));
             Assert.That(plotNames, Does.Contain("Histogram of Spectral Match Ambiguity Levels"));
             Assert.That(plotNames, Does.Contain("Histogram of Notch (Ambiguous PSMs Split Across Notches)"));
+            Assert.That(plotNames, Does.Contain("Predicted CZE Mobility vs. Observed Migration Time"));
+        }
+
+        /// <summary>
+        /// Top-down CZE: each proteoform is plotted at its observed migration time against its predicted mobility (the
+        /// model bottom-up CZE PEP uses), counting its modifications. Ubiquitin is unmodified; the N-acetylated proteoform loses one charge.
+        /// </summary>
+        [Test, Category("PlotModelStat")]
+        public static void PredictedCzeMobilityPlotsTopDownProteoforms()
+        {
+            string psmFile = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TopDownTestData\TDGPTMDSearchResults.psmtsv");
+            ObservableCollection<SpectrumMatchFromTsv> psms = new(SpectrumMatchTsvReader.ReadPsmTsv(psmFile, out _));
+            var psmDict = psms.GroupBy(p => p.FileNameWithoutExtension)
+                .ToDictionary(p => p.Key, p => new ObservableCollection<SpectrumMatchFromTsv>(p));
+
+            var plot = new PlotModelStat("Predicted CZE Mobility vs. Observed Migration Time", psms, psmDict);
+            var points = plot.Model.Series.OfType<OxyPlot.Series.ScatterSeries>().SelectMany(s => s.Points).ToList();
+
+            Assert.That(points, Is.Not.Empty);
+            Assert.That(plot.PlotData.Count, Is.EqualTo(points.Count));
+            Assert.That(plot.Model.Axes.Select(a => a.Title), Is.EquivalentTo(new[] { "Observed migration time", "Predicted electrophoretic mobility" }));
+
+            const string ubiquitin = "MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG";
+            var ubiquitinPoint = points.First(p => (string)p.Tag == ubiquitin);
+            var ubiquitinPsm = psms.First(p => p.FullSequence == ubiquitin);
+            double ubiquitinMass = new PeptideWithSetModifications(ubiquitin, GlobalVariables.AllModsKnownDictionary).MonoisotopicMass;
+            Assert.That(ubiquitinPoint.X, Is.EqualTo(ubiquitinPsm.RetentionTime));
+            // 1 (N-terminus) + 7 K + 4 R + 1 H
+            Assert.That(ubiquitinPoint.Y, Is.EqualTo(100 * Math.Log(1 + 0.35 * 13) / Math.Pow(ubiquitinMass, 0.411)).Within(1e-9));
+
+            const string acetylated = "[UniProt:N-acetylalanine on A]ADKPDMGEIASFDKAKLKKTETQEKNTLPTKETIEQEKRSEIS";
+            var acetylatedPoint = points.First(p => (string)p.Tag == acetylated);
+            double acetylatedMass = new PeptideWithSetModifications(acetylated, GlobalVariables.AllModsKnownDictionary).MonoisotopicMass;
+            // 1 (N-terminus) + 8 K + 1 R, less 1 for the N-acetylation
+            Assert.That(acetylatedPoint.Y, Is.EqualTo(100 * Math.Log(1 + 0.35 * 9) / Math.Pow(acetylatedMass, 0.411)).Within(1e-9));
+
+            // An ambiguous match is plotted at the mobility of its first full sequence
+            var ambiguousPsm = psms.First(p => p.FullSequence.Contains('|'));
+            var ambiguousPoint = points.First(p => (string)p.Tag == ambiguousPsm.FullSequence && p.X == ambiguousPsm.RetentionTime);
+            var firstSequence = new PeptideWithSetModifications(ambiguousPsm.FullSequence.Split('|')[0], GlobalVariables.AllModsKnownDictionary);
+            Assert.That(ambiguousPoint.Y, Is.EqualTo(100 * PepAnalysisEngine.GetCifuentesMobility(firstSequence)).Within(1e-9));
+        }
+
+        /// <summary>
+        /// A match to a sequence variant is drawn in the variant series and flagged in the plot data, as in the
+        /// retention-time plots. An oligo, or a match carrying a modification this installation does not know, is left
+        /// off the plot rather than drawn at a mobility computed without it.
+        /// </summary>
+        [Test, Category("PlotModelStat")]
+        public static void PredictedCzeMobilityPlotsVariantsAndSkipsOligosAndUnknownModifications()
+        {
+            string psmFile = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\VariantCrossTest.psmtsv");
+            List<PsmFromTsv> peptides = SpectrumMatchTsvReader.ReadPsmTsv(psmFile, out _);
+            var variantPsms = peptides.Where(p => !string.IsNullOrEmpty(p.IdentifiedSequenceVariations)).ToList();
+            var nonVariantPsm = peptides.Single(p => string.IsNullOrEmpty(p.IdentifiedSequenceVariations));
+            string osmFile = Path.Combine(TestContext.CurrentContext.TestDirectory, "Transcriptomics", "TestData", "AllOligos.osmtsv");
+            OsmFromTsv oligo = SpectrumMatchTsvReader.ReadTsv<OsmFromTsv>(osmFile, out _)[0];
+            PsmFromTsv known = peptides.First(p => p.BaseSeq.Contains('K'));
+            int k = known.BaseSeq.IndexOf('K');
+            string unknownModSequence = known.BaseSeq.Insert(k + 1, "[Common Fixed:Not a known modification on K]");
+            var unknownMod = new PsmFromTsv(known, unknownModSequence, baseSequence: known.BaseSeq);
+
+            ObservableCollection<SpectrumMatchFromTsv> matches = new(peptides) { oligo, unknownMod };
+            var matchDict = matches.GroupBy(p => p.FileNameWithoutExtension)
+                .ToDictionary(p => p.Key, p => new ObservableCollection<SpectrumMatchFromTsv>(p));
+
+            var plot = new PlotModelStat("Predicted CZE Mobility vs. Observed Migration Time", matches, matchDict);
+
+            // each peptide in its series, and nothing else: not the oligo, not the unknown modification
+            var scatter = plot.Model.Series.OfType<OxyPlot.Series.ScatterSeries>().ToList();
+            var variantPoints = scatter.Where(s => s.MarkerFill == OxyColors.DarkRed).SelectMany(s => s.Points).ToList();
+            var nonVariantPoints = scatter.Where(s => s.MarkerFill != OxyColors.DarkRed).SelectMany(s => s.Points).ToList();
+            Assert.That(variantPoints.Select(p => (string)p.Tag), Is.EquivalentTo(variantPsms.Select(p => p.FullSequence)));
+            Assert.That(nonVariantPoints.Select(p => (string)p.Tag), Is.EqualTo(new[] { nonVariantPsm.FullSequence }));
+            Assert.That(plot.PlotData.Count(r => r["Is Variant"] == "True"), Is.EqualTo(variantPsms.Count));
+            Assert.That(plot.PlotData.Single(r => r["Is Variant"] == "False")["Full Sequence"], Is.EqualTo(nonVariantPsm.FullSequence));
+
+            var a147t = variantPsms.First(p => p.IdentifiedSequenceVariations == "A147T");
+            var a147tPoint = variantPoints.First(p => (string)p.Tag == a147t.FullSequence);
+            Assert.That(a147tPoint.X, Is.EqualTo(a147t.RetentionTime));
+            var peptide = new PeptideWithSetModifications(a147t.FullSequence, GlobalVariables.AllModsKnownDictionary);
+            Assert.That(a147tPoint.Y, Is.EqualTo(100 * PepAnalysisEngine.GetCifuentesMobility(peptide)).Within(1e-9));
         }
 
         [Test, Category("PlotModelStat")]
