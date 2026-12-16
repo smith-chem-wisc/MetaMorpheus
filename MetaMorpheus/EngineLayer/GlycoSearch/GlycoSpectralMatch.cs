@@ -421,12 +421,14 @@ namespace EngineLayer.GlycoSearch
 
         /// <summary>
         /// The cleavage conditions inside the peptide as two-based site keys, with whether each forbids a glycan; null when
-        /// there are none or the candidate peptides disagree.
+        /// there are none or the candidate peptides disagree. A glycan forbidden on a residue other than S or T, which cannot
+        /// carry one, is no condition: every placement meets it, so it is no reason for two candidates to disagree.
         /// </summary>
         public static List<(int Key, bool IsForbidden)> CleavageConditionsInside(IEnumerable<DigestionProduct> peptides, DigestionAgent agent)
         {
             var conditions = peptides.Select(p => p.GetCleavageConditions(agent, InitiatorMethionineRetained(p))
                     .Where(c => c.OneBasedResidue >= p.OneBasedStartResidue && c.OneBasedResidue <= p.OneBasedEndResidue)
+                    .Where(c => !c.Requirement.IsForbidden || p.Parent.BaseSequence[c.OneBasedResidue - 1] is 'S' or 'T')
                     .Select(c => (Key: c.OneBasedResidue - p.OneBasedStartResidue + 2, c.Requirement.IsForbidden))
                     .OrderBy(c => c.Key).ToList())
                 .ToList();

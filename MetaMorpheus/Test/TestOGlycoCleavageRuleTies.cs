@@ -102,6 +102,18 @@ namespace Test
         }
 
         /// <summary>
+        /// TGSA twice, each after G: IMPa cut before T1 of both, so both need a glycan on T1 (key 2). It also cut after the first
+        /// copy (A|T), which forbids a glycan on that A. An Ala cannot carry one, so the copies do not disagree.
+        /// </summary>
+        [Test]
+        public static void AGlycanForbiddenOnAnAla_IsNoDisagreement()
+        {
+            const string sequence = "GGTGSATGGTGSA";
+            var routes = new List<Route> { RouteOn(4), RouteOn(2) };
+            Assert.That(Kept(routes, "IMPa", Peptide(sequence, "IMPa", 3, 6), Peptide(sequence, "IMPa", 10, 13)), Is.EqualTo(new[] { new[] { 2 } }));
+        }
+
+        /// <summary>
         /// PEPTISSTIDE, uncut by IMPa ([D]|T,[D]|S; a glycan needed at P1', forbidden at P1): naked it has 4 sites, before T4,
         /// S6, S7 and T8. With glycans on S6 and S7 IMPa could have cut only before S6 (S7's P1, S6, carries one); with
         /// glycans on T4 and T8, only before those two.
@@ -196,17 +208,19 @@ namespace Test
 
         /// <summary>
         /// The peptide twice in one protein, as in a tandem repeat. IMPa cut before T1 of both copies, so both need a glycan on
-        /// T1. It also cut after the first copy (K|T), which forbids one on that K, and the second copy ends the protein.
-        /// So the copies' conditions differ, and the PSM they share must still describe one placement.
+        /// T1. It also cut after the first copy (K|T), which forbids one on that K; a Lys cannot carry one, so the copies do not
+        /// disagree. The rule applies to the PSM they share, which describes one placement.
         /// </summary>
         [Test]
-        public static void OGlycoSearch_WhenTheCopiesOfAPeptideDisagree_ReportsOnePlacement()
+        public static void OGlycoSearch_TwoCopiesOfAPeptide_ReportTheRulesPlacement()
         {
             string repeats = "MAAG" + Leukosialin + "TAAG" + Leukosialin;
             var psm = SearchLeukosialin(true, 1, "IMPa", ("P1", repeats)).Single();
             Assert.That(psm.Start, Is.Null.Or.Empty, "premise: the PSM is shared by both copies, so its start is ambiguous");
             Assert.That(psm.Total, Is.GreaterThan(1), "premise: the spectrum ties several placements");
+            Assert.That(psm.Placed, Does.Contain(1), "the reported placement is one the rule allows");
             Assert.That(psm.Placed, Is.EquivalentTo(psm.Routes[0]), "Full Sequence is the first placement the localization columns list");
+            Assert.That(psm.Routes.All(r => r.Contains(1)), Is.True, "every kept placement has a glycan on T1");
         }
 
         /// <summary>
