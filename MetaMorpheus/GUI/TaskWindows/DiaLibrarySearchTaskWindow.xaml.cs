@@ -91,6 +91,10 @@ namespace MetaMorpheusGUI
             LibraryNceTextBox.Text = shown.LibraryNce;
             LibraryDecoysComboBox.SelectedItem = shown.LibraryDecoys;
             PredictProteinsNotInLibraryCheckBox.IsChecked = shown.PredictProteinsNotInLibrary;
+            WriteDecoyCheckBox.IsChecked = shown.WriteDecoys;
+            WriteContaminantCheckBox.IsChecked = shown.WriteContaminants;
+            DoParsimonyCheckBox.IsChecked = shown.DoParsimony;
+            ProteinGroupsFromLibraryCheckBox.IsChecked = shown.ProteinGroupsFromLibrary;
 
             OutputFileNameTextBox.Text = common.TaskDescriptor;
             MaxThreadsTextBox.Text = common.MaxThreadsToUsePerFile.ToString(CultureInfo.InvariantCulture);
@@ -153,7 +157,8 @@ namespace MetaMorpheusGUI
             }
             var shown = new TaskWindowDiaLibrarySearch.Fields(FragmentToleranceTextBox.Text, Ms1ToleranceTextBox.Text,
                 ClassifierSeedTextBox.Text, LibraryChargesTextBox.Text, LibraryNceTextBox.Text, (DiaLibraryDecoys)LibraryDecoysComboBox.SelectedItem,
-                PredictProteinsNotInLibraryCheckBox.IsChecked == true);
+                PredictProteinsNotInLibraryCheckBox.IsChecked == true, WriteDecoyCheckBox.IsChecked == true, WriteContaminantCheckBox.IsChecked == true,
+                DoParsimonyCheckBox.IsChecked == true, ProteinGroupsFromLibraryCheckBox.IsChecked == true);
             if (TaskWindowDiaLibrarySearch.Error(shown) is string error)
             {
                 MessageBox.Show(error, "DIA Library Search Task", MessageBoxButton.OK, MessageBoxImage.Warning);

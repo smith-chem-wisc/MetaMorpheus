@@ -127,6 +127,25 @@
                     </Grid>
                 </GroupBox>
 
+                <GroupBox Header="Output" DockPanel.Dock="Top">
+                    <StackPanel Orientation="Horizontal" Margin="5 5 5 0">
+                        <CheckBox x:Name="WriteDecoyCheckBox" Content="Write decoys" Margin="5 0 20 0"
+                                  ToolTip="List the decoys that pass the q-value threshold (label D) in the precursor, peptide and protein-group tables." />
+                        <CheckBox x:Name="WriteContaminantCheckBox" Content="Write contaminants"
+                                  ToolTip="List the contaminants (label C) in the tables. results.txt counts them either way." />
+                    </StackPanel>
+                </GroupBox>
+
+                <GroupBox Header="Protein Groups (need a protein database)" DockPanel.Dock="Top">
+                    <StackPanel Margin="5 5 5 0">
+                        <CheckBox x:Name="DoParsimonyCheckBox" Content="Apply protein parsimony and construct protein groups" Margin="5 0 5 0"
+                                  ToolTip="Write AllDiaProteinGroups.tsv when a protein database is given. The precursor and peptide tables are the same either way." />
+                        <CheckBox x:Name="ProteinGroupsFromLibraryCheckBox" Content="Fix the groups from the library before the search, instead of from the peptides found" Margin="5 5 5 0"
+                                  IsEnabled="{Binding IsChecked, ElementName=DoParsimonyCheckBox}"
+                                  ToolTip="Each group is ranked on the peptides no other group holds. Off by default." />
+                    </StackPanel>
+                </GroupBox>
+
                 <GroupBox Header="Predicted Library (used when no .msl is given, or for the proteins a given .msl lacks)" DockPanel.Dock="Top">
                     <Grid>
                         <Grid.ColumnDefinitions>
