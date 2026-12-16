@@ -139,9 +139,6 @@ namespace Test
 
         /// <summary>
         /// Every Cleavable spelling the two writers produce, plus the padding a hand-edited file can carry.
-        /// Anything unrecognised reads as uncleavable: defaulting to cleavable is what produced the bug
-        /// above, and it is the dangerous direction, since a crosslinker wrongly marked cleavable generates
-        /// signature ions and localizes stub masses with nothing reporting it.
         /// </summary>
         [TestCase("T", true)]            // Crosslinkers.tsv
         [TestCase("F", false)]
@@ -150,14 +147,44 @@ namespace Test
         [TestCase("true", true)]
         [TestCase(" T ", true)]          // hand-edited padding
         [TestCase(" False ", false)]
-        [TestCase("", false)]
-        [TestCase("Fasle", false)]
-        [TestCase("0", false)]
         public static void CrosslinkerCleavableColumnReadsBothWritersSpellings(string cleavableField, bool expected)
         {
             var crosslinker = Crosslinker.ParseCrosslinkerFromString(
                 "spelling\tK\tK\t" + cleavableField + "\t\t138.06808\t0\t0\t156.0786\t155.0946\t259.142");
             Assert.That(crosslinker.Cleavable, Is.EqualTo(expected));
+        }
+
+        /// <summary>
+        /// An unrecognised Cleavable value is rejected, not guessed: guessing cleavable is what produced
+        /// the bug above, and guessing uncleavable would hide a hand-edit typo just as silently.
+        /// </summary>
+        [TestCase("")]
+        [TestCase("Fasle")]
+        [TestCase("0")]
+        public static void CrosslinkerCleavableColumnRejectsAnythingElse(string cleavableField)
+        {
+            string row = "spelling\tK\tK\t" + cleavableField + "\t\t138.06808\t0\t0\t156.0786\t155.0946\t259.142";
+            Assert.Throws<FormatException>(() => Crosslinker.ParseCrosslinkerFromString(row));
+
+            // through the loader, the error names the file and the line, as the other malformed-row errors do
+            string testDirectory = Path.Combine(TestContext.CurrentContext.TestDirectory, "CrosslinkerRejectsCleavable");
+            Directory.CreateDirectory(testDirectory);
+            try
+            {
+                string file = Path.Combine(testDirectory, "CustomCrosslinkers.tsv");
+                File.WriteAllLines(file, new[]
+                {
+                    "Name\tCrosslinkAminoAcid\tCrosslinkerAminoAcid2\tCleavable\tDissociationType\tCrosslinkerTotalMass\tCrosslinkerShortMass\tCrosslinkerLongMass\tQuenchMassH2O\tQuenchMassNH2\tQuenchMassTris",
+                    row
+                });
+                var e = Assert.Throws<MetaMorpheusException>(() => Crosslinker.LoadCrosslinkers(file).ToList());
+                Assert.That(e.Message, Does.Contain("Line 2 of CustomCrosslinkers.tsv"));
+                Assert.That(e.Message, Does.Contain("Cleavable"));
+            }
+            finally
+            {
+                Directory.Delete(testDirectory, true);
+            }
         }
 
         /// <summary>

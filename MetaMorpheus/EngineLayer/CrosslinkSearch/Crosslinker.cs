@@ -176,10 +176,14 @@ namespace EngineLayer
         {
             var split = line.Split('\t');
             // Crosslinkers.tsv writes T/F but ToString(true) writes the bool's own True/False, so a
-            // custom crosslinker saved as uncleavable reloaded as cleavable. Anything unrecognised is
-            // uncleavable: a wrong "cleavable" adds signature ions the user never asked for.
-            string cleavableField = split[3].Trim().ToUpperInvariant();
-            bool cleavable = cleavableField == "T" || cleavableField == "TRUE";
+            // custom crosslinker saved as uncleavable reloaded as cleavable. Anything else is rejected
+            // rather than guessed; LoadCrosslinkers reports it with the file and line.
+            bool cleavable = split[3].Trim().ToUpperInvariant() switch
+            {
+                "T" or "TRUE" => true,
+                "F" or "FALSE" => false,
+                _ => throw new FormatException($"The Cleavable column is \"{split[3]}\"; expected T, F, True or False.")
+            };
 
             Crosslinker crosslinker = new Crosslinker(
                 crosslinkerName: split[0],
