@@ -1519,7 +1519,9 @@ public class DiaLibrarySearchTaskTests
         Assert.That(Directory.GetFiles(alone, "*.msl").Select(Path.GetFileName), Is.EqualTo(new[] { DiaLibrarySearchTask.PredictedLibraryFileName }),
             "runs that share a digestion share one library, under its usual name");
         Assert.That(warnings, Has.Some.Contains("elastaseRun.mzML (elastase|P): No .msl library was given").And.Some.Contains("DiaPredictedLibrary_elastase_P.msl"));
-        Assert.That(warnings.Where(w => w.Contains("Permuted decoys cannot be made")), Has.One.StartsWith("elastaseRun.mzML (elastase|P): ").And.Count.EqualTo(1));
+        var reversedWarnings = warnings.Where(w => w.Contains("Permuted decoys cannot be made")).ToList();
+        Assert.That(reversedWarnings, Has.Count.EqualTo(1));
+        Assert.That(reversedWarnings[0], Does.StartWith("elastaseRun.mzML (elastase|P): "));
 
         string[] RowsOf(string output, string run) => File.ReadAllLines(Path.Combine(output, "AllDiaPrecursors.tsv")).Where(line => line.Contains(run)).ToArray();
         Assert.That(RowsOf(both, "trypsinRun"), Is.Not.Empty.And.EqualTo(RowsOf(alone, "trypsinRun")));
