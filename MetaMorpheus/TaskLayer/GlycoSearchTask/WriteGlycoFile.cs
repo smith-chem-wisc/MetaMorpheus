@@ -1,6 +1,5 @@
 ﻿using EngineLayer.GlycoSearch;
 using EngineLayer;
-using EngineLayer.GlycoSearch;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -44,7 +43,6 @@ namespace TaskLayer
             }
         }
 
-        //The function is to summarize localized glycan by protein site.
         public static void WriteCleavageRuleSites(List<CleavageRuleSite> sites, string outputPath)
         {
             using StreamWriter output = new StreamWriter(outputPath);
@@ -58,6 +56,7 @@ namespace TaskLayer
             }
         }
 
+        //The function is to summarize localized glycan by protein site.
         public static void WriteSeenProteinGlycoLocalization(Dictionary<(string proteinAccession, string proteinPosition, int glycanId), GlycoProteinParsimony> glycoProteinParsimony, string outputPath)
         {
             if (glycoProteinParsimony.Keys.Count == 0)

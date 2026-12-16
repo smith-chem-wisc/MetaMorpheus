@@ -359,12 +359,6 @@ namespace EngineLayer.GlycoSearch
         }
 
         /// <summary>
-        /// Generate the theroertical glycan modified peptide. With the route the peptide. Because the route contains the glycanBox and modPos information.
-        /// </summary>
-        /// <param name="theModPositions"></param>
-        /// <param name="peptide"></param>
-        /// <returns> A modfiied peptide </returns>
-        /// <summary>
         /// The internal sites <paramref name="agent"/> could have cut, given the O-glycans <paramref name="route"/> places: a
         /// site counts when a motif cutting there finds every glycan it requires and none it forbids (OpeRATOR needs one at
         /// P1', StcE at P2; IMPa forbids one at P1). A residue outside the peptide is taken to carry a required glycan if it is
@@ -396,7 +390,13 @@ namespace EngineLayer.GlycoSearch
             return missed;
         }
 
+        /// <summary>
+        /// Generate the theroertical glycan modified peptide. With the route the peptide. Because the route contains the glycanBox and modPos information.
+        /// </summary>
+        /// <param name="theModPositions"></param>
+        /// <param name="peptide"></param>
         /// <param name="missedCleavages">The count to give the glycopeptide; null keeps the naked peptide's.</param>
+        /// <returns> A modfiied peptide </returns>
         public static PeptideWithSetModifications OGlyGetTheoreticalPeptide(Route theModPositions, PeptideWithSetModifications peptide, int? missedCleavages = null)
         {
             Modification[] modifications = new Modification[theModPositions.ModSitePairs.Count];

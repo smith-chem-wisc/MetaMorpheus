@@ -404,14 +404,6 @@ namespace EngineLayer.GlycoSearch
 
 
         /// <summary>
-        /// Two function included: 
-        /// (1) Analysis all pair, and evaluate any site is occured in all cases, if yes set a true on that. If not, set a false.
-        /// (2) Classify the localization level base on the localization.
-        /// </summary>
-        /// <param name="OGlycanBoxLocalization"> all case of the pair </param>
-        /// <param name="localizationLevel"> level 1 to level 3 </param>
-        /// <returns> A tuple, represent the pair and its confidience ex. [3,5,ture] means glycan 5 located on glycosite 3, and very confidience </returns>
-        /// <summary>
         /// Of routes the spectrum scores equally, those meeting the cleavage conditions inside the peptide: a glycan where a
         /// cut needs one, none where it forbids one (<see cref="DigestionProduct.GetCleavageConditions"/>). All of them when
         /// none meets them, when the peptide has no condition inside it, or when its candidate peptides disagree.
@@ -448,6 +440,14 @@ namespace EngineLayer.GlycoSearch
         public static bool MeetsCleavageConditions(Route route, List<(int Key, bool IsForbidden)> conditions) =>
             conditions.All(c => route.ModSitePairs.Any(pair => pair.SiteIndex == c.Key) != c.IsForbidden);
 
+        /// <summary>
+        /// Two function included: 
+        /// (1) Analysis all pair, and evaluate any site is occured in all cases, if yes set a true on that. If not, set a false.
+        /// (2) Classify the localization level base on the localization.
+        /// </summary>
+        /// <param name="OGlycanBoxLocalization"> all case of the pair </param>
+        /// <param name="localizationLevel"> level 1 to level 3 </param>
+        /// <returns> A tuple, represent the pair and its confidience ex. [3,5,ture] means glycan 5 located on glycosite 3, and very confidience </returns>
         public static List<ModSitePair> GetLocalizedGlycan(List<Route> allLocalizationsRoutes, out LocalizationLevel localizationLevel)
         {
             List<ModSitePair> localizedMod = new List<ModSitePair>();

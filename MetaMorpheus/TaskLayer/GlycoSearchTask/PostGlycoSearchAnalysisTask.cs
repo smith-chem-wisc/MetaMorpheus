@@ -307,7 +307,6 @@ namespace TaskLayer
             }
         }
 
-        //Calculate the FDR of single peptide FP/TP
         // The site keys a PSM written as Level 1 places glycans on; null at any other level.
         private static IEnumerable<int> Level1SiteKeys(GlycoSpectralMatch psm) =>
             psm.Routes is { Count: > 0 } && psm.LocalizationGraphs is { Count: > 0 }
@@ -316,6 +315,7 @@ namespace TaskLayer
                 ? psm.Routes.First().ModSitePairs.Select(pair => pair.SiteIndex)
                 : null;
 
+        //Calculate the FDR of single peptide FP/TP
         private void SingleFDRAnalysis(List<GlycoSpectralMatch> items, CommonParameters commonParameters, List<string> taskIds)
         {
             // calculate single PSM FDR
