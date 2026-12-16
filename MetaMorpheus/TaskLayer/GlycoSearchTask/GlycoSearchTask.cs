@@ -445,13 +445,14 @@ namespace TaskLayer
                         if (localLevel == LocalizationLevel.Level1 || localLevel == LocalizationLevel.Level2)
                         {
                             List<Route> allRoutes = new List<Route>();
-                            foreach (var graph in glycoSpectralMatch.LocalizationGraphs)
+                            foreach (var graph in glycoSpectralMatch.LocalizationGraphs.Concat(glycoSpectralMatch.LowerScoringSiteVariants ?? new List<LocalizationGraph>()))
                             {
                                 allRoutes.AddRange(LocalizationGraph.GetAllPaths_CalP(graph, glycoSpectralMatch.ScanInfo_p, glycoSpectralMatch.Thero_n));
                             }
                             glycoSpectralMatch.ModSitePairProbDict = LocalizationGraph.CalProbabilityForModSitePair(allRoutes, glycoSpectralMatch.LocalizedGlycan);
                         }
                     }
+                    glycoSpectralMatch.LowerScoringSiteVariants = null;
 
                     filteredAllPsms.Add(glycoSpectralMatch);
                 }
