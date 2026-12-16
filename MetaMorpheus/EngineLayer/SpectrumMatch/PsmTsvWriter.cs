@@ -301,7 +301,8 @@ namespace EngineLayer
                 s[SpectrumMatchFromTsvHeader.PrecursorMostAbundantMass] = sm == null ? " " : sm.ScanPrecursorMostAbundantMass.ToString("F5", CultureInfo.InvariantCulture);
                 s[SpectrumMatchFromTsvHeader.MostAbundantMassDiffPpm] = pepWithModsIsNull || sm.MostAbundantMassErrorPpm == null ? " " : Resolve(sm.MostAbundantMassErrorPpm).ResolvedString;
             }
-            s[SpectrumMatchFromTsvHeader.Accession] = pepWithModsIsNull ? " " : sm.Accession != null ? sm.Accession : Resolve(pepsWithMods.Select(b => b.Parent.Accession), sm.FullSequence).ResolvedString;
+            var (accessionString, residuesString) = pepWithModsIsNull ? (" ", " ") : ResolveAccessionsAndResidues(sm, pepsWithMods);
+            s[SpectrumMatchFromTsvHeader.Accession] = accessionString;
             s[SpectrumMatchFromTsvHeader.Name] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => b.Parent.FullName), sm.FullSequence).ResolvedString;
             s[SpectrumMatchFromTsvHeader.GeneName] = geneString;
             s[SpectrumMatchFromTsvHeader.OrganismName] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => b.Parent.Organism)).ResolvedString?.Trim() ?? " ";
@@ -323,14 +324,37 @@ namespace EngineLayer
             s[SpectrumMatchFromTsvHeader.Contaminant] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => b.Parent.IsContaminant ? "Y" : "N")).ResolvedString;
             s[SpectrumMatchFromTsvHeader.Decoy] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => b.Parent.IsDecoy ? "Y" : "N")).ResolvedString;
             s[SpectrumMatchFromTsvHeader.Description] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => b.Description)).ResolvedString;
-            s[SpectrumMatchFromTsvHeader.StartAndEndResiduesInFullSequence] = pepWithModsIsNull ? " " :
-                Resolve(pepsWithMods.Select(b => $"[{b.OneBasedStartResidue.ToString(CultureInfo.InvariantCulture)} to {b.OneBasedEndResidue.ToString(CultureInfo.InvariantCulture)}]"), sm.FullSequence).ResolvedString;
+            s[SpectrumMatchFromTsvHeader.StartAndEndResiduesInFullSequence] = residuesString;
             s[SpectrumMatchFromTsvHeader.PreviousResidue] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => b.PreviousResidue.ToString())).ResolvedString;
             s[SpectrumMatchFromTsvHeader.NextResidue] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => b.NextResidue.ToString())).ResolvedString;
 
             string theoreticalsSearched = " ";
             s[SpectrumMatchFromTsvHeader.TheoreticalsSearched] = theoreticalsSearched;
             s[SpectrumMatchFromTsvHeader.DecoyContaminantTarget] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => DecoyContaminantTargetLabel.For(b.Parent))).ResolvedString;
+        }
+
+        /// <summary>
+        /// Protein Accession and Start and End Residues, kept index-aligned when one full sequence maps to
+        /// different ranges in different parents.
+        /// </summary>
+        internal static (string Accessions, string Residues) ResolveAccessionsAndResidues(SpectralMatch sm, List<IBioPolymerWithSetMods> pepsWithMods)
+        {
+            static string Range(IBioPolymerWithSetMods b) =>
+                $"[{b.OneBasedStartResidue.ToString(CultureInfo.InvariantCulture)} to {b.OneBasedEndResidue.ToString(CultureInfo.InvariantCulture)}]";
+
+            if (sm.FullSequence != null && sm.Accession == null)
+            {
+                var pairs = pepsWithMods.Select(b => (b.Parent.Accession, Range: Range(b))).Distinct().ToList();
+                // Distinct on each column separately would misalign them, so write one entry per (accession, range)
+                if (pairs.Select(p => p.Range).Distinct().Count() > 1)
+                {
+                    return (GlobalVariables.CheckLengthOfOutput(string.Join("|", pairs.Select(p => p.Accession))),
+                        GlobalVariables.CheckLengthOfOutput(string.Join("|", pairs.Select(p => p.Range))));
+                }
+            }
+
+            return (sm.Accession ?? Resolve(pepsWithMods.Select(b => b.Parent.Accession), sm.FullSequence).ResolvedString,
+                Resolve(pepsWithMods.Select(Range), sm.FullSequence).ResolvedString);
         }
 
         /// <summary>
