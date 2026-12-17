@@ -184,6 +184,47 @@ namespace Test
         }
 
         /// <summary>
+        /// #2042: when no category has a match at q &lt;= 0.01, the major category used to default to
+        /// category 0 even if it was empty, and the q-lifting pass then read index -1 of it for the first
+        /// match of the next category. Category 0 is empty here and category 1's only target sits below
+        /// two decoys, so nothing reaches 1% FDR.
+        /// </summary>
+        [Test]
+        public static void EmptyFirstCategoryWithNothingAtOnePercentDoesNotThrow()
+        {
+            var target = new Protein("MNKNNKNNNKNNNNKPEPTIDEKPEPTIDER", "target");
+            var decoy = new Protein("MAAGVLDTIQEWFYHKSAGVLDTIQEWFYHR", "DECOY_target", isDecoy: true);
+            List<PeptideWithSetModifications> Digest(Protein p) => p
+                .Digest(CommonParams.DigestionParams, new List<Modification>(), new List<Modification>())
+                .Cast<PeptideWithSetModifications>().ToList();
+            var targets = Digest(target);
+            var decoys = Digest(decoy);
+
+            var dataFile = new TestDataFile(targets.Concat(decoys).Cast<IBioPolymerWithSetMods>().ToList());
+            SpectralMatch Psm(PeptideWithSetModifications peptide, double score)
+            {
+                var scan = new Ms2ScanWithSpecificMass(
+                    dataFile.GetOneBasedScan(2), peptide.MonoisotopicMass.ToMz(1), 1, null, CommonParams);
+                return new PeptideSpectralMatch(peptide, 0, score, 2, scan, CommonParams,
+                    new List<MatchedFragmentIon>());
+            }
+
+            var targetPsm = Psm(targets[0], 30);
+            var allPsms = new[]
+            {
+                new List<SpectralMatch> { null, null, null },
+                new List<SpectralMatch> { targetPsm, Psm(decoys[0], 40), Psm(decoys[1], 35) },
+            };
+
+            List<SpectralMatch> best = null;
+            Assert.DoesNotThrow(() => best = Resolve(allPsms));
+
+            Assert.That(targetPsm.PsmFdrInfo.QValue, Is.GreaterThan(0.01),
+                "premise: nothing may reach 1% FDR, or a non-empty category is chosen as major anyway");
+            Assert.That(best, Does.Contain(targetPsm));
+        }
+
+        /// <summary>
         /// The returned list is ordered by q-value ascending, then by score descending -- the contract
         /// the caller relies on to take the best identifications first.
         ///
