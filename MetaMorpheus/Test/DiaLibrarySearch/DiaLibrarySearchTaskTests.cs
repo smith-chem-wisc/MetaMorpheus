@@ -1759,7 +1759,8 @@ public class DiaLibrarySearchTaskTests
     /// <summary>
     /// Runs that share a protease share their global q-values, whatever else their files set, as in a DDA search. Here one
     /// run's toml sets something that puts it in a group of its own and changes nothing it finds, so every precursor and
-    /// peptide row is the one the same runs give without it, its q-values and its quantities too.
+    /// peptide row is the one the same runs give without it, its q-values and its quantities too. With a given library, a run
+    /// of another protease is given between the two: it does not part them, and its q-values are its own.
     /// </summary>
     [TestCase(true, "MaxMissedCleavages = 3")]
     [TestCase(false, "DissociationType = \"CID\"")]
@@ -1773,17 +1774,27 @@ public class DiaLibrarySearchTaskTests
             MslLibrary.Save(database, entries);
         var runA = SyntheticDiaRun.Plant(entries, e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0, noisePeaksPerScan: 1500, withMs1: true);
         var runB = SyntheticDiaRun.Plant(entries, e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 3) != 0, seed: 43, noisePeaksPerScan: 1500, withMs1: true);
-        string Search(string name, params string[] own) => SearchRuns(folder, name, new CannedProsit(), database,
-            [WriteRun(Path.Combine(folder, name), "runA", runA), WriteRun(Path.Combine(folder, name), "runB", runB, own)]);
+        var runC = SyntheticDiaRun.Plant(entries, e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 5) != 0, seed: 44, noisePeaksPerScan: 1500, withMs1: true);
+        string Search(string name, params string[] own)
+        {
+            string runs = Path.Combine(folder, name);
+            string[] between = libraryGiven ? [WriteRun(runs, "runC", runC, "DigestionAgent = \"elastase|P\"")] : [];
+            return SearchRuns(folder, name, new CannedProsit(), database, [WriteRun(runs, "runA", runA), .. between, WriteRun(runs, "runB", runB, own)]);
+        }
 
         string together = Search("together"), apart = Search("apart", ownSetting);
 
         string[] Lines(string output, string file) => File.ReadAllLines(Path.Combine(output, file));
         string[] Totals(string output) => Lines(output, "results.txt").Where(line => line.StartsWith("All target ")).ToArray();
-        Assert.That(string.Join("\n", Lines(apart, "results.txt")), Does.Contain("in 2 groups: runA.mzML (trypsin); runB.mzML (trypsin)."));
+        Assert.That(string.Join("\n", Lines(apart, "results.txt")), Does.Contain(
+            libraryGiven ? "in 3 groups: runA.mzML (trypsin); runB.mzML (trypsin); runC.mzML (elastase|P)." : "in 2 groups: runA.mzML (trypsin); runB.mzML (trypsin)."));
         var table = new DiaPrecursorFile(Path.Combine(together, "AllDiaPrecursors.tsv"));
         table.LoadResults();
-        Assert.That(table.Results.Any(r => r.Label == "T" && r.QValuePrecursorGlobal != r.QValuePrecursorRun), "q-values over both runs are not one run's");
+        bool OwnQValue(DiaPrecursorFromTsv row) => row.QValuePrecursorGlobal == row.QValuePrecursorRun;
+        Assert.That(table.Results.Any(r => r.FileName != "runC.mzML" && r.Label == "T" && !OwnQValue(r)), "q-values over both runs are not one run's");
+        var rowsC = table.Results.Where(r => r.FileName == "runC.mzML" && r.Label == "T").ToList();
+        Assert.That(rowsC.Count > 0, Is.EqualTo(libraryGiven));
+        Assert.That(rowsC.All(OwnQValue), "a protease's only run keeps its own q-values");
         Assert.That(Lines(apart, "AllDiaPrecursors.tsv"), Is.EqualTo(Lines(together, "AllDiaPrecursors.tsv")));
         Assert.That(Lines(apart, "AllDiaPeptides.tsv"), Is.EquivalentTo(Lines(together, "AllDiaPeptides.tsv")));
         Assert.That(Totals(apart), Is.Not.Empty.And.EqualTo(Totals(together)));
