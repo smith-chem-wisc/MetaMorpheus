@@ -2,6 +2,7 @@
   <!--Shorthand way of getting the install directory-->
   <?define GUI_TargetDir=$(var.GUI.TargetDir)?>
   <?define CMD_TargetDir=$(var.CMD.TargetDir)?>
+  <?define MetaDrawAgentMcp_TargetDir=$(var.MetaDrawAgentMcp.TargetDir)?>
 
   <!--Product compiles into an msi file. Only one can be present.-->
   <!--Version needs to be replaced automatically-->
@@ -24,6 +25,7 @@
       <ComponentGroupRef Id="LinuxNativeMathComponents" />
       <ComponentGroupRef Id="OsxNativeMathComponents" />
       <ComponentGroupRef Id="WinNativeMathComponents" />
+      <ComponentGroupRef Id="AgentToolWinRuntimeComponents" />
       <!--ComponentRef creates a reference to a Component element in another Fragment-->
       <ComponentRef Id="MetaMorpheusProgramMenuFolderComponent" />
 
@@ -85,6 +87,11 @@
       <StandardDirectory Id="ProgramFiles64Folder">
         <Directory Id="MetaMorpheusInstallFolder" Name="MetaMorpheus">
           <Directory Id="NativeMathDllFolder_runtimes" Name="runtimes">
+            <Directory Id="AgentToolFolder_win" Name="win">
+              <Directory Id="AgentToolFolder_win_lib" Name="lib">
+                <Directory Id="AgentToolFolder_win_lib_net" Name="net10.0" />
+              </Directory>
+            </Directory>
             <Directory Id="NativeMathDllFolder_win_x64" Name="win-x64">
               <Directory Id="NativeMathDllFolder_win_x64_native" Name="native" />
             </Directory>
@@ -513,6 +520,119 @@
       <Component Id="src_System.CodeDom.dll" Guid="1B73E617-4ED9-4C86-894A-F3C2D826FC09">
         <File Id="src_System.CodeDom.dll" Name="System.CodeDom.dll" Source="$(var.CMD_TargetDir)System.CodeDom.dll" />
       </Component>
+
+      <!--MetaDraw agent CLI / MCP server (metadraw.exe). Installed beside MetaMorpheusGUI.exe so it finds the GUI without METAMORPHEUS_GUI_PATH.-->
+      <Component Id="mcp_Microsoft.Extensions.AI.Abstractions.dll" Guid="06592301-8D78-4985-9BE9-7209926888F8">
+        <File Id="mcp_Microsoft.Extensions.AI.Abstractions.dll" Name="Microsoft.Extensions.AI.Abstractions.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.AI.Abstractions.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Caching.Abstractions.dll" Guid="9E261939-730F-4092-B623-A77DF92EBA49">
+        <File Id="mcp_Microsoft.Extensions.Caching.Abstractions.dll" Name="Microsoft.Extensions.Caching.Abstractions.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Caching.Abstractions.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Configuration.Abstractions.dll" Guid="5BFCBEF8-DC04-4998-9E39-0A8ECDF94F40">
+        <File Id="mcp_Microsoft.Extensions.Configuration.Abstractions.dll" Name="Microsoft.Extensions.Configuration.Abstractions.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Configuration.Abstractions.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Configuration.Binder.dll" Guid="DF0A708E-80DE-4F39-8C8C-709A24F2DE13">
+        <File Id="mcp_Microsoft.Extensions.Configuration.Binder.dll" Name="Microsoft.Extensions.Configuration.Binder.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Configuration.Binder.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Configuration.CommandLine.dll" Guid="E41E0AC9-7BF4-4C36-AB3E-4879740CF258">
+        <File Id="mcp_Microsoft.Extensions.Configuration.CommandLine.dll" Name="Microsoft.Extensions.Configuration.CommandLine.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Configuration.CommandLine.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Configuration.EnvironmentVariables.dll" Guid="719E0C72-535B-4169-A032-D6E135E8AC03">
+        <File Id="mcp_Microsoft.Extensions.Configuration.EnvironmentVariables.dll" Name="Microsoft.Extensions.Configuration.EnvironmentVariables.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Configuration.EnvironmentVariables.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Configuration.FileExtensions.dll" Guid="0837E1B4-DAC0-4B0E-A8CF-24A2A6DE1E18">
+        <File Id="mcp_Microsoft.Extensions.Configuration.FileExtensions.dll" Name="Microsoft.Extensions.Configuration.FileExtensions.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Configuration.FileExtensions.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Configuration.Json.dll" Guid="7A689572-9072-43F0-BA5C-8E01108D4F8C">
+        <File Id="mcp_Microsoft.Extensions.Configuration.Json.dll" Name="Microsoft.Extensions.Configuration.Json.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Configuration.Json.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Configuration.UserSecrets.dll" Guid="C09D4802-CA85-436B-B8BC-7C786C201022">
+        <File Id="mcp_Microsoft.Extensions.Configuration.UserSecrets.dll" Name="Microsoft.Extensions.Configuration.UserSecrets.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Configuration.UserSecrets.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Configuration.dll" Guid="E4D362A3-B0DF-4E95-A200-04D81BC08D75">
+        <File Id="mcp_Microsoft.Extensions.Configuration.dll" Name="Microsoft.Extensions.Configuration.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Configuration.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.DependencyInjection.Abstractions.dll" Guid="C1D3A50B-C706-4630-87E0-1D7BB69FDBE5">
+        <File Id="mcp_Microsoft.Extensions.DependencyInjection.Abstractions.dll" Name="Microsoft.Extensions.DependencyInjection.Abstractions.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.DependencyInjection.Abstractions.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.DependencyInjection.dll" Guid="3715A4F1-DB72-416B-9C03-E106EAD4121C">
+        <File Id="mcp_Microsoft.Extensions.DependencyInjection.dll" Name="Microsoft.Extensions.DependencyInjection.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.DependencyInjection.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Diagnostics.Abstractions.dll" Guid="4A0BC738-435D-46F7-A35F-4B6026D70A47">
+        <File Id="mcp_Microsoft.Extensions.Diagnostics.Abstractions.dll" Name="Microsoft.Extensions.Diagnostics.Abstractions.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Diagnostics.Abstractions.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Diagnostics.dll" Guid="ABCDE8CB-1BCE-44F4-8033-5983BB76DD68">
+        <File Id="mcp_Microsoft.Extensions.Diagnostics.dll" Name="Microsoft.Extensions.Diagnostics.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Diagnostics.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.FileProviders.Abstractions.dll" Guid="28BF740A-BD4F-4246-A3FC-3466E3533596">
+        <File Id="mcp_Microsoft.Extensions.FileProviders.Abstractions.dll" Name="Microsoft.Extensions.FileProviders.Abstractions.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.FileProviders.Abstractions.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.FileProviders.Physical.dll" Guid="547D8A8D-6338-4FB5-BD16-8E88F925F6B0">
+        <File Id="mcp_Microsoft.Extensions.FileProviders.Physical.dll" Name="Microsoft.Extensions.FileProviders.Physical.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.FileProviders.Physical.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.FileSystemGlobbing.dll" Guid="147FF174-E6DA-49C9-88D4-077831DFA9DD">
+        <File Id="mcp_Microsoft.Extensions.FileSystemGlobbing.dll" Name="Microsoft.Extensions.FileSystemGlobbing.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.FileSystemGlobbing.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Hosting.Abstractions.dll" Guid="16F71A35-8052-4757-9A76-B5BA0D6DEFAA">
+        <File Id="mcp_Microsoft.Extensions.Hosting.Abstractions.dll" Name="Microsoft.Extensions.Hosting.Abstractions.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Hosting.Abstractions.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Hosting.dll" Guid="628E0D16-8C8B-4703-B12E-5F133FF637C1">
+        <File Id="mcp_Microsoft.Extensions.Hosting.dll" Name="Microsoft.Extensions.Hosting.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Hosting.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Logging.Abstractions.dll" Guid="026C39CB-3ECF-4883-9358-3E3985E45881">
+        <File Id="mcp_Microsoft.Extensions.Logging.Abstractions.dll" Name="Microsoft.Extensions.Logging.Abstractions.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Logging.Abstractions.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Logging.Configuration.dll" Guid="1BA06260-0283-4DA5-AAFD-CB8CE867BB4C">
+        <File Id="mcp_Microsoft.Extensions.Logging.Configuration.dll" Name="Microsoft.Extensions.Logging.Configuration.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Logging.Configuration.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Logging.Console.dll" Guid="9A315B07-7B8A-4117-A77E-D4D5E4670D20">
+        <File Id="mcp_Microsoft.Extensions.Logging.Console.dll" Name="Microsoft.Extensions.Logging.Console.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Logging.Console.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Logging.Debug.dll" Guid="F4DAE505-7741-4F7E-B44D-B0A1E3EFAD4C">
+        <File Id="mcp_Microsoft.Extensions.Logging.Debug.dll" Name="Microsoft.Extensions.Logging.Debug.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Logging.Debug.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Logging.EventLog.dll" Guid="E6AB1A74-535F-4916-8957-CC8E3C5CEC51">
+        <File Id="mcp_Microsoft.Extensions.Logging.EventLog.dll" Name="Microsoft.Extensions.Logging.EventLog.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Logging.EventLog.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Logging.EventSource.dll" Guid="FDFE3DAF-838C-4B68-A768-9E7F51251F7C">
+        <File Id="mcp_Microsoft.Extensions.Logging.EventSource.dll" Name="Microsoft.Extensions.Logging.EventSource.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Logging.EventSource.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Logging.dll" Guid="7B0FB83D-1148-488D-860D-0B4473F0DCA8">
+        <File Id="mcp_Microsoft.Extensions.Logging.dll" Name="Microsoft.Extensions.Logging.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Logging.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Options.ConfigurationExtensions.dll" Guid="05795B2D-69E1-49B7-90BA-36AB50111059">
+        <File Id="mcp_Microsoft.Extensions.Options.ConfigurationExtensions.dll" Name="Microsoft.Extensions.Options.ConfigurationExtensions.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Options.ConfigurationExtensions.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Options.dll" Guid="7D839372-205D-40EC-AB79-B57932F68DF7">
+        <File Id="mcp_Microsoft.Extensions.Options.dll" Name="Microsoft.Extensions.Options.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Options.dll" />
+      </Component>
+      <Component Id="mcp_Microsoft.Extensions.Primitives.dll" Guid="48BBB1FB-014C-4FA3-98D4-6DDB7DB589E2">
+        <File Id="mcp_Microsoft.Extensions.Primitives.dll" Name="Microsoft.Extensions.Primitives.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)Microsoft.Extensions.Primitives.dll" />
+      </Component>
+      <Component Id="mcp_ModelContextProtocol.Core.dll" Guid="F1FC95F6-143C-41EF-9C20-3C4CEA88C641">
+        <File Id="mcp_ModelContextProtocol.Core.dll" Name="ModelContextProtocol.Core.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)ModelContextProtocol.Core.dll" />
+      </Component>
+      <Component Id="mcp_ModelContextProtocol.dll" Guid="E1E7D937-D26D-4B41-97B0-5C99443E6A5C">
+        <File Id="mcp_ModelContextProtocol.dll" Name="ModelContextProtocol.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)ModelContextProtocol.dll" />
+      </Component>
+      <Component Id="mcp_System.Diagnostics.EventLog.dll" Guid="D32B85D3-4360-4BD4-B8B6-AF4AFD32AE80">
+        <File Id="mcp_System.Diagnostics.EventLog.dll" Name="System.Diagnostics.EventLog.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)System.Diagnostics.EventLog.dll" />
+      </Component>
+      <Component Id="mcp_metadraw.deps.json" Guid="D453DF03-1543-4D31-B16D-9CF7B06826D8">
+        <File Id="mcp_metadraw.deps.json" Name="metadraw.deps.json" Source="$(var.MetaDrawAgentMcp_TargetDir)metadraw.deps.json" />
+      </Component>
+      <Component Id="mcp_metadraw.dll" Guid="A02A0921-2EF0-40EE-8B81-CD545D69AAFF">
+        <File Id="mcp_metadraw.dll" Name="metadraw.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)metadraw.dll" />
+      </Component>
+      <Component Id="mcp_metadraw.exe" Guid="C6235E57-512C-4E76-83A8-9078567B55BB">
+        <File Id="mcp_metadraw.exe" Name="metadraw.exe" Source="$(var.MetaDrawAgentMcp_TargetDir)metadraw.exe" />
+      </Component>
+      <Component Id="mcp_metadraw.pdb" Guid="DCCEAB96-DA09-4FA1-B6F2-E31EA304FABF">
+        <File Id="mcp_metadraw.pdb" Name="metadraw.pdb" Source="$(var.MetaDrawAgentMcp_TargetDir)metadraw.pdb" />
+      </Component>
+      <Component Id="mcp_metadraw.runtimeconfig.json" Guid="11291011-078A-4998-B959-0E80AA95ADAF">
+        <File Id="mcp_metadraw.runtimeconfig.json" Name="metadraw.runtimeconfig.json" Source="$(var.MetaDrawAgentMcp_TargetDir)metadraw.runtimeconfig.json" />
+      </Component>
     </ComponentGroup>
 
     <!--Runtime Components-->
@@ -530,6 +650,15 @@
       </Component>
       <Component Id="src_libLdaNative.dylib" Guid="c842f3ec-c5a5-48d5-8559-7a3149995a6c">
         <File Id="src_libLdaNative.dylib" Name="libLdaNative.dylib" Source="$(var.GUI_TargetDir)runtimes\osx-x64\native\libLdaNative.dylib" />
+      </Component>
+    </ComponentGroup>
+    <!--Windows-specific assets of the MetaDraw agent tool (runtimes\win\lib\net10.0), picked by metadraw.deps.json at runtime.-->
+    <ComponentGroup Id="AgentToolWinRuntimeComponents" Directory="AgentToolFolder_win_lib_net">
+      <Component Id="mcp_rt_win_System.Diagnostics.EventLog.Messages.dll" Guid="AC88410A-5153-4552-91E6-A1CB506B5382">
+        <File Id="mcp_rt_win_System.Diagnostics.EventLog.Messages.dll" Name="System.Diagnostics.EventLog.Messages.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)runtimes\win\lib\net10.0\System.Diagnostics.EventLog.Messages.dll" />
+      </Component>
+      <Component Id="mcp_rt_win_System.Diagnostics.EventLog.dll" Guid="951F1ABE-82AE-4777-8DF3-C558B1BAB454">
+        <File Id="mcp_rt_win_System.Diagnostics.EventLog.dll" Name="System.Diagnostics.EventLog.dll" Source="$(var.MetaDrawAgentMcp_TargetDir)runtimes\win\lib\net10.0\System.Diagnostics.EventLog.dll" />
       </Component>
     </ComponentGroup>
     <ComponentGroup Id="WinNativeMathComponents" Directory="NativeMathDllFolder_win_x64_native">

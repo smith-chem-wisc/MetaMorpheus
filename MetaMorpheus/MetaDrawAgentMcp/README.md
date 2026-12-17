@@ -7,7 +7,11 @@
 
 Both use the same current-user Windows named-pipe protocol and per-window registry (`%LOCALAPPDATA%\MetaMorpheus\AgentDraw\instances`). They can address windows in other processes on the same interactive desktop. Closing the CLI does not close MetaDraw. Closing a MetaDraw window removes its endpoint.
 
-## Build and run
+## Installed copy
+
+The MetaMorpheus installer puts `metadraw.exe` beside `MetaMorpheusGUI.exe`, in `C:\Program Files\MetaMorpheus\metadraw.exe`. It finds the installed GUI there without any setup. Add `C:\Program Files\MetaMorpheus` to your PATH for the short `metadraw` command, or call the full path.
+
+## Build and run from source
 
 ```powershell
 dotnet build MetaMorpheus/MetaDrawAgentMcp/MetaDrawAgentMcp.csproj -c Release
@@ -30,14 +34,14 @@ The CLI prints JSON with `--json` and exits with 0 on success; errors have nonze
 
 ## Optional OpenCode MCP integration
 
-If you prefer discoverable typed tools over shell commands, add a **user-global** entry to `~/.config/opencode/opencode.json` and substitute the installed path:
+If you prefer discoverable typed tools over shell commands, add a **user-global** entry to `~/.config/opencode/opencode.json`. The path below is the installed copy; for a source build, use the `bin\Release` path above instead:
 
 ```json
 {
   "mcp": {
     "metadraw": {
       "type": "local",
-      "command": ["C:\\path\\to\\metadraw.exe"],
+      "command": ["C:\\Program Files\\MetaMorpheus\\metadraw.exe"],
       "enabled": true,
       "timeout": 180000
     }

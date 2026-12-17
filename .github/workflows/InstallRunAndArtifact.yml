@@ -115,6 +115,28 @@ jobs:
             exit $LASTEXITCODE
           }
 
+      # metadraw.exe has two entry points: with arguments it is a CLI, with none it is an MCP
+      # server on stdio. The CLI path loads only the pipe client; the MCP path loads
+      # Microsoft.Extensions.Hosting and ModelContextProtocol. One initialize request on stdin
+      # (then EOF) runs that path and exits 0; a DLL the MSI left out makes it exit non-zero
+      # with FileNotFoundException.
+      - name: Smoke test installed metadraw.exe
+        run: |
+          $exe = "C:\Program Files\MetaMorpheus\metadraw.exe"
+          if (!(Test-Path $exe)) { Write-Host "❌ metadraw.exe was not installed." -ForegroundColor Red; exit 1 }
+          & $exe --help
+          if ($LASTEXITCODE -ne 0) { Write-Host "❌ metadraw --help failed with exit code $LASTEXITCODE" -ForegroundColor Red; exit $LASTEXITCODE }
+          & $exe list --json
+          if ($LASTEXITCODE -ne 0) { Write-Host "❌ metadraw list failed with exit code $LASTEXITCODE" -ForegroundColor Red; exit $LASTEXITCODE }
+          $init = Join-Path $env:RUNNER_TEMP "mcp-initialize.json"
+          Set-Content -Path $init -Encoding ascii -Value '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"1.0"}}}'
+          $p = Start-Process $exe -NoNewWindow -Wait -PassThru -RedirectStandardInput $init -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP "mcp.out") -RedirectStandardError (Join-Path $env:RUNNER_TEMP "mcp.err")
+          if ($p.ExitCode -ne 0) {
+            Get-Content (Join-Path $env:RUNNER_TEMP "mcp.err")
+            Write-Host "❌ metadraw MCP server failed to start with exit code $($p.ExitCode)" -ForegroundColor Red
+            exit 1
+          }
+
       - name: Generate Default TOMLs with installed CMD.dll
         run: |
           dotnet "C:\Program Files\MetaMorpheus\CMD.dll" -g -o "$(Get-Location)\MetaMorpheus\EngineLayer\Data"
@@ -242,7 +264,9 @@ jobs:
           # matching install location.
           $subPathsToCheck = @(
               "",
-              "runtimes\win-x64\native"
+              "runtimes\win-x64\native",
+              # Windows-specific managed assets of the MetaDraw agent tool (System.Diagnostics.EventLog).
+              "runtimes\win\lib\$env:DOTNET_FRAMEWORK"
           )
 
           # Define whitelist for missing DLLs (build-only) - Okay to not be installed.
@@ -276,13 +300,10 @@ jobs:
             # the build output while no longer being installed. This entry becomes dead and
             # should be swept when MetaMorpheus moves to a post-#1156 mzLib.
             "ThermoFisher.CommonCore.MassPrecisionEstimator.dll",
-            "Microsoft.Win32.SystemEvents.dll",
-            "Microsoft.Extensions.DependencyInjection.Abstractions.dll",
-            "Microsoft.Extensions.DependencyInjection.dll",
-            "Microsoft.Extensions.Logging.Abstractions.dll",
-            "Microsoft.Extensions.Logging.dll",
-            "Microsoft.Extensions.Options.dll",
-            "Microsoft.Extensions.Primitives.dll"
+            "Microsoft.Win32.SystemEvents.dll"
+            # The six Microsoft.Extensions.* DLLs that used to be listed here (DependencyInjection,
+            # Logging, Options, Primitives and their Abstractions) are now installed: the MetaDraw
+            # agent tool (metadraw.exe) needs their 10.x versions and ships beside the GUI.
           )
 
           # Define whitelist for extra DLLs (install-only), keyed the same way
@@ -296,7 +317,8 @@ jobs:
               "$(Get-Location)\MetaMorpheus\CMD\bin\Release\$env:DOTNET_FRAMEWORK",
               "$(Get-Location)\MetaMorpheus\TaskLayer\bin\Release\$env:DOTNET_FRAMEWORK",
               "$(Get-Location)\MetaMorpheus\GUI\bin\Release\$env:DOTNET_FRAMEWORK-windows",
-              "$(Get-Location)\MetaMorpheus\GuiFunctions\bin\Release\$env:DOTNET_FRAMEWORK-windows"
+              "$(Get-Location)\MetaMorpheus\GuiFunctions\bin\Release\$env:DOTNET_FRAMEWORK-windows",
+              "$(Get-Location)\MetaMorpheus\MetaDrawAgentMcp\bin\Release\$env:DOTNET_FRAMEWORK-windows"
           )
 
           # A folder that is not there means this list has drifted from where the projects
