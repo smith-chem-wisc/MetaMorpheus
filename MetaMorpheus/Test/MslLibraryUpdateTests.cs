@@ -65,6 +65,16 @@ namespace Test
         private static readonly List<(string Sequence, double Irt)> TimedInTheLibrary =
             SearchPeptides(175).Skip(150).Select((p, i) => (p.Item1, -8 + 5.0 * i)).ToList();
 
+        /// <summary>A library's time for an iRT on the predictor's scale.</summary>
+        private static readonly Dictionary<string, Func<double, double>> Scales = new()
+        {
+            ["2x + 50"] = irt => 2 * irt + 50,
+            ["0.8x"] = irt => 0.8 * irt,
+            ["Biognosys"] = irt => (irt - 24.2) * 100 / 113,
+            ["1.25x - 26"] = irt => 1.25 * irt - 26,
+            ["bent"] = irt => 20 + 0.35 * (irt + 10) + 0.0015 * (irt + 10) * Math.Abs(irt + 10), // twice as steep at the end
+        };
+
         [SetUp]
         public void SetUp()
         {
@@ -191,60 +201,19 @@ namespace Test
             Assert.That(summary, Does.Contain("No predicted times given: the predictor was unavailable"));
         }
 
-        [Test]
-        public void ALibraryWithMeasuredTimesInMinutes_KeepsThem_AndIsNotSaidToUpdateNextTime()
-        {
-            string library = Path.Combine(_folder, "minutes.msl");
-            var inMinutes = Entry(KeptElsewhere, 4, 55.5, MslFormat.RetentionTimeStatus.Confirmed);
-            inMinutes.RtIsCalibrated = true; // run minutes, as mzLib marks them
-            MslLibrary.Save(library, new List<MslLibraryEntry> { inMinutes, Entry(NeverMeasured, 4) });
-            var task = TaskUpdating(library, sequences => sequences.Select(PredictedIrt).ToArray());
-
-            task.UpdateSpectralLibrary();
-
-            using (var written = MslLibrary.Load(Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single()))
-            {
-                var kept = written.GetAllEntries().Single(e => e.FullSequence == KeptElsewhere);
-                Assert.That(kept.RetentionTime, Is.EqualTo(55.5).Within(1e-4));
-                Assert.That(kept.RtIsCalibrated, Is.True);
-                Assert.That(written.GetAllEntries().Count(), Is.GreaterThan(2), "the search's spectra went in");
-                Assert.That(written.GetAllEntries().Single(e => e.FullSequence == NeverMeasured).RetentionTime, Is.NaN, "no predicted iRT beside minutes");
-            }
-            Assert.That(_warnings.Single(), Does.Contain("1 measured time in run minutes").And.Contain("Every update of this library")
-                .And.Contain("iRT times or status None"));
-            Assert.That(_warnings.Single(), Does.Not.Contain("can update the library again"));
-            Assert.That(task.Parameters.SearchTaskResults.ToString(), Does.Contain("Retention times not updated: the library has 1 measured time in run minutes"));
-        }
-
-        [Test]
-        public void ATimeInMinutesWithStatusNone_IsReplacedByAnIrt_AsTheWarningSays()
-        {
-            string library = Path.Combine(_folder, "minutes.msl");
-            var inMinutes = Entry(Peptides[5].Sequence, 4, 55.5);
-            inMinutes.RtIsCalibrated = true;
-            MslLibrary.Save(library, new List<MslLibraryEntry> { inMinutes });
-            var task = TaskUpdating(library, sequences => sequences.Select(PredictedIrt).ToArray());
-
-            task.UpdateSpectralLibrary();
-
-            Assert.That(_warnings, Is.Empty);
-            using var written = MslLibrary.Load(Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single());
-            var replaced = written.GetAllEntries().Single(e => e.FullSequence == Peptides[5].Sequence);
-            Assert.That(replaced.RetentionTime, Is.EqualTo(Peptides[5].Irt).Within(2));
-            Assert.That(replaced.RtIsCalibrated, Is.False);
-        }
-
         /// <summary>
-        /// An .msl does not record whose iRT its times are. One timed on another scale than the predictor's keeps its times
-        /// and is given none on the predictor's, measured or predicted, so that it never holds two.
+        /// The update keeps the library's own iRT scale (the third case is the Biognosys kit's, by the live test's three
+        /// peptides). Every time added, measured or predicted, is on it, and no time already there is converted.
         /// </summary>
-        [TestCase(2.0, 50.0, "on another iRT scale than Prosit 2025's")]
-        [TestCase(0.8, 0.0, "on another iRT scale than Prosit 2025's")] // the two scales meet at the early end
-        [TestCase(1.25, -26.0, "on another iRT scale than Prosit 2025's")] // and at the late end
-        [TestCase(-1.0, 100.0, "do not rise with the predicted ones")]
-        public void ALibraryOnAnotherIrtScale_KeepsItsTimes_AndIsGivenNoneOnThePredictors(double slope, double intercept, string why)
+        [TestCase("2x + 50")]
+        [TestCase("0.8x")] // the two scales meet at the early end
+        [TestCase("Biognosys")]
+        [TestCase("1.25x - 26")] // and at the late end
+        [TestCase("bent")]
+        public void ALibraryOnAnotherIrtScale_IsGivenTimesOnThatScale(string scaleName)
         {
-            string path = WriteLibrary(irt => slope * irt + intercept);
+            Func<double, double> scale = Scales[scaleName];
+            string path = WriteLibrary(scale);
             Dictionary<(string, bool), double> before;
             using (var library = MslLibrary.Load(path))
                 before = library.GetAllEntries().ToDictionary(e => (e.FullSequence, e.IsDecoy), e => e.RetentionTime);
@@ -252,27 +221,107 @@ namespace Test
 
             task.UpdateSpectralLibrary();
 
-            string written = Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single();
-            AssertTheDiaLibrarySearchOpens(written);
-            using (var library = MslLibrary.Load(written))
+            Assert.That(_warnings, Is.Empty);
+            string updated = Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single();
+            AssertTheDiaLibrarySearchOpens(updated);
+            using var written = MslLibrary.Load(updated);
+            var entries = written.GetAllEntries().ToDictionary(e => (e.FullSequence, e.IsDecoy));
+
+            // Within 4 iRT of the right time, in the library's units: the curve is fitted to 26 times that are each up to 5 off
+            void AssertOnTheScale(MslLibraryEntry entry, double irt) => Assert.That(entry.RetentionTime,
+                Is.InRange(scale(irt - 4), scale(irt + 4)), $"{entry.FullSequence}, predicted iRT {irt:F1}");
+            foreach (var (sequence, irt) in Peptides)
             {
-                var entries = library.GetAllEntries().ToDictionary(e => (e.FullSequence, e.IsDecoy));
-                Assert.That(entries, Has.Count.EqualTo(Peptides.Count + 6 + TimedInTheLibrary.Count));
-                foreach (var (key, entry) in entries)
-                    Assert.That(entry.RetentionTime, Is.EqualTo(before.GetValueOrDefault(key, double.NaN)), key.ToString());
-                Assert.That(entries[(KeptElsewhere, false)].RetentionTime, Is.EqualTo(slope * 55.5 + intercept).Within(1e-4));
-                Assert.That(entries[(KeptElsewhere, false)].RtStatus, Is.EqualTo(MslFormat.RetentionTimeStatus.Confirmed));
-                Assert.That(entries[(Peptides[0].Sequence, false)].MatchedFragmentIons, Has.Count.EqualTo(5), "the spectra still update");
+                Assert.That(entries[(sequence, false)].RtStatus, Is.Not.EqualTo(MslFormat.RetentionTimeStatus.None), sequence);
+                AssertOnTheScale(entries[(sequence, false)], irt);
             }
-            Assert.That(_warnings.Single(), Does.Contain(why).And.Contain("Every update of this library"));
+            AssertOnTheScale(entries[(NeverMeasured, false)], 42);
+            AssertOnTheScale(entries[(Decoy, true)], 77);
+            Assert.That(entries[(LongNeverMeasured, false)].RetentionTime, Is.InRange(scale(-60), scale(200)), "Chronologer");
+
+            foreach (var (sequence, _) in TimedInTheLibrary.Append((KeptElsewhere, 55.5)))
+                Assert.That(entries[(sequence, false)].RetentionTime, Is.EqualTo(before[(sequence, false)]), sequence);
+
+            string summary = task.Parameters.SearchTaskResults.ToString();
+            Assert.That(summary, Does.Contain("2 of 2 files calibrated"));
+            Assert.That(summary, Does.Contain("converted to the library's own iRT scale (a predicted iRT of "));
+        }
+
+        /// <summary>
+        /// mzLib's thresholds are in Prosit 2025's iRT. On a scale twice as wide, a stored time 5 iRT off is 10 units off,
+        /// and still agrees; unscaled, the 7 would call it a disagreement.
+        /// </summary>
+        [Test]
+        public void OnAWiderScale_TwoTimesAgree_WhenTheyWouldOnPrositsScale()
+        {
+            string path = WriteLibrary(Scales["2x + 50"]);
+            string sequence = Peptides[75].Sequence;
+            double stored = Scales["2x + 50"](Peptides[75].Irt + 5);
+            List<MslLibraryEntry> entries;
+            using (var library = MslLibrary.Load(path))
+                entries = library.GetAllEntries().Append(Entry(sequence, 4, stored, MslFormat.RetentionTimeStatus.ObservedOnce)).ToList();
+            string withOneOff = Path.Combine(_folder, "oneOff.msl");
+            MslLibrary.Save(withOneOff, entries);
+
+            TaskUpdating(withOneOff, sequences => sequences.Select(PredictedIrt).ToArray()).UpdateSpectralLibrary();
+
+            using var written = MslLibrary.Load(Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single());
+            var confirmed = written.GetAllEntries().Single(e => e.FullSequence == sequence);
+            Assert.That(confirmed.RtStatus, Is.EqualTo(MslFormat.RetentionTimeStatus.Confirmed));
+            Assert.That(confirmed.RetentionTime, Is.LessThan(stored), "the mean of the two");
+        }
+
+        /// <summary>A library whose times follow no one scale has none to convert to: it keeps its times and is given none.</summary>
+        [TestCase("reversed", "do not rise with the predicted ones")]
+        [TestCase("two scales", "follow no single iRT scale")]
+        [TestCase("minutes", "27 of the library's 27 times are run minutes")]
+        [TestCase("minutes, as converted from .msp", "27 of the library's 27 times are run minutes")] // status None: not measured
+        [TestCase("one in minutes", "1 of the library's 27 times are run minutes")]
+        public void ALibraryWithNoSingleTimeScale_KeepsItsTimes_AndIsGivenNone(string times, string why)
+        {
+            int i = 0;
+            string path = times switch
+            {
+                "reversed" => WriteLibrary(irt => 100 - irt),
+                "two scales" => WriteLibrary(irt => (irt + 10) * (i++ % 2 == 0 ? 0.25 : 1)),
+                "minutes" => WriteLibrary(minutes: true),
+                "minutes, as converted from .msp" => WriteLibrary(minutes: true, measured: false),
+                _ => WriteLibrary(),
+            };
+            List<MslLibraryEntry> entries;
+            using (var library = MslLibrary.Load(path))
+                entries = library.GetAllEntries().ToList();
+            if (times == "one in minutes")
+            {
+                entries.Single(e => e.FullSequence == KeptElsewhere).RtIsCalibrated = true;
+                MslLibrary.Save(path = Path.Combine(_folder, "both.msl"), entries);
+            }
+            var before = entries.ToDictionary(e => (e.FullSequence, e.IsDecoy));
+            var task = TaskUpdating(path, sequences => sequences.Select(PredictedIrt).ToArray());
+
+            task.UpdateSpectralLibrary();
+
+            using (var library = MslLibrary.Load(Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single()))
+            {
+                var after = library.GetAllEntries().ToDictionary(e => (e.FullSequence, e.IsDecoy));
+                Assert.That(after, Has.Count.EqualTo(Peptides.Count + 6 + TimedInTheLibrary.Count), "the search's spectra went in");
+                foreach (var (key, entry) in after)
+                {
+                    Assert.That(entry.RetentionTime, Is.EqualTo(before.TryGetValue(key, out var was) ? was.RetentionTime : double.NaN), key.ToString());
+                    Assert.That(entry.RtIsCalibrated, Is.EqualTo(was?.RtIsCalibrated ?? false), key.ToString());
+                }
+                Assert.That(after[(KeptElsewhere, false)].RtStatus, Is.EqualTo(before[(KeptElsewhere, false)].RtStatus));
+                Assert.That(after[(Peptides[0].Sequence, false)].MatchedFragmentIons, Has.Count.EqualTo(5), "the spectra still update");
+            }
+            Assert.That(_warnings.Single(), Does.Contain(why).And.Contain("keeps the times it had"));
             Assert.That(_warnings.Single(), Does.Not.Contain("can update the library again"));
             string summary = task.Parameters.SearchTaskResults.ToString();
             Assert.That(summary, Does.Contain("Retention times not updated: ").And.Contain(why));
-            Assert.That(summary, Does.Contain("No predicted times given: the library's own times are not known to be on Prosit 2025's iRT scale"));
+            Assert.That(summary, Does.Contain("No predicted times given: the scale of the library's own times is not known"));
         }
 
         [Test]
-        public void ALibraryWithTooFewTimesToCheckItsScale_IsGivenNone()
+        public void ALibraryWithTooFewTimesToFindItsScale_IsGivenNone()
         {
             // 18 of the timed targets and the first identified peptide have a prediction; the fit needs 20
             var task = TaskUpdating(WriteLibrary(timed: 18), sequences => sequences.Select(PredictedIrt).ToArray());
@@ -478,12 +527,16 @@ namespace Test
         /// <paramref name="timed"/> of <see cref="TimedInTheLibrary"/>, each up to 5 iRT from its prediction, as measured times are.
         /// </summary>
         /// <param name="scale">The library's time for an iRT on the predictor's scale; the same when null, no time when it gives NaN.</param>
-        private string WriteLibrary(Func<double, double> scale = null, int timed = 25)
+        /// <param name="minutes">The library's times are run minutes.</param>
+        /// <param name="measured">False gives every time status None, as in a library converted from .msp.</param>
+        private string WriteLibrary(Func<double, double> scale = null, int timed = 25, bool minutes = false, bool measured = true)
         {
             MslLibraryEntry Timed(string sequence, int ions, double irt, MslFormat.RetentionTimeStatus status)
             {
                 double time = scale is null ? irt : scale(irt);
-                return Entry(sequence, ions, time, double.IsNaN(time) ? MslFormat.RetentionTimeStatus.None : status);
+                var entry = Entry(sequence, ions, time, double.IsNaN(time) || !measured ? MslFormat.RetentionTimeStatus.None : status);
+                entry.RtIsCalibrated = minutes && !double.IsNaN(time);
+                return entry;
             }
             var entries = new List<MslLibraryEntry>
             {

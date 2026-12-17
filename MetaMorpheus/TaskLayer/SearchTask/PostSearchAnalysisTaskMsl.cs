@@ -17,7 +17,7 @@ using Readers.SpectralLibrary;
 namespace TaskLayer
 {
     /// <summary>
-    /// Updates an <c>.msl</c> spectral library as <c>.msl</c>, with its retention times on the iRT scale.
+    /// Updates an <c>.msl</c> spectral library as <c>.msl</c>, with every time it adds on the library's own scale.
     ///
     /// The <c>.msp</c> update stores each spectrum's scan time in minutes, which means nothing outside the
     /// run it came from. Here every step is mzLib's (1.0.600):
@@ -25,13 +25,14 @@ namespace TaskLayer
     ///   <item>Spectra: <see cref="MslLibrary.UpdateAndSave"/> with the search's best spectrum per precursor and
     ///   no time, so it decides only which spectrum to keep and keeps each time and its status.</item>
     ///   <item>Times: <see cref="MslLibrary.UpdateRetentionTimesAndSave"/> with every confident PSM, grouped by
-    ///   raw file. Each file is calibrated onto the iRT scale against Prosit 2025's predictions, and its times
-    ///   then fill, confirm or challenge the stored ones.</item>
+    ///   raw file. Each file is calibrated against Prosit 2025's predictions, and its times then fill, confirm or
+    ///   challenge the stored ones.</item>
     ///   <item>Predicted times: <see cref="MslPredictedRetentionTimes.Assign"/> in
     ///   <see cref="MslPredictedIrtMode.FillMissing"/> mode, for entries that have never been measured.</item>
     /// </list>
-    /// Steps 2 and 3 add times on Prosit 2025's iRT scale, so both are left out for a library whose own times are not
-    /// on it (<see cref="WhyNoTimesCanBeAdded"/>): a library never ends up holding two scales.
+    /// Steps 2 and 3 work on the iRT scale the library's times are already on (<see cref="MslTimeScale"/>): Prosit 2025's,
+    /// the Biognosys kit's, another tool's. A library with no times takes Prosit's. Run minutes are no scale, as each run
+    /// has its own, so a library that holds any is given no times: it never ends up holding two scales.
     /// Steps 2 and 3 ask Koina, a third-party web service. Each either finishes or writes nothing, so when
     /// Koina fails the library written is the one the last finished step left, the search keeps all its other
     /// results, and results.txt says what happened. The search's times did not go in, so the same files can
@@ -43,8 +44,8 @@ namespace TaskLayer
         /// <summary>Sequences sent to the iRT predictor in one call; Stop is checked between calls.</summary>
         internal const int MslPredictionChunkSize = 5_000;
 
-        /// <summary>At most this many of the library's timed targets are predicted to check its iRT scale.</summary>
-        private const int MslScaleCheckTargets = 1_000;
+        /// <summary>At most this many of the library's timed targets are predicted to find the scale its times are on.</summary>
+        private const int MslScaleTargets = 1_000;
 
         /// <summary>
         /// Stands in for the Koina iRT predictor when set, so tests can run the <c>.msl</c> update without the
@@ -106,7 +107,7 @@ namespace TaskLayer
 
                 // 2. Times, and 3. predicted times for entries never measured: both from Koina's predictions.
                 Func<IReadOnlyList<string>, IReadOnlyList<double>> predictIrt = null;
-                bool onPredictorScale = false;
+                MslTimeScale scale = null;
                 if (GlobalVariables.AnalyteType != AnalyteType.Peptide)
                     report.TimesNotUpdated = $"Prosit predicts peptides, and this is a {GlobalVariables.AnalyteType} search";
                 else
@@ -121,18 +122,20 @@ namespace TaskLayer
                     {
                         using var library = MslLibrary.Load(current);
                         var targets = library.GetAllEntries(includeDecoys: false).ToList();
-                        if (WhyNoTimesCanBeAdded(targets, predictIrt) is (string reason, string until))
+                        scale = MslTimeScale.Of(targets, predictIrt, out string reason);
+                        if (scale is null)
                         {
                             report.TimesNotUpdated = reason;
                             Warn($"No retention times, measured or predicted, were added to the library: {reason}. " +
-                                $"The spectra were updated. Every update of this library will leave its times alone until {until}.");
+                                "The spectra were updated, and the library keeps the times it had.");
                         }
                         else
                         {
-                            onPredictorScale = true;
+                            report.Scale = scale;
+                            predictIrt = scale.Convert(predictIrt);
                             var predictLongPeptideIrt = LongPeptideIrtPredictor(KnownIrt(targets), report);
                             Status("Updating library retention times...", Parameters.SearchTaskId);
-                            report.Times = library.UpdateRetentionTimesAndSave(runs, predictIrt, timesPath, predictLongPeptideIrt);
+                            report.Times = library.UpdateRetentionTimesAndSave(runs, predictIrt, timesPath, predictLongPeptideIrt, scale.Options);
                             current = timesPath;
                         }
                     }
@@ -157,8 +160,8 @@ namespace TaskLayer
                 // A predictor that just failed is not asked again: an outage would cost its timeout twice.
                 if (predictIrt is not null && report.PredictorFailed)
                     report.PredictionsNotGiven = "the predictor was unavailable";
-                else if (predictIrt is not null && !onPredictorScale)
-                    report.PredictionsNotGiven = "the library's own times are not known to be on Prosit 2025's iRT scale";
+                else if (predictIrt is not null && scale is null)
+                    report.PredictionsNotGiven = "the scale of the library's own times is not known";
                 else if (predictIrt is not null)
                 {
                     try
@@ -295,66 +298,114 @@ namespace TaskLayer
         }
 
         /// <summary>
-        /// Why no time may be added to a library with these targets, and what would change that; null when their times are
-        /// on the predictor's iRT scale, or none has a time yet.
-        /// <para>
-        /// An <c>.msl</c> does not record whose iRT its times are (Prosit 2025's, the Biognosys kit's, another tool's), so
-        /// the stored times are compared with the predictor's for the same targets. mzLib's robust line through them
-        /// averages out each peptide's prediction error; within the middle 90% of the targets it must stay as close to the
-        /// predicted time as mzLib asks of two times that agree.
-        /// </para>
-        /// <para>
-        /// Another scale is refused, as mzLib refuses run minutes, rather than mapped: the update's tolerances are in
-        /// Prosit 2025's iRT, and a map fitted to the library's own times at each update would let its scale wander.
-        /// </para>
+        /// The iRT scale a library's times are on, as a curve from the predictor's iRT to the library's. An <c>.msl</c> does
+        /// not record whose iRT it holds, so the curve is fitted to the library's own times against the predictor's for the
+        /// same peptides.
         /// </summary>
-        private static (string Reason, string Until)? WhyNoTimesCanBeAdded(IReadOnlyList<MslLibraryEntry> targets,
-            Func<IReadOnlyList<string>, IReadOnlyList<double>> predictIrt)
+        private sealed class MslTimeScale
         {
-            // mzLib refuses such a library, whatever the files: said here, so that the warning can say what to do
-            int inMinutes = MeasuredInMinutes(targets);
-            if (inMinutes > 0)
-                return ($"the library has {inMinutes} measured {(inMinutes == 1 ? "time" : "times")} in run minutes, which cannot be put on the iRT scale",
-                    "those entries have iRT times or status None");
+            /// <summary>Predicted iRT to library time; null when the library is on the predictor's scale.</summary>
+            private IrtCalibrationModel _fromPredicted;
 
-            var timed = targets.Where(e => !e.RtIsCalibrated && double.IsFinite(e.RetentionTime)).DistinctBy(e => e.FullSequence).ToList();
-            if (timed.Count == 0)
-                return null;
-            var predictable = timed.Where(e => e.BaseSequence.Length <= MslPredictedRetentionTimes.MaximumIrtPredictorLength)
-                .OrderBy(e => e.FullSequence, StringComparer.Ordinal).ToList();
-            int stride = predictable.Count / MslScaleCheckTargets + 1;
-            var asked = predictable.Where((_, i) => i % stride == 0).ToList();
-            IReadOnlyList<double> predicted = predictIrt(asked.Select(e => e.FullSequence).ToList());
-            var pairs = asked.Select((e, i) => (Predicted: predicted[i], Stored: e.RetentionTime))
-                .Where(p => double.IsFinite(p.Predicted)).OrderBy(p => p.Predicted).ToList();
+            /// <summary>For results.txt; null when the library is on the predictor's scale.</summary>
+            public string Description { get; private init; }
 
-            const string until = "its times are on Prosit 2025's iRT scale";
-            var options = new IrtCalibrationOptions(IrtCalibrationKind.Linear, MinimumBinShare: 0);
-            if (pairs.Count < options.MinimumAnchors)
-                return ($"only {pairs.Count} of the library's timed targets have a predicted iRT, and {options.MinimumAnchors} are needed to check which iRT scale its times are on",
-                    "that many do, or none has a time");
-            IrtCalibrationModel line;
-            try
+            /// <summary>
+            /// mzLib's thresholds, which are in Prosit 2025's iRT, in the library's units: each distance is stretched as the
+            /// scale is. The defaults when the library is on the predictor's scale.
+            /// </summary>
+            public MslRetentionTimeUpdateOptions Options { get; private init; } = new();
+
+            /// <summary>The predictor with its values on the library's scale.</summary>
+            public Func<IReadOnlyList<string>, IReadOnlyList<double>> Convert(Func<IReadOnlyList<string>, IReadOnlyList<double>> predictIrt) =>
+                _fromPredicted is null ? predictIrt : sequences => predictIrt(sequences)
+                    .Select(irt => double.IsFinite(irt) ? _fromPredicted.ToIrt(new RtMinutes(irt)).Value : double.NaN).ToArray();
+
+            /// <summary>
+            /// The scale of these targets' times; the predictor's when none has a time. Null, with the reason, when any is in
+            /// run minutes, when they follow no single scale, or when too few can be predicted to tell.
+            /// </summary>
+            public static MslTimeScale Of(IReadOnlyList<MslLibraryEntry> targets,
+                Func<IReadOnlyList<string>, IReadOnlyList<double>> predictIrt, out string reason)
             {
+                reason = null;
+                var timed = targets.Where(e => double.IsFinite(e.RetentionTime)).ToList();
+                if (timed.Count == 0)
+                    return new MslTimeScale();
+                int minutes = timed.Count(e => e.RtIsCalibrated);
+                if (minutes > 0)
+                {
+                    reason = $"{minutes} of the library's {timed.Count} times are run minutes, which mean nothing outside the run they came from";
+                    return null;
+                }
+
+                // At most MslScaleTargets of them, spread over the sequences in order
+                var predictable = timed.DistinctBy(e => e.FullSequence)
+                    .Where(e => e.BaseSequence.Length <= MslPredictedRetentionTimes.MaximumIrtPredictorLength)
+                    .OrderBy(e => e.FullSequence, StringComparer.Ordinal).ToList();
+                int stride = predictable.Count / MslScaleTargets + 1;
+                var asked = predictable.Where((_, i) => i % stride == 0).ToList();
+                IReadOnlyList<double> predicted = predictIrt(asked.Select(e => e.FullSequence).ToList());
+                var pairs = asked.Select((e, i) => (Predicted: predicted[i], Stored: e.RetentionTime))
+                    .Where(p => double.IsFinite(p.Predicted)).OrderBy(p => p.Predicted).ToList();
+
                 // The predicted iRT goes in the "minutes" slot, as in mzLib's ChronologerOnIrtScale
-                line = IrtCalibration.Fit(pairs.Select(p => (new RtMinutes(p.Predicted), new Irt(p.Stored))).ToList(), options);
-            }
-            catch (ArgumentException)
-            {
-                return ("the library's times do not rise with the predicted ones, so they are not on Prosit 2025's iRT scale", until);
-            }
+                var anchors = pairs.Select(p => (new RtMinutes(p.Predicted), new Irt(p.Stored))).ToList();
+                var options = new IrtCalibrationOptions(IrtCalibrationKind.Linear, MinimumBinShare: 0);
+                if (pairs.Count < options.MinimumAnchors)
+                {
+                    reason = $"only {pairs.Count} of the library's timed targets have a predicted iRT, and {options.MinimumAnchors} are needed to find the scale its times are on";
+                    return null;
+                }
+                IrtCalibrationModel line, curve;
+                try
+                {
+                    line = IrtCalibration.Fit(anchors, options);
+                    curve = IrtCalibration.Fit(anchors, options with { Kind = IrtCalibrationKind.Lowess });
+                }
+                catch (ArgumentException)
+                {
+                    reason = "the library's times do not rise with the predicted ones, so the scale they are on is not known";
+                    return null;
+                }
 
-            double low = pairs[(int)(0.05 * (pairs.Count - 1))].Predicted, high = pairs[(int)(0.95 * (pairs.Count - 1))].Predicted;
-            double lowInLibrary = line.ToIrt(new RtMinutes(low)).Value, highInLibrary = line.ToIrt(new RtMinutes(high)).Value;
-            if (Math.Max(Math.Abs(lowInLibrary - low), Math.Abs(highInLibrary - high)) <= new MslRetentionTimeUpdateOptions().AgreementTolerance)
-                return null;
-            return (string.Create(CultureInfo.InvariantCulture, $"the library's times are on another iRT scale than Prosit 2025's (a predicted iRT of {low:F0} is " +
-                $"{lowInLibrary:F0} in the library, and {high:F0} is {highInLibrary:F0})"), until);
+                // On the predictor's scale when a straight line stays, within the middle 90% of the targets, as close to the
+                // predicted time as mzLib asks of two times that agree
+                var defaults = new MslRetentionTimeUpdateOptions();
+                double low = pairs[(int)(0.05 * (pairs.Count - 1))].Predicted, high = pairs[(int)(0.95 * (pairs.Count - 1))].Predicted;
+                double OffAt(double irt) => Math.Abs(line.ToIrt(new RtMinutes(irt)).Value - irt);
+                if (Math.Max(OffAt(low), OffAt(high)) <= defaults.AgreementTolerance)
+                    return new MslTimeScale();
+
+                double lowTime = curve.ToIrt(new RtMinutes(low)).Value, highTime = curve.ToIrt(new RtMinutes(high)).Value;
+                double stretch = (highTime - lowTime) / (high - low);
+                // The same limit as for a raw file: times that scatter more than this about the curve are not on it
+                if (!(curve.ResidualSd <= defaults.MaxResidualSd * stretch))
+                {
+                    reason = "the library's times follow no single iRT scale";
+                    return null;
+                }
+                return new MslTimeScale
+                {
+                    _fromPredicted = curve,
+                    Description = string.Create(CultureInfo.InvariantCulture,
+                        $"a predicted iRT of {low:F0} is {lowTime:F0} there, and {high:F0} is {highTime:F0}"),
+                    Options = defaults with
+                    {
+                        MaxResidualSd = defaults.MaxResidualSd * stretch,
+                        AgreementTolerance = defaults.AgreementTolerance * stretch,
+                        StrongDisagreement = defaults.StrongDisagreement * stretch,
+                        PredictionTolerance = defaults.PredictionTolerance * stretch,
+                        LongPeptidePredictionTolerance = defaults.LongPeptidePredictionTolerance * stretch,
+                        DoublePeakGap = defaults.DoublePeakGap * stretch,
+                        StreakSpan = defaults.StreakSpan * stretch,
+                        PredictionOffsetByLength = defaults.PredictionOffsetByLength.Select(o => o * stretch).ToArray(),
+                        TiebreakFarFromPrediction = defaults.TiebreakFarFromPrediction * stretch,
+                        TiebreakNearPrediction = defaults.TiebreakNearPrediction * stretch,
+                    },
+                };
+            }
         }
-
-        /// <summary>How many entries hold a measured time in run minutes, which mzLib's retention-time update refuses.</summary>
-        private static int MeasuredInMinutes(IEnumerable<MslLibraryEntry> targets) =>
-            targets.Count(e => e.RtIsCalibrated && e.RtStatus != MslFormat.RetentionTimeStatus.None && double.IsFinite(e.RetentionTime));
 
         /// <summary>The library's target entries for <paramref name="keys"/>, before the update.</summary>
         private static Dictionary<(string, int), MslLibraryEntry> EntriesFor(IEnumerable<MslLibraryEntry> entries,
@@ -418,6 +469,7 @@ namespace TaskLayer
         {
             public string Model = "a substitute predictor";
             public MslUpdateResult Spectra;
+            public MslTimeScale Scale;
             public MslRetentionTimeUpdateResult Times;
             public string TimesNotUpdated;
             public MslPredictedIrtResult Predicted;
@@ -446,6 +498,9 @@ namespace TaskLayer
                 }
                 else
                     text.Append($" Retention times not updated: {TimesNotUpdated}.");
+
+                if (Scale?.Description is not null && (Times is not null || Predicted is not null))
+                    text.Append($" The times added were converted to the library's own iRT scale ({Scale.Description}).");
 
                 if (Predicted is not null)
                     text.Append($" Predicted times given to {Predicted.FromIrtPredictor + Predicted.FromLongPeptidePredictor - DecoysPredicted} " +
