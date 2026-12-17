@@ -488,10 +488,21 @@ namespace GuiFunctions
             AnnotateMatchedIons(isBetaPeptide, mirroredLibraryIons, useLiteralPassedValues: true);
 
             // zoom to accomodate the mirror plot
-            double min = mirroredLibraryIons.Min(p => p.Intensity) * 1.2;
-            Model.Axes[1].AbsoluteMinimum = min * 2;
-            Model.Axes[1].AbsoluteMaximum = -min * 2;
-            Model.Axes[1].Zoom(min, -min);
+            double min = mirroredLibraryIons.Count > 0
+                ? mirroredLibraryIons.Min(p => p.Intensity) * 1.2
+                : 0;
+
+            // With no negative mirrored intensity (every library ion is zero, or there are none) the range
+            // would have zero height, which OxyPlot rejects. Size the mirror from the experimental spectrum instead.
+            if (min >= 0)
+                min = -Scan.MassSpectrum.YArray.DefaultIfEmpty(0).Max() * 1.2;
+
+            if (min < 0)
+            {
+                Model.Axes[1].AbsoluteMinimum = min * 2;
+                Model.Axes[1].AbsoluteMaximum = -min * 2;
+                Model.Axes[1].Zoom(min, -min);
+            }
             Model.Axes[1].LabelFormatter = DrawnSequence.YAxisLabelFormatter;
         }
 

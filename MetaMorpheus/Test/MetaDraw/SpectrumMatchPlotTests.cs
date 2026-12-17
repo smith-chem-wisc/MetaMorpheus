@@ -541,6 +541,30 @@ namespace Test.MetaDraw
         }
 
         [Test]
+        public void PeptideSpectrumMatchPlot_ZeroIntensityMirrorIons_DoNotCollapseAxis()
+        {
+            var scan = metadrawLogic.MsDataFiles[psm.FileNameWithoutExtension].GetOneBasedScan(psm.Ms2ScanNumber);
+            var zeroIntensityIons = psm.MatchedIons
+                .Select(p => new MatchedFragmentIon(p.NeutralTheoreticalProduct, p.Mz, 0, p.Charge))
+                .ToList();
+
+            var mirrorPlotView = new OxyPlot.Wpf.PlotView();
+            Assert.DoesNotThrow(() =>
+                _ = new PeptideSpectrumMatchPlot(mirrorPlotView, psm, scan, psm.MatchedIons, mirrorIons: zeroIntensityIons));
+
+            // The mirror axis falls back to the experimental spectrum's tallest peak
+            double expectedMin = -scan.MassSpectrum.YArray.Max() * 1.2;
+            var yAxis = mirrorPlotView.Model.Axes[1];
+            Assert.That(yAxis.AbsoluteMinimum, Is.EqualTo(expectedMin * 2).Within(1e-6));
+            Assert.That(yAxis.AbsoluteMaximum, Is.EqualTo(-expectedMin * 2).Within(1e-6));
+
+            // An empty mirror ion list takes the same fallback
+            var emptyMirrorPlotView = new OxyPlot.Wpf.PlotView();
+            Assert.DoesNotThrow(() =>
+                _ = new PeptideSpectrumMatchPlot(emptyMirrorPlotView, psm, scan, psm.MatchedIons, mirrorIons: new List<MatchedFragmentIon>()));
+        }
+
+        [Test]
         public static void TestCrossLinkSpectrumMatchPlot()
         { 
             // set up file paths
