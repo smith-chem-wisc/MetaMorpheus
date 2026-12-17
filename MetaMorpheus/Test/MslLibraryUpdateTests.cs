@@ -610,6 +610,8 @@ namespace Test
                 SearchParameters = new SearchParameters { UpdateSpectralLibrary = true },
                 AllSpectralMatches = new List<SpectralMatch>(),
                 DatabaseFilenameList = new[] { "proteins.fasta" }.Concat(libraries).Select(p => new DbForTask(p, false)).ToList(),
+                // Opened, as the search task gives it: a library already in memory must not get in the way of its update
+                SpectralLibrary = new SpectralLibrary(libraries.Where(MslFileTypeHandler.IsMslFile).Where(File.Exists).ToList()),
                 OutputFolder = folder,
                 SearchTaskId = "test",
                 SearchTaskResults = new MyTaskResults(task)
