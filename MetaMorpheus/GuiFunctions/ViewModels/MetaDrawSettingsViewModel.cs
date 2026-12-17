@@ -52,6 +52,19 @@ namespace GuiFunctions
             } 
         }
 
+        /// <summary>
+        /// One entry per modification name, for colouring a modification on all of its residues at once.
+        /// Rebuilt by <see cref="LoadPTMs"/> from <see cref="Modifications"/>.
+        /// </summary>
+        public ObservableCollection<ModColorGroupViewModel> ModColorGroups { get; } = new();
+
+        private ModColorGroupViewModel _selectedModColorGroup;
+        public ModColorGroupViewModel SelectedModColorGroup
+        {
+            get => _selectedModColorGroup;
+            set { _selectedModColorGroup = value; OnPropertyChanged(nameof(SelectedModColorGroup)); }
+        }
+
         public ObservableCollection<IonTypeForTreeViewModel> IonGroups
         {
             get { return _IonGroups; }
@@ -529,7 +542,11 @@ namespace GuiFunctions
                 _Modifications.Add(theModType);
                 foreach (var mod in group)
                 {
-                    theModType.Children.Add(new ModForTreeViewModel(mod.ToString(), false, mod.IdWithMotif, false, theModType));
+                    theModType.Children.Add(new ModForTreeViewModel(mod.ToString(), false, mod.IdWithMotif, false, theModType)
+                    {
+                        OriginalId = mod.OriginalId,
+                        Motif = mod.Target?.ToString()
+                    });
                 }
             }
 
@@ -540,10 +557,19 @@ namespace GuiFunctions
                 _Modifications.Add(theModType);
                 foreach (var mod in group)
                 {
-                    theModType.Children.Add(new ModForTreeViewModel(mod.ToString(), false, mod.IdWithMotif, false, theModType));
+                    theModType.Children.Add(new ModForTreeViewModel(mod.ToString(), false, mod.IdWithMotif, false, theModType)
+                    {
+                        OriginalId = mod.OriginalId,
+                        Motif = mod.Target?.ToString()
+                    });
                 }
             }
             OnPropertyChanged(nameof(Modifications));
+
+            ModColorGroups.Clear();
+            foreach (var group in ModColorGroupViewModel.FromModifications(_Modifications))
+                ModColorGroups.Add(group);
+            SelectedModColorGroup = null;
         }
 
         public void LoadSequenceCoverage()

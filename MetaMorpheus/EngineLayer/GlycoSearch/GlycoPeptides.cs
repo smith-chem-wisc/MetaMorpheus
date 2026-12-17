@@ -1,5 +1,6 @@
 ﻿using MassSpectrometry;
 using Proteomics;
+using Omics.Digestion;
 using Omics.Fragmentation;
 using Proteomics.ProteolyticDigestion;
 using System;
@@ -68,6 +69,64 @@ namespace EngineLayer.GlycoSearch
             else if (cores.Keys.Contains(83) && cores.Keys.Contains(203))
             {
                 return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// The conservative fallback for <see cref="ScanTrimannosylCoreFilter"/>, for a candidate it rejects. A glycopeptide's Y ions
+        /// carry most of its mass, so they are heavy and often multiply charged; the fragment deconvolution can leave such a peak
+        /// outside any envelope, where it is taken as 1+ and never matches. This looks for the filter's two base cores directly in
+        /// the scan's peaks: Y* (peptide + 83.038, a cross-ring fragment of the innermost GlcNAc) and Y1 (peptide + 203.079, the
+        /// innermost GlcNAc), each at any charge from 1 to the precursor charge (or the product deconvolution's maximum charge, if lower),
+        /// within the product tolerance. Both must be present; a base core already matched counts. Only this pair is looked for, the
+        /// strictest the filter accepts, so no other core combination is let through this way.
+        /// At least one Y ion must also have matched the usual way: a candidate with none has no glycan score, so it would not be
+        /// reported as an N-glycopeptide, yet it could still win the scan from one that is. Such a candidate is never let through.
+        /// Positive mode only, as is glyco search.
+        /// </summary>
+        /// <param name="peptideMass"> The peptide's monoisotopic mass without the glycan (the mass of Y0). </param>
+        /// <param name="maxFragmentCharge"> The highest fragment charge the search allows (the product deconvolution's maximum). </param>
+        public static bool BaseCoresInRawPeaks(Ms2ScanWithSpecificMass scan, double peptideMass, List<MatchedFragmentIon> matchedFragmentIons, Glycan glycan,
+            MzLibUtil.Tolerance productTolerance, int maxFragmentCharge)
+        {
+            if (!matchedFragmentIons.Any(p => p.NeutralTheoreticalProduct.ProductType == ProductType.M))
+            {
+                return false; // no matched Y ion: no glycan score
+            }
+            Dictionary<int, double> matchedCores = ScanGetTrimannosylCore(matchedFragmentIons, glycan);
+            return (matchedCores.ContainsKey(83) || PeakAtAnyCharge(scan, peptideMass + Glycan.TrimannosylCores[83], productTolerance, maxFragmentCharge))
+                && (matchedCores.ContainsKey(203) || PeakAtAnyCharge(scan, peptideMass + Glycan.TrimannosylCores[203], productTolerance, maxFragmentCharge));
+        }
+
+        /// <summary>
+        /// Whether the scan has a peak at the m/z of <paramref name="neutralMass"/> at any charge from 1 up to the precursor charge or
+        /// <paramref name="maxFragmentCharge"/>, whichever is lower: a fragment cannot carry more charge than its precursor, and the
+        /// search's own fragment charge limit is respected. The tolerance applies to the mass, as for every fragment match, so its
+        /// m/z window shrinks with the charge. Positive mode only: a negative precursor or fragment charge finds nothing.
+        /// </summary>
+        internal static bool PeakAtAnyCharge(Ms2ScanWithSpecificMass scan, double neutralMass, MzLibUtil.Tolerance tolerance, int maxFragmentCharge)
+        {
+            MzSpectrum spectrum = scan.TheScan.MassSpectrum;
+            if (spectrum.Size == 0 || scan.PrecursorCharge <= 0 || maxFragmentCharge <= 0)
+            {
+                return false;
+            }
+            // The maximum charge to check is the lower of the precursor's charge and the search's fragment charge limit.
+            int maxCharge = Math.Min(scan.PrecursorCharge, maxFragmentCharge);
+            double minimumMass = tolerance.GetMinimumValue(neutralMass);
+            double maximumMass = tolerance.GetMaximumValue(neutralMass);
+            for (int charge = 1; charge <= maxCharge; charge++)
+            {
+                int? closest = spectrum.GetClosestPeakIndex(neutralMass.ToMz(charge));
+                if (closest is int index)
+                {
+                    double mass = spectrum.XArray[index].ToMass(charge);
+                    if (mass >= minimumMass && mass <= maximumMass)
+                    {
+                        return true;
+                    }
+                }
             }
             return false;
         }
@@ -300,12 +359,45 @@ namespace EngineLayer.GlycoSearch
         }
 
         /// <summary>
+        /// The internal sites <paramref name="agent"/> could have cut, given the O-glycans <paramref name="route"/> places: a
+        /// site counts when a motif cutting there finds every glycan it requires and none it forbids (OpeRATOR needs one at
+        /// P1', StcE at P2; IMPa forbids one at P1). A residue outside the peptide is taken to carry a required glycan if it is
+        /// S or T, and never a forbidden one. A site without conditions (trypsin's K|) always counts.
+        /// </summary>
+        public static int MissedCleavagesGivenGlycans(PeptideWithSetModifications peptide, Route route, DigestionAgent agent)
+        {
+            string sequence = peptide.Parent.BaseSequence;
+            int start = peptide.OneBasedStartResidue, end = peptide.OneBasedEndResidue;
+            var glycosylated = route.ModSitePairs.Select(pair => start + pair.SiteIndex - 2).ToHashSet();
+
+            bool Met(CleavageRequirement requirement, int cut)
+            {
+                int residue = requirement.ConstrainedResidue(cut);
+                bool carries = residue >= start && residue <= end
+                    ? glycosylated.Contains(residue)
+                    : !requirement.IsForbidden && residue >= 1 && residue <= sequence.Length && sequence[residue - 1] is 'S' or 'T';
+                return carries != requirement.IsForbidden;
+            }
+
+            int missed = 0;
+            for (int cut = start; cut < end; cut++)
+            {
+                if (agent.MotifsCuttingAfter(sequence, cut).Any(motif => motif.CleavageRequirements.All(requirement => Met(requirement, cut))))
+                {
+                    missed++;
+                }
+            }
+            return missed;
+        }
+
+        /// <summary>
         /// Generate the theroertical glycan modified peptide. With the route the peptide. Because the route contains the glycanBox and modPos information.
         /// </summary>
         /// <param name="theModPositions"></param>
         /// <param name="peptide"></param>
+        /// <param name="missedCleavages">The count to give the glycopeptide; null keeps the naked peptide's.</param>
         /// <returns> A modfiied peptide </returns>
-        public static PeptideWithSetModifications OGlyGetTheoreticalPeptide(Route theModPositions, PeptideWithSetModifications peptide)
+        public static PeptideWithSetModifications OGlyGetTheoreticalPeptide(Route theModPositions, PeptideWithSetModifications peptide, int? missedCleavages = null)
         {
             Modification[] modifications = new Modification[theModPositions.ModSitePairs.Count];
             for (int i = 0; i < theModPositions.ModSitePairs.Count; i++)
@@ -325,7 +417,7 @@ namespace EngineLayer.GlycoSearch
             }
 
             var testPeptide = new PeptideWithSetModifications(peptide.Protein, peptide.DigestionParams, peptide.OneBasedStartResidue,
-                peptide.OneBasedEndResidue, peptide.CleavageSpecificityForFdrCategory, peptide.PeptideDescription, peptide.MissedCleavages, testMods, peptide.NumFixedMods);
+                peptide.OneBasedEndResidue, peptide.CleavageSpecificityForFdrCategory, peptide.PeptideDescription, missedCleavages ?? peptide.MissedCleavages, testMods, peptide.NumFixedMods);
 
             return testPeptide;
         }

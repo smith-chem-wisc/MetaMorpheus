@@ -5,6 +5,7 @@ using EngineLayer.CrosslinkSearch;
 using EngineLayer.SpectrumMatch;
 using PredictionClients.Koina.SupportedModels.RetentionTimeModels;
 using Proteomics.ProteolyticDigestion;
+using StatisticalModels;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -79,7 +80,7 @@ namespace EngineLayer.FdrAnalysis
             DoFalseDiscoveryRateAnalysis(myAnalysisResults);
             Status("Done.");
             FilterType filter = CommonParameters.IdentificationFilter;
-            double threshold = FilteredPsms.Threshold(CommonParameters, filter);
+            double threshold = CommonParameters.FilterThreshold;
             myAnalysisResults.PsmsWithin1PercentFdr = AllPsms.Count(b => !b.IsDecoy && FilteredPsms.Passes(b, peptideLevel: false, filter, threshold));
             myAnalysisResults.IdentificationFilter = FilteredPsms.Describe(filter, threshold);
 
@@ -106,6 +107,8 @@ namespace EngineLayer.FdrAnalysis
                     includeAmbiguous: true,
                     includeHighQValuePsms: true,
                     filterAtPeptideLevel: true).FilteredPsmsList;
+                // Each peptide's best-scoring match, the one PEP trains on. Every peptide-level pass below uses these.
+                var bestMatchOfEachPeptide = peptides;
 
                 // Whether this pass leaves PEP q-values from a trained model at each level (FdrInfo.PepTrained). A pass
                 // asked to train starts from "not trained"; a pass that trains nothing (doPep false) leaves the record an
@@ -124,14 +127,11 @@ namespace EngineLayer.FdrAnalysis
                         pepTrainedPsmLevel = trained;
                         pepTrainedPeptideLevel = trained;
 
-                        // peptides are ordered by PEP score from good to bad in order to select the best PSM for each peptide
+                        // each peptide's best-scoring match is ordered by its PEP from good to bad
                         // The PSMs are sorted once, for both: the peptide-level pass in between changes neither PEP nor
                         // anything the default comparer reads, so sorting them again gave this same order.
                         var psmsByPep = psms.OrderBy(p => p.FdrInfo.PEP).ThenByDescending(p => p).ToList();
-                        peptides = psmsByPep
-                            .GroupBy(p => p.FullSequence)
-                            .Select(p => p.FirstOrDefault()) // Get the best psm for each peptide based on PEP (default comparer is used to break ties)
-                            .ToList();
+                        peptides = bestMatchOfEachPeptide.OrderBy(p => p.FdrInfo.PEP).ThenByDescending(p => p).ToList();
                         CalculateQValue(peptides, peptideLevelCalculation: true, pepCalculation: true);
 
                         psms = psmsByPep;
@@ -153,10 +153,7 @@ namespace EngineLayer.FdrAnalysis
                         pepTrainedPsmLevel = trained;
                         pepTrainedPeptideLevel = trained;
                         var psmsByPep = psms.OrderBy(p => p.FdrInfo.PEP).ThenByDescending(p => p).ToList();
-                        peptides = psmsByPep
-                            .GroupBy(p => p.FullSequence)
-                            .Select(p => p.FirstOrDefault()) // Get the best psm for each peptide based on PEP (default comparer is used to break ties)
-                            .ToList();
+                        peptides = bestMatchOfEachPeptide.OrderBy(p => p.FdrInfo.PEP).ThenByDescending(p => p).ToList();
                         CalculateQValue(peptides, peptideLevelCalculation: true, pepCalculation: true);
                         psms = psmsByPep;
                         CalculateQValue(psms, peptideLevelCalculation: false, pepCalculation: true);
@@ -173,10 +170,7 @@ namespace EngineLayer.FdrAnalysis
                     pepTrainedPeptideLevel = null;
                     // Sorted once for both passes, as above
                     var psmsByPep = psms.OrderBy(p => p.FdrInfo.PEP).ThenByDescending(p => p).ToList();
-                    peptides = psmsByPep
-                            .GroupBy(p => p.FullSequence)
-                            .Select(p => p.FirstOrDefault()) // Get the best psm for each peptide based on PEP (default comparer is used to break ties)
-                            .ToList();
+                    peptides = bestMatchOfEachPeptide.OrderBy(p => p.FdrInfo.PEP).ThenByDescending(p => p).ToList();
                     CalculateQValue(peptides, peptideLevelCalculation: true, pepCalculation: true);
 
                     psms = psmsByPep;
@@ -184,11 +178,7 @@ namespace EngineLayer.FdrAnalysis
                 }
 
                 //we do this section last so that target and decoy counts written in the psmtsv files are appropriate for the sort order which is by MM score
-                peptides = psms
-                    .OrderBy(p => p.FdrInfo.PEP)
-                    .ThenByDescending(p => p)
-                    .GroupBy(b => b.FullSequence)
-                    .Select(b => b.FirstOrDefault()) // Get the best psm for each peptide based on PEP (default comparer is used to break ties)
+                peptides = bestMatchOfEachPeptide
                     .OrderByDescending(p => p) // Sort using the default comparer before calculating Q Values
                     .ToList();
                 CalculateQValue(peptides, peptideLevelCalculation: true, pepCalculation: false);
@@ -215,8 +205,8 @@ namespace EngineLayer.FdrAnalysis
         /// give them: it keys a peptide by its full sequence, which such a match does not have, so all of them share one
         /// entry with every other ambiguous match. Here each set of them with one site-free identity
         /// (<see cref="SpectralMatch.GetSiteFreeIdentity"/>) is one more peptide beside the full-sequence peptides, and the
-        /// final peptide-level passes are re-run as that method runs them: per digestion agent, the best match of each
-        /// peptide by PEP and then score, targets and decoys alike, PEP q-values when PEPs exist, then q-values.
+        /// final peptide-level passes are re-run as that method runs them: per digestion agent, the best-scoring match of
+        /// each peptide, targets and decoys alike, PEP q-values when PEPs exist, then q-values.
         /// Returns each set's best match, carrying its q-values in <see cref="SpectralMatch.PeptideFdrInfo"/>.
         /// It writes onto the matches it is given, the full-sequence peptides' best matches included, so a caller that
         /// must keep the stored values takes an <see cref="FdrInfoSnapshot"/> first.
@@ -227,10 +217,11 @@ namespace EngineLayer.FdrAnalysis
             foreach (var proteasePsms in psms.GroupBy(p => p.DigestionParams.DigestionAgent))
             {
                 var peptides = proteasePsms
-                    .OrderBy(p => p.FdrInfo.PEP)
-                    .ThenByDescending(p => p)
+                    .OrderByDescending(p => p)
                     .GroupBy(p => (p.FullSequence, SiteFreeIdentity: p.FullSequence == null && p.IsLocalizationAmbiguous ? p.GetSiteFreeIdentity() : null))
                     .Select(p => p.First())
+                    .OrderBy(p => p.FdrInfo.PEP)
+                    .ThenByDescending(p => p)
                     .ToList();
 
                 if (proteasePsms.Any(p => p.FdrInfo.PEP > 0))
@@ -345,6 +336,7 @@ namespace EngineLayer.FdrAnalysis
             if (pepCalculation)
             {
                 PepQValueInverted(psms, peptideLevelAnalysis: peptideLevelCalculation);
+                EstimatePep(psms, peptideLevel: peptideLevelCalculation);
             }
             else
             {
@@ -357,6 +349,48 @@ namespace EngineLayer.FdrAnalysis
                 {
                     QValueInverted(psms, peptideLevelAnalysis: peptideLevelCalculation);
                 }
+            }
+        }
+
+        /// <summary>
+        /// Writes <see cref="FdrInfo.EstimatedPep"/> at one level for the matches of one PEP q-value pass. It is the
+        /// posterior error probability that mzLib's <see cref="TargetDecoyPep"/> reads off the target-decoy distribution
+        /// of the classifier PEP within these matches. Decoys are counted per hypothesis, as <see cref="CalculateQValue"/>
+        /// counts them, so a match half target and half decoy is half a decoy.
+        /// <para>
+        /// Only the reported value changes. Ranking, q-values and rules keep reading <see cref="FdrInfo.PEP"/>, and the
+        /// estimate never decreases as that increases, so nothing ordered by PEP can change. Nothing is written when the
+        /// classifier gave every match the same value (PEP was not trained), when a value is not finite, or when the
+        /// matches hold no targets or no decoys. A value from an earlier pass is then left as it was.
+        /// </para>
+        /// </summary>
+        internal static void EstimatePep(List<SpectralMatch> matches, bool peptideLevel)
+        {
+            var scores = new double[matches.Count];
+            var decoyFraction = new double[matches.Count];
+            bool varies = false;
+            for (int i = 0; i < matches.Count; i++)
+            {
+                // TargetDecoyPep ranks higher-is-better. Negation is exact, so the order is the PEP order, ties included.
+                scores[i] = -matches[i].FdrInfo.PEP;
+                if (!double.IsFinite(scores[i])) { return; }
+                varies |= scores[i] != scores[0];
+
+                var hypotheses = matches[i].HypothesesInAddedOrder;
+                int decoys = 0;
+                for (int h = 0; h < hypotheses.Count; h++)
+                {
+                    if (hypotheses[h].IsDecoy) { decoys++; }
+                }
+                decoyFraction[i] = (double)decoys / hypotheses.Count;
+            }
+            if (!varies) { return; }
+
+            var estimate = TargetDecoyPep.Estimate(scores, decoyFraction);
+            if (estimate.Status != TargetDecoyPepStatus.Estimated) { return; }
+            for (int i = 0; i < matches.Count; i++)
+            {
+                matches[i].GetFdrInfo(peptideLevel).EstimatedPep = estimate.Peps[i];
             }
         }
 
@@ -608,7 +642,7 @@ namespace EngineLayer.FdrAnalysis
         {
             commonParameters ??= new CommonParameters();
             FilterType filter = commonParameters.IdentificationFilter;
-            double threshold = FilteredPsms.Threshold(commonParameters, filter);
+            double threshold = commonParameters.FilterThreshold;
 
             // exclude ambiguous psms
             var allUnambiguousPsms = proteasePsms.Where(psm => psm.FullSequence != null).ToList();

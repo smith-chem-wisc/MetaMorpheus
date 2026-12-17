@@ -39,6 +39,15 @@ namespace EngineLayer
         public const int SmallTrainingSetThreshold = 1000;
 
         /// <summary>
+        /// The most one tree may add to or take from a match's raw score. A leaf's output is its mean gradient over its mean
+        /// hessian, times the learning rate: 1 for a pure leaf of the first tree, falling to 0.5 as the model gets its
+        /// matches right. Only matches the model has wrong push it past 1, and then without bound, because a confidently
+        /// wrong match has a full gradient and almost no hessian. At FastTree's own limit of 100 one such leaf outweighs
+        /// the other 399 trees (PEP is exactly 0 from a raw score of about 43), so poor matches that fell in it ranked first.
+        /// </summary>
+        public const double MaximumTreeOutput = 1;
+
+        /// <summary>
         /// This method contains the hyper-parameters that will be used when training the machine learning model
         /// </summary>
         /// <returns> Options object to be passed in to the FastTree constructor </returns>
@@ -59,6 +68,7 @@ namespace EngineLayer
                 MinimumExampleCountPerLeaf = small ? 20 : 10,
                 NumberOfLeaves = small ? 8 : 20,
                 LearningRate = small ? 0.1 : 0.2,
+                MaximumTreeOutput = MaximumTreeOutput,
                 LabelColumnName = "Label",
                 FeatureColumnName = "Features",
                 Seed = seed,
@@ -800,8 +810,8 @@ namespace EngineLayer
 
         /// <summary>
         /// Target peptides whose peptide-level PEP q-value is below <paramref name="qValueCutoff"/>, computed
-        /// the way <see cref="FdrAnalysisEngine"/> computes the reported one: the PEP-best match per full
-        /// sequence (ties broken by the default comparer), fractional target and decoy counts per hypothesis
+        /// the way <see cref="FdrAnalysisEngine"/> computes the reported one: the best-scoring match per full
+        /// sequence, the one PEP trains on, ranked by its PEP, fractional target and decoy counts per hypothesis
         /// as in CalculateQValue, and q = min over the tail of (decoys + 1) / targets as in PepQValueInverted.
         /// Reads the matches' current PEP. For reporting and the stopping decision only -- never labels.
         /// <remarks>
@@ -814,10 +824,9 @@ namespace EngineLayer
         {
             var peptides = psms
                 .Where(p => p != null)
+                .CollapseToPeptides(filterAtPeptideLevel: true)
                 .OrderBy(p => p.FdrInfo.PEP)
                 .ThenByDescending(p => p)
-                .GroupBy(p => p.FullSequence)
-                .Select(g => g.First())
                 .ToList();
 
             var q = new double[peptides.Count];
@@ -1594,7 +1603,12 @@ namespace EngineLayer
             }
         }
 
-        private static double GetCifuentesMobility(IBioPolymerWithSetMods pwsm)
+        /// <summary>
+        /// The predicted electrophoretic mobility PEP compares a CZE file's matches against (the Cifuentes and Poppe
+        /// model: basic residues, less modifications that remove a charge, over mass^0.411). PEP scales it by 100.
+        /// Public so MetaDraw can plot the same value.
+        /// </summary>
+        public static double GetCifuentesMobility(IBioPolymerWithSetMods pwsm)
         {
             int charge = 1 + pwsm.BaseSequence.Count(f => f == 'K') + pwsm.BaseSequence.Count(f => f == 'R') + pwsm.BaseSequence.Count(f => f == 'H') - CountModificationsThatShiftMobility(pwsm.AllModsOneIsNterminus.Values.AsEnumerable());// the 1 + is for N-terminal
 

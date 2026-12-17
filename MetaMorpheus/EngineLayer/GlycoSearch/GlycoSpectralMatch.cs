@@ -1,5 +1,6 @@
 ﻿using Omics;
 using Omics.BioPolymer;
+using Omics.Digestion;
 using Omics.Fragmentation;
 using Proteomics.ProteolyticDigestion;
 using System.Collections.Generic;
@@ -29,6 +30,13 @@ namespace EngineLayer.GlycoSearch
         public static GlycanBox[] GlycanBoxes { get; set; }
 
         public List<LocalizationGraph> LocalizationGraphs { get; set; }  //Graph-based Localization information.
+
+        /// <summary>
+        /// Graphs of the same glycans as <see cref="LocalizationGraphs"/> on other residue types (a glycan on S rather than T)
+        /// that scored lower. Their sites are candidates too, so the site probabilities are shared among both lists. Let go of
+        /// once the probabilities are computed.
+        /// </summary>
+        public List<LocalizationGraph> LowerScoringSiteVariants { get; set; }
         public List<Route> Routes { get; set; } //Localized modification sites and modfication ID.
 
         public double ScanInfo_p { get; set; }  //Scan P value, Used for Localization probability calculation. Ref PhosphoRS paper.
@@ -155,6 +163,7 @@ namespace EngineLayer.GlycoSearch
             sb.Append(SpectrumMatchFromTsvHeader.FullSequence + '\t');
             sb.Append(SpectrumMatchFromTsvHeader.NumberOfMods + '\t');
             sb.Append(SpectrumMatchFromTsvHeader.PeptideMonoMass + '\t');
+            sb.Append(SpectrumMatchFromTsvHeader.Notch + '\t');
             sb.Append(SpectrumMatchFromTsvHeader.Score + '\t');
             sb.Append(SpectrumMatchFromTsvHeader.RankLabel + '\t');
 
@@ -167,6 +176,7 @@ namespace EngineLayer.GlycoSearch
             sb.Append(SpectrumMatchFromTsvHeader.MatchedIonCounts + '\t');
             sb.Append(SpectrumMatchFromTsvHeader.DecoyContaminantTarget + '\t');
             sb.Append(SpectrumMatchFromTsvHeader.QValue + '\t');
+            sb.Append(SpectrumMatchFromTsvHeader.QValueNotch + '\t');
             sb.Append(SpectrumMatchFromTsvHeader.PEP + '\t');
             sb.Append(SpectrumMatchFromTsvHeader.PEP_QValue);
 
@@ -239,6 +249,9 @@ namespace EngineLayer.GlycoSearch
             sb.Append(BestMatchingBioPolymersWithSetMods.First().SpecificBioPolymer.AllModsOneIsNterminus.Count + "\t");
 
             sb.Append((BioPolymerWithSetModsMonoisotopicMass.HasValue ? BioPolymerWithSetModsMonoisotopicMass.Value.ToString() : "---")); sb.Append("\t");
+            // The precursor mass offset the match was found at, in Da (0 = observed precursor mass, 1.00335 = one 13C peak heavy),
+            // written as the Classic and Modern searches write it; notch-ambiguous matches list each offset.
+            sb.Append(PsmTsvWriter.Resolve(BestMatchingBioPolymersWithSetMods.Select(b => b.Notch / MassDiffAcceptor.NotchScalar)).ResolvedString); sb.Append("\t");
             sb.Append(Score + "\t");
             sb.Append(Rank + "\t");
 
@@ -281,6 +294,10 @@ namespace EngineLayer.GlycoSearch
 
 
             sb.Append(FdrInfo!=null? FdrInfo.QValue.ToString() : "-1" );  sb.Append("\t");
+
+            // q-value among matches at the same precursor mass offset, written as the standard PSM writer writes it: a match tied across
+            // notches reports its best surviving hypothesis's
+            sb.Append(FdrInfo != null ? PsmTsvWriter.NotchFdrColumns(this, FdrInfo, false).QValueNotch : "-1"); sb.Append("\t");
 
             sb.Append("0" + "\t"); //This is space for PEP
 
@@ -392,6 +409,52 @@ namespace EngineLayer.GlycoSearch
             return s;
         }
 
+
+        /// <summary>
+        /// Of routes the spectrum scores equally, those meeting the cleavage conditions inside the peptide: a glycan where a
+        /// cut needs one, none where it forbids one (<see cref="DigestionProduct.GetCleavageConditions"/>). All of them when
+        /// none meets them, when the peptide has no condition inside it, or when its candidate peptides disagree.
+        /// </summary>
+        public static List<Route> RoutesMeetingCleavageConditions(List<Route> routes, IEnumerable<DigestionProduct> peptides, DigestionAgent agent)
+        {
+            var conditions = CleavageConditionsInside(peptides, agent);
+            if (conditions is null)
+            {
+                return routes;
+            }
+            var kept = routes.Where(route => MeetsCleavageConditions(route, conditions)).ToList();
+            return kept.Count > 0 ? kept : routes;
+        }
+
+        /// <summary>
+        /// The cleavage conditions inside the peptide as two-based site keys, with whether each forbids a glycan; null when
+        /// there are none or the candidate peptides disagree.
+        /// </summary>
+        public static List<(int Key, bool IsForbidden)> CleavageConditionsInside(IEnumerable<DigestionProduct> peptides, DigestionAgent agent)
+        {
+            var conditions = peptides.Select(p => CleavageConditions(p, agent)
+                    .Where(c => c.OneBasedResidue >= p.OneBasedStartResidue && c.OneBasedResidue <= p.OneBasedEndResidue)
+                    .Select(c => (Key: c.OneBasedResidue - p.OneBasedStartResidue + 2, c.Requirement.IsForbidden))
+                    .OrderBy(c => c.Key).ToList())
+                .ToList();
+            return conditions.Count == 0 || conditions[0].Count == 0 || conditions.Any(c => !c.SequenceEqual(conditions[0])) ? null : conditions[0];
+        }
+
+        /// <summary>
+        /// What the cuts at the peptide's ends say about O-glycans, for the rule and its report alike. A glycan forbidden on a
+        /// residue other than S or T, which cannot carry one, is left out: every placement meets it, so it is no reason for two
+        /// candidates to disagree, and no call could be against it.
+        /// </summary>
+        public static IEnumerable<(int OneBasedResidue, CleavageRequirement Requirement)> CleavageConditions(DigestionProduct peptide, DigestionAgent agent) =>
+            peptide.GetCleavageConditions(agent, InitiatorMethionineRetained(peptide))
+                .Where(c => !c.Requirement.IsForbidden || peptide.Parent.BaseSequence[c.OneBasedResidue - 1] is 'S' or 'T');
+
+        /// <summary>True when the peptide was digested keeping the initiator Met, so a peptide starting after it was cut there.</summary>
+        private static bool InitiatorMethionineRetained(DigestionProduct peptide) =>
+            peptide is PeptideWithSetModifications { DigestionParams: DigestionParams { InitiatorMethionineBehavior: InitiatorMethionineBehavior.Retain } };
+
+        public static bool MeetsCleavageConditions(Route route, List<(int Key, bool IsForbidden)> conditions) =>
+            conditions.All(c => route.ModSitePairs.Any(pair => pair.SiteIndex == c.Key) != c.IsForbidden);
 
         /// <summary>
         /// Two function included: 

@@ -43,10 +43,7 @@ public static class DiaMassCalibration
 
         var ms1 = scans.Where(s => s.MsnOrder == 1).OrderBy(s => s.RetentionTime).ToArray();
         double[] ms1Rts = ms1.Select(s => s.RetentionTime).ToArray();
-        var ms2ByWindow = scans.Where(s => s.MsnOrder == 2 && s.IsolationRange is not null)
-            .GroupBy(s => (s.IsolationRange.Minimum, s.IsolationRange.Maximum))
-            .Select(g => (Low: g.Key.Minimum, High: g.Key.Maximum, Scans: g.OrderBy(s => s.RetentionTime).ToArray()))
-            .ToArray();
+        var ms2ByWindow = DiaLibrarySearchEngine.IsolationWindows(scans);
 
         var ms1Points = new List<LabeledDataPoint>();
         var ms2Points = new List<LabeledDataPoint>();
@@ -55,7 +52,7 @@ public static class DiaMassCalibration
             var entry = library.GetEntry(match.PrecursorIndex);
             if (entry is null)
                 continue;
-            var window = ms2ByWindow.FirstOrDefault(w => match.PrecursorMz >= w.Low && match.PrecursorMz < w.High);
+            var window = ms2ByWindow.FirstOrDefault(w => match.PrecursorMz >= w.Minimum && match.PrecursorMz < w.Maximum);
             if (window.Scans is { Length: > 0 })
             {
                 var apex = Nearest(window.Scans, s => s.RetentionTime, match.ApexRt.Value);
@@ -102,12 +99,23 @@ public static class DiaMassCalibration
             Math.Log10(Math.Max(1e-3, scan.InjectionTime ?? 1)), Math.Log10(Math.Max(1, intensity)), mz, null);
     }
 
+    /// <summary>
+    /// A precursor's M0 error in ppm (observed minus <paramref name="mz"/>), read as calibration labels its points: the peak
+    /// nearest <paramref name="mz"/> in the MS1 scan nearest <paramref name="rtMinutes"/>, if it lies within
+    /// <see cref="SearchPpm"/>; NaN otherwise.
+    /// </summary>
+    /// <param name="ms1">The run's MS1 scans in retention-time order, at least one.</param>
+    /// <param name="ms1Rts">Their retention times, in the same order.</param>
+    internal static double Ms1ErrorPpm(MsDataScan[] ms1, double[] ms1Rts, double rtMinutes, double mz) =>
+        Label(ms1[NearestIndex(ms1Rts, rtMinutes)], mz) is { } point ? point.RelativeMzError * 1e6 : double.NaN;
+
     /// <summary>The scan as recorded, with a different spectrum.</summary>
     private static MsDataScan WithSpectrum(MsDataScan scan, MzSpectrum spectrum) => new(
         spectrum, scan.OneBasedScanNumber, scan.MsnOrder, scan.IsCentroid, scan.Polarity, scan.RetentionTime, scan.ScanWindowRange,
         scan.ScanFilter, scan.MzAnalyzer, scan.TotalIonCurrent, scan.InjectionTime, scan.NoiseData, scan.NativeId, scan.SelectedIonMZ,
         scan.SelectedIonChargeStateGuess, scan.SelectedIonIntensity, scan.IsolationMz, scan.IsolationWidth, scan.DissociationType,
-        scan.OneBasedPrecursorScanNumber, scan.SelectedIonMonoisotopicGuessMz);
+        scan.OneBasedPrecursorScanNumber, scan.SelectedIonMonoisotopicGuessMz, scan.HcdEnergy, scan.ScanDescription, scan.CompensationVoltage,
+        scan.ChargeArray);
 
     private static MsDataScan Nearest(MsDataScan[] sorted, Func<MsDataScan, double> key, double value) =>
         sorted[NearestIndex(sorted.Select(key).ToArray(), value)];

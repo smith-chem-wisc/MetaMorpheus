@@ -2,6 +2,7 @@ using Chemistry;
 using EngineLayer.DatabaseLoading;
 using EngineLayer;
 using EngineLayer.FdrAnalysis;
+using EngineLayer.SpectrumMatch;
 using MassSpectrometry;
 using MzLibUtil;
 using NUnit.Framework;
@@ -123,7 +124,7 @@ namespace Test
 
         private static PostSearchAnalysisParameters Quantify(string outputFolder, List<string> mzmlPaths, List<SpectralMatch> psms,
             System.Action<SearchParameters> configure = null, bool scrubContaminants = false,
-            System.Action<List<EngineLayer.ProteinGroup>> afterProteinAnalysis = null)
+            System.Action<List<EngineLayer.ProteinGroup>> afterProteinAnalysis = null, bool writeTables = false)
         {
             var common = new CommonParameters(digestionParams: Digestion);
             PostSearchAnalysisParameters parameters = new()
@@ -160,6 +161,10 @@ namespace Test
             {
                 steps.Add("RemoveContaminantsFromQuantificationTables");
             }
+            if (writeTables)
+            {
+                steps.AddRange(new[] { "WriteFlashLFQResults", "WriteQuantificationMethods" });
+            }
             foreach (string step in steps)
             {
                 typeof(PostSearchAnalysisTask).GetMethod(step, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(task, null);
@@ -182,6 +187,57 @@ namespace Test
             }
             Directory.CreateDirectory(outputFolder);
             return outputFolder;
+        }
+
+        /// <summary>
+        /// A label-free search writes QuantificationMethods.md beside its tables, saying what it did, or why it did not
+        /// quantify; a search not asked to quantify writes none.
+        /// </summary>
+        [TestCase("quantified")]
+        [TestCase("normalization without a design")]
+        [TestCase("not asked")]
+        public static void TheSearchSaysHowItQuantified(string run)
+        {
+            string outputFolder = NewOutputFolder("QuantificationMethods_" + run.Replace(' ', '_'));
+            string mzmlPath = Path.Combine(outputFolder, "file.mzML");
+            var peptide = Peptide(Protein("ACMDMEKGGGR", "P1"), 1, 7, (3, OxidationOnM));
+            WriteMs1Fixture(mzmlPath, peptide);
+
+            try
+            {
+                Quantify(outputFolder, new List<string> { mzmlPath }, new List<SpectralMatch> { Psm(mzmlPath, 1, peptide) }, search =>
+                {
+                    search.Normalize = run == "normalization without a design";
+                    search.DoLabelFreeQuantification = run != "not asked";
+                }, writeTables: true);
+
+                string path = Path.Combine(outputFolder, QuantificationMethods.FileName);
+                if (run == "not asked")
+                {
+                    Assert.That(File.Exists(path), Is.False);
+                    return;
+                }
+                string text = File.ReadAllText(path);
+                Assert.That(File.ReadAllBytes(path).Take(3), Is.Not.EqualTo(new byte[] { 0xEF, 0xBB, 0xBF }), "no byte-order mark");
+                if (run == "quantified")
+                {
+                    Assert.That(File.Exists(Path.Combine(outputFolder, "AllQuantifiedPeptides.tsv")), Is.True);
+                    Assert.That(text, Does.Contain("## Label-free quantification"));
+                    Assert.That(text, Does.Contain("No `ExperimentalDesign.tsv`: the one spectra file is its own sample."));
+                    Assert.That(text, Does.Contain("1 target spectral match at pep q-value <= 0.01. Each names one peptide"));
+                    Assert.That(text, Does.Contain("at the peptide level: 1 peptide is."));
+                    Assert.That(text, Does.Contain("within 5 ppm"), "the search's quantification tolerance");
+                    Assert.That(text, Does.Contain("**Match-between-runs.** Off"));
+                }
+                else
+                {
+                    Assert.That(text, Does.Contain("**Not quantified.** Quantification was asked for and not done: normalization needs an ExperimentalDesign.tsv beside the spectra files, and there was none."));
+                }
+            }
+            finally
+            {
+                Directory.Delete(outputFolder, true);
+            }
         }
 
         /// <summary>
@@ -930,6 +986,161 @@ namespace Test
             {
                 Directory.Delete(outputFolder, true);
             }
+        }
+
+        /// <summary>
+        /// Protein FDR reads a site-ambiguous peptide's PEP off its best-scoring match, keyed by its site-free identity as
+        /// the peptide-level passes key it, not the lowest PEP of its repeats (review of #2983).
+        /// </summary>
+        [Test]
+        public static void ProteinFdrReadsASiteAmbiguousPeptidesPepOffItsBestScoringMatch()
+        {
+            var protein = Protein("GMHMK", "P1");
+            var onM2 = Peptide(protein, 1, 5, (2, OxidationOnM));
+            var onM4 = Peptide(protein, 1, 5, (4, OxidationOnM));
+            var best = ScoredPsm(50, "a.mzML", 1, onM2, onM4);
+            var repeat = ScoredPsm(20, "a.mzML", 2, onM2, onM4);
+            best.PsmFdrInfo.PEP = 0.01;
+            repeat.PsmFdrInfo.PEP = 0;
+            Assume.That(best.IsLocalizationAmbiguous && repeat.IsLocalizationAmbiguous);
+            var peptides = new HashSet<Omics.IBioPolymerWithSetMods> { onM2, onM4 };
+            var group = new ProteinGroup(new HashSet<Omics.IBioPolymer> { protein }, peptides, peptides);
+
+            var results = (ProteinScoringAndFdrResults)new ProteinScoringAndFdrEngine(new List<ProteinGroup> { group },
+                new List<SpectralMatch> { best, repeat }, noOneHitWonders: false, treatModPeptidesAsDifferentPeptides: false,
+                mergeIndistinguishableProteinGroups: false, new CommonParameters(digestionParams: Digestion),
+                new List<(string, CommonParameters)>(), new List<string>()).Run();
+            var scored = results.SortedAndScoredProteinGroups.Single();
+
+            Assume.That(scored.AllPsmsBelowOnePercentFDR, Has.Count.EqualTo(2), "both matches score the group");
+            Assert.That(scored.BestPeptidePEP, Is.EqualTo(0.01), "the best-scoring match's PEP, not the repeat's 0");
+        }
+
+        /// <summary>
+        /// Under a trained PEP, protein FDR ranks groups by their best peptide's PEP q-value. A site-ambiguous peptide's is
+        /// the one its site-free identity gets as one peptide beside the others
+        /// (<see cref="FdrAnalysisEngine.CalculateLocalizationAmbiguousPeptideQValues"/>), the value quantification holds it
+        /// to. The search's peptide-level FDR keys a peptide by its full sequence, so it collapses every site-ambiguous match
+        /// into one peptide and gives a value to the best-scoring match alone: a second identity kept FdrInfo's unset 2, and
+        /// its group ranked behind the decoy (review of #2983).
+        /// </summary>
+        [Test]
+        public static void ProteinFdrGivesEachSiteAmbiguousIdentityItsOwnPeptidePepQValue()
+        {
+            PeptideWithSetModifications[] OxidizedOnM2OrM4(Protein protein) =>
+                new[] { Peptide(protein, 1, 5, (2, OxidationOnM)), Peptide(protein, 1, 5, (4, OxidationOnM)) };
+            ProteinGroup Group(Protein protein, PeptideWithSetModifications[] peptides) =>
+                new(new HashSet<Omics.IBioPolymer> { protein }, new(peptides), new(peptides));
+            var p1 = Protein("GMHMK", "P1");
+            var p2 = Protein("AMEMR", "P2");
+            var p3 = new Protein("ACDEFK", "DECOY_P3", isDecoy: true);
+            var p1Peptides = OxidizedOnM2OrM4(p1);
+            var p2Peptides = OxidizedOnM2OrM4(p2);
+            var p3Peptides = new[] { Peptide(p3, 1, 6) };
+            var p1Match = ScoredPsm(30, "a.mzML", 1, p1Peptides);
+            var p2Match = ScoredPsm(50, "a.mzML", 2, p2Peptides);
+            var decoyMatch = ScoredPsm(40, "a.mzML", 3, p3Peptides);
+            var psms = new List<SpectralMatch> { p1Match, p2Match, decoyMatch };
+            Assume.That(p1Match.IsLocalizationAmbiguous && p2Match.IsLocalizationAmbiguous);
+            Assume.That(p1Match.GetSiteFreeIdentity(), Is.Not.EqualTo(p2Match.GetSiteFreeIdentity()), "two site-free identities");
+
+            // The search's FDR pass over a trained PEP, from unassigned peptide-level values. Every match passes the
+            // PSM-level cut, so the groups are judged by protein FDR alone.
+            (p2Match.PsmFdrInfo.PEP, p1Match.PsmFdrInfo.PEP, decoyMatch.PsmFdrInfo.PEP) = (0.01, 0.02, 0.03);
+            psms.ForEach(psm => psm.PeptideFdrInfo = new FdrInfo());
+            var common = new CommonParameters(digestionParams: Digestion, filterThreshold: 1);
+            new FdrAnalysisEngine(psms, 1, common, new List<(string, CommonParameters)>(), new List<string>(), doPEP: false).Run();
+            psms.ForEach(psm => psm.PsmFdrInfo.PepTrained = psm.PeptideFdrInfo.PepTrained = true);
+            Assume.That(p1Match.PeptideFdrInfo.PEP_QValue, Is.EqualTo(2), "the search's FDR gave P1's identity, the lower-scoring, no value");
+
+            var results = (ProteinScoringAndFdrResults)new ProteinScoringAndFdrEngine(
+                new List<ProteinGroup> { Group(p1, p1Peptides), Group(p2, p2Peptides), Group(p3, p3Peptides) },
+                psms, noOneHitWonders: false, treatModPeptidesAsDifferentPeptides: false, mergeIndistinguishableProteinGroups: false,
+                common, new List<(string, CommonParameters)>(), new List<string>()).Run();
+            var groups = results.SortedAndScoredProteinGroups.ToDictionary(g => g.ProteinGroupName);
+
+            // Ranked by PEP, the two identities and the decoy's peptide are three peptides: P2's, P1's, the decoy's. Each
+            // identity's PEP q-value is (0 decoys + 1) / 2 targets.
+            Assert.That(groups["P1"].BestPeptidePepQValue, Is.EqualTo(0.5), "its own identity's value, not the unset 2");
+            Assert.That(groups["P2"].BestPeptidePepQValue, Is.EqualTo(0.5));
+            Assert.That(groups["P1"].QValue, Is.EqualTo(0), "ranked ahead of the decoy");
+            Assert.That(p1Match.PeptideFdrInfo.PEP_QValue, Is.EqualTo(2), "the stored values, which the result files are written from, are put back");
+        }
+
+        /// <summary>
+        /// The per-file protein tables share one <see cref="PeptideFdrValues"/>. Each file must get the values it would get
+        /// from one of its own, a site-ambiguous identity's included, and the matches must be read for the first file only:
+        /// reading them again for every file made those tables cost files times matches.
+        /// </summary>
+        [Test]
+        public static void PeptideFdrValuesSharedByTheFilesEqualEachFilesOwnAndReadTheMatchesOnce()
+        {
+            var p1 = Protein("GMHMK", "P1");
+            var p2 = Protein("AMEMR", "P2");
+            var p3 = Protein("ACDEFK", "P3");
+            var p4 = new Protein("ACDEGK", "DECOY_P4", isDecoy: true);
+            PeptideWithSetModifications[] OxidizedOnM2OrM4(Protein protein) =>
+                new[] { Peptide(protein, 1, 5, (2, OxidationOnM)), Peptide(protein, 1, 5, (4, OxidationOnM)) };
+            var peptidesOf = new Dictionary<Protein, PeptideWithSetModifications[]>
+            {
+                [p1] = OxidizedOnM2OrM4(p1), [p2] = OxidizedOnM2OrM4(p2), [p3] = new[] { Peptide(p3, 1, 6) }, [p4] = new[] { Peptide(p4, 1, 6) }
+            };
+            // P3's peptide is in both files, and its best match is in b: a's table must still report b's PEP
+            var matches = new List<SpectralMatch>
+            {
+                ScoredPsm(30, "a.mzML", 1, peptidesOf[p1]), ScoredPsm(20, "a.mzML", 2, peptidesOf[p3]), ScoredPsm(40, "a.mzML", 3, peptidesOf[p4]),
+                ScoredPsm(50, "b.mzML", 1, peptidesOf[p2]), ScoredPsm(45, "b.mzML", 2, peptidesOf[p3])
+            };
+            double pep = 0.01;
+            foreach (var match in matches.OrderByDescending(m => m))
+            {
+                match.PsmFdrInfo.PEP = pep;
+                match.PeptideFdrInfo = new FdrInfo();
+                pep += 0.01;
+            }
+            var common = new CommonParameters(digestionParams: Digestion, filterThreshold: 1);
+            new FdrAnalysisEngine(matches, 1, common, new List<(string, CommonParameters)>(), new List<string>(), doPEP: false).Run();
+            matches.ForEach(m => m.PsmFdrInfo.PepTrained = m.PeptideFdrInfo.PepTrained = true);
+            // matches[0] is P1's, matches[4] P3's best. The PSM-level estimate differs, so reporting it instead would show
+            foreach (var match in new[] { matches[0], matches[4] })
+            {
+                match.PsmFdrInfo.EstimatedPep = 0.3;
+                match.PeptideFdrInfo.EstimatedPep = match == matches[0] ? 0.07 : 0.04;
+            }
+
+            int timesRead = 0;
+            IEnumerable<SpectralMatch> Counted()
+            {
+                timesRead++;
+                foreach (var match in matches)
+                    yield return match;
+            }
+            Dictionary<string, (double Pep, double PepQValue, double QValue, double? EstimatedPep)> GroupsOf(string file, PeptideFdrValues values)
+            {
+                var groups = peptidesOf.Select(p => new ProteinGroup(new HashSet<Omics.IBioPolymer> { p.Key }, new(p.Value), new(p.Value))).ToList();
+                var engine = new ProteinScoringAndFdrEngine(groups, matches.Where(m => m.FullFilePath == file).ToList(), noOneHitWonders: false,
+                    treatModPeptidesAsDifferentPeptides: false, mergeIndistinguishableProteinGroups: false, common,
+                    new List<(string, CommonParameters)>(), new List<string>(), labelPeptidesUniqueToOneGroup: false, peptideFdrValues: values);
+                Assume.That(engine.RankingFilter, Is.EqualTo(FilterType.PepQValue), "ranked by PEP, so the site-ambiguous values are read");
+                return ((ProteinScoringAndFdrResults)engine.Run()).SortedAndScoredProteinGroups
+                    .ToDictionary(g => g.ProteinGroupName, g => (g.BestPeptidePEP, g.BestPeptidePepQValue, g.QValue, g.BestPeptideEstimatedPEP));
+            }
+
+            var shared = new PeptideFdrValues(Counted());
+            var a = GroupsOf("a.mzML", shared);
+            int readsForTheFirstFile = timesRead;
+            var b = GroupsOf("b.mzML", shared);
+
+            Assert.That(readsForTheFirstFile, Is.GreaterThan(0));
+            Assert.That(timesRead, Is.EqualTo(readsForTheFirstFile), "the second file reads the values already built");
+            Assert.That(a.Keys, Is.EquivalentTo(new[] { "P1", "P3", "DECOY_P4" }));
+            Assert.That(b.Keys, Is.EquivalentTo(new[] { "P2", "P3" }));
+            Assert.That(a, Is.EquivalentTo(GroupsOf("a.mzML", new PeptideFdrValues(matches))));
+            Assert.That(b, Is.EquivalentTo(GroupsOf("b.mzML", new PeptideFdrValues(matches))));
+            Assert.That(a["P3"].Pep, Is.EqualTo(0.02), "P3's best match is in the other file");
+            Assert.That(a["P1"].PepQValue, Is.LessThan(1), "P1's identity has a value of its own, not the unset 2");
+            Assert.That(a["P1"].EstimatedPep, Is.EqualTo(0.07), "and keeps the stored peptide-level estimate beside it");
+            Assert.That(a["P3"].EstimatedPep, Is.EqualTo(0.04), "read off its best match, in the other file");
         }
     }
 }

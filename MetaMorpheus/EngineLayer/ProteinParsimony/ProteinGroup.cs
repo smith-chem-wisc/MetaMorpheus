@@ -133,10 +133,25 @@ namespace EngineLayer
         #region MetaMorpheus-Specific Properties
 
         /// <summary>
-        /// The minimum Posterior Error Probability (PEP) among all PSMs in <see cref="AllPsmsBelowOnePercentFDR"/>.
-        /// Lower values indicate higher confidence. Populated during protein FDR and used for PEP-based ranking.
+        /// The minimum Posterior Error Probability (PEP) over the peptides of the PSMs in <see cref="AllPsmsBelowOnePercentFDR"/>,
+        /// each peptide's PEP being its best-scoring match's, the match PEP trains on.
+        /// Lower values indicate higher confidence. Populated during protein FDR.
         /// </summary>
         public double BestPeptidePEP { get; set; }
+
+        /// <summary>
+        /// The lowest peptide-level PEP q-value over the same peptides, each read off the same match. Populated during
+        /// protein FDR; under the PEP q-value filter the groups are ranked by it.
+        /// </summary>
+        public double BestPeptidePepQValue { get; set; }
+
+        /// <summary>
+        /// The lowest peptide-level estimated PEP (<see cref="FdrAnalysis.FdrInfo.EstimatedPep"/>) over the same peptides,
+        /// each read off the same match; the lowest PSM-level one when no peptide has an estimate (every match is
+        /// ambiguous, say); null when nothing was estimated. The "Best Peptide PEP" column reports it; ranking keeps using
+        /// <see cref="BestPeptidePEP"/> and <see cref="BestPeptidePepQValue"/>.
+        /// </summary>
+        public double? BestPeptideEstimatedPEP { get; set; }
 
         /// <summary>
         /// True when FlashLFQ returned results for this run. Gates the IntensityOccupancy columns in both
@@ -467,8 +482,8 @@ namespace EngineLayer
             sb.Append(BestPeptideQValue);
             sb.Append("\t");
 
-            // best peptide PEP
-            sb.Append(BestPeptidePEP);
+            // best peptide PEP: the estimated one where it exists (see BestPeptideEstimatedPEP)
+            sb.Append(BestPeptideEstimatedPEP ?? BestPeptidePEP);
 
             return sb.ToString();
         }

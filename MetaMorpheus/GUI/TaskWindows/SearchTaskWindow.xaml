@@ -5,6 +5,7 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:MetaMorpheusGUI"
         xmlns:guiFunctions="clr-namespace:GuiFunctions;assembly=GuiFunctions"
+        xmlns:taskLayer="clr-namespace:TaskLayer;assembly=TaskLayer"
         mc:Ignorable="d"
         KeyDown="KeyPressed"
         Title="Search Task" Width="750" Height="725" d:DesignHeight="1500"
@@ -266,39 +267,8 @@
                                     </local:IntegerTexBoxControl>
                                 </StackPanel>
 
-                                <!-- Q-Value Filter -->
-                                <StackPanel Orientation="Horizontal" Margin="5 5 5 0" Grid.Column="0" Grid.Row="5">
-                                    <Label x:Name="QValueThreshold" Content="Q-Value Notch Threshold:" Width="150" />
-                                    <local:DoubleTextBoxControl x:Name="QValueThresholdTextBox"  Width="45"
-                                             ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500"
-                                             IsEnabled="{Binding ElementName=PepQValueThresholdCheckbox, Path=IsChecked, Converter={StaticResource InvertedBooleanConverter}}">
-                                        <TextBox.ToolTip>
-                                            <TextBlock>
-                                                   The identification filter, unless the PEP box is ticked: the maximum q-value notch of a match or peptide,
-                                                <LineBreak />
-                                                   used everywhere: the results tables, protein inference and FDR, quantification, the spectral library and every count.
-                                            </TextBlock>
-                                        </TextBox.ToolTip>
-                                    </local:DoubleTextBoxControl>
-                                </StackPanel>
-
-                                <!-- PEP Q-Value Filter -->
-                                <StackPanel Orientation="Horizontal" Margin="5 5 5 0" Grid.Column="1" Grid.Row="5">
-                                    <!-- pep 1-value button -->
-                                    <CheckBox x:Name="PepQValueThresholdCheckbox" Content="PEP Q-Value Threshold:" 
-                                                 IsChecked="False" Margin="5,5,2,0" />
-                                    <local:DoubleTextBoxControl x:Name="PepQValueThresholdTextBox"
-                                             IsEnabled="{Binding IsChecked, ElementName=PepQValueThresholdCheckbox}" Width="45"
-                                             Height="23" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
-                                        <TextBox.ToolTip>
-                                            <TextBlock>
-                                                    Ticked, the identification filter is the PEP q-value: the maximum PEP q-value of a match or peptide, used everywhere.
-                                                    <LineBreak />
-                                                    A match whose PEP could not be trained is judged by its q-value notch at this threshold instead, and the search says so.
-                                            </TextBlock>
-                                        </TextBox.ToolTip>
-                                    </local:DoubleTextBoxControl>
-                                </StackPanel>
+                                <local:IdentificationFilterControl x:Name="IdentificationFilterControl" Margin="5 5 5 0" Grid.Column="0" Grid.Row="5" Grid.ColumnSpan="2"
+                                    TaskNote="A match whose PEP could not be trained is judged by its q-value notch at the same threshold, and the search says so." />
 
                                 <!-- Max Threads -->
                                 <StackPanel Grid.Column="1" Grid.Row="6" Margin="5 5 5 0" Orientation="Horizontal">
@@ -348,7 +318,8 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Margin="5 0 5 0">
                                     <Label Content="Fixed:" />
-                                    <TreeView x:Name="FixedModsTreeView" ItemsSource="{Binding}" DataContext="{x:Type guiFunctions:ModTypeForTreeViewModel}" Height="118">
+                                    <TreeView x:Name="FixedModsTreeView" ItemsSource="{Binding}" DataContext="{x:Type guiFunctions:ModTypeForTreeViewModel}" Height="118"
+                                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Standard" VirtualizingPanel.ScrollUnit="Pixel">
                                         <TreeView.Resources>
                                             <HierarchicalDataTemplate DataType="{x:Type guiFunctions:ModTypeForTreeViewModel}" ItemsSource="{Binding Children}">
                                                 <StackPanel Orientation="Horizontal" Background="{Binding Background}">
@@ -377,7 +348,8 @@
                                             </TextBlock>
                                         </Label.ToolTip>
                                     </Label>
-                                    <TreeView x:Name="VariableModsTreeView" ItemsSource="{Binding}" DataContext="{x:Type guiFunctions:ModTypeForTreeViewModel}" Height="118">
+                                    <TreeView x:Name="VariableModsTreeView" ItemsSource="{Binding}" DataContext="{x:Type guiFunctions:ModTypeForTreeViewModel}" Height="118"
+                                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Standard" VirtualizingPanel.ScrollUnit="Pixel">
                                         <TreeView.Resources>
                                             <HierarchicalDataTemplate DataType="{x:Type guiFunctions:ModTypeForTreeViewModel}" ItemsSource="{Binding Children}">
                                                 <StackPanel Orientation="Horizontal" Background="{Binding Background}">
@@ -713,6 +685,22 @@
                                     </CheckBox.ToolTip>
                                 </CheckBox>
                                 <CheckBox x:Name="WriteSpectralLibraryCheckBox" Content="Write spectral library" />
+                                <StackPanel Orientation="Horizontal" Margin="20,0,0,0" IsEnabled="{Binding IsChecked, ElementName=WriteSpectralLibraryCheckBox}">
+                                    <Label Content="Format:" />
+                                    <ComboBox x:Name="SpectralLibraryFormatComboBox" SelectedValuePath="Tag" VerticalAlignment="Center" MinWidth="90"
+                                              ToolTip="An .msl library is smaller and faster to open, and is the format the DIA library search and 'Update spectral library' work with. Other programs read .msp.">
+                                        <ComboBoxItem Content=".msp" Tag="{x:Static taskLayer:SpectralLibraryFormat.Msp}" />
+                                        <ComboBoxItem Content=".msl" Tag="{x:Static taskLayer:SpectralLibraryFormat.Msl}" />
+                                        <ComboBoxItem Content="both" Tag="{x:Static taskLayer:SpectralLibraryFormat.MspAndMsl}" />
+                                    </ComboBox>
+                                    <Label Content="Retention times:" Margin="10,0,0,0" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}" />
+                                    <ComboBox x:Name="SpectralLibraryRetentionTimeComboBox" SelectedValuePath="Tag" VerticalAlignment="Center" MinWidth="150"
+                                              Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}"
+                                              ToolTip="Experimental: each spectrum's scan time, in minutes. It holds only for the run the spectrum came from. Biognosys iRT: each measured time converted to the iRT scale of the Biognosys kit, so times from different runs compare, and a DIA library search can use them. It runs on this computer, and the kit does not have to be in the samples. A peptide without a trustworthy measured time is given none.">
+                                        <ComboBoxItem Content="experimental (minutes)" Tag="{x:Static taskLayer:SpectralLibraryRetentionTime.Experimental}" />
+                                        <ComboBoxItem Content="Biognosys iRT" Tag="{x:Static taskLayer:SpectralLibraryRetentionTime.BiognosysIrt}" />
+                                    </ComboBox>
+                                </StackPanel>
                                 <CheckBox x:Name="UpdateSpectralLibraryCheckBox" Content="Update spectral library" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}" />
                                 <CheckBox x:Name="CompressIndividualResultsCheckBox" Content="Compress individual file results" IsEnabled="{Binding IsChecked, ElementName=WriteIndividualResultsCheckBox}"/>
                                 <CheckBox x:Name="WriteTargetDecoyFastaCheckBox" Content="Write target-decoy FASTA file">
@@ -771,20 +759,20 @@
                                     <GroupBox Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
                                         <GroupBox.Header>
                                             <Binding Converter="{StaticResource ProteinRnaTerminologyConverter}" 
-                                                     ConverterParameter="Add Protein Truncation and Proteolysis Products"/>
+                                                     ConverterParameter="Truncation Search"/>
                                         </GroupBox.Header>
                                         <StackPanel>
                                             <StackPanel Orientation="Horizontal" Margin="10,5,5,5">
-                                                <CheckBox x:Name="AddTruncationsCheckBox" IsChecked="False" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500" Checked="AddTruncationsCheckBox_Checked">
+                                                <CheckBox x:Name="AddTruncationsCheckBox" IsChecked="False" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
                                                     <CheckBox.Content>
                                                         <Binding Converter="{StaticResource ProteinRnaTerminologyConverter}"
-                                                                 ConverterParameter="Add Protein Truncation and Proteolysis Products. Automatically sets initiator methionine to retain."/>
+                                                                 ConverterParameter="Search for N- and C-terminally truncated forms of the identified proteins"/>
                                                     </CheckBox.Content>
                                                     <CheckBox.ToolTip>
                                                         <ToolTip>
                                                             <ToolTip.Content>
                                                                 <Binding Converter="{StaticResource ProteinRnaTerminologyConverter}"
-                                                                         ConverterParameter="Enables search of protein and proteolysis products with terminal degration from either terminus of up to 5 amino acids including any PTMs."/>
+                                                                         ConverterParameter="After the search, re-searches the MS2 scans for truncations, from either terminus, of the proteins this search identified, keeping their PTMs. Writes AllTruncatedPSMs.psmtsv and AllTruncatedProteoforms.psmtsv beside the search results."/>
                                                             </ToolTip.Content>
                                                         </ToolTip>
                                                     </CheckBox.ToolTip>
@@ -1040,6 +1028,34 @@
                                                     </TextBlock>
                                                 </RadioButton.ToolTip>
                                             </RadioButton>
+                                            <CheckBox x:Name="CheckBoxRespectCleavageBlockingModifications" Content="Respect cleavage-blocking modifications" Margin="5 1 1 1" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500"
+                                                      Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
+                                                <CheckBox.ToolTip>
+                                                    <TextBlock>
+                                                    Some modifications stop a protease cutting beside them: trypsin does not cut after an acetylated or ubiquitinated (GG) lysine, or after a citrullinated arginine.
+                                                    <LineBreak />
+                                                    Checked: a peptide ending in such a modified residue is not generated, and the longer peptide reading through that site does not count it as a missed cleavage. This applies to variable modifications and to modifications annotated in the database.
+                                                    <LineBreak />
+                                                    Unchecked: the protease cuts there whatever the residue carries.
+                                                    <LineBreak />
+                                                    No effect on fixed modifications, or on semi-specific and non-specific searches.
+                                                    </TextBlock>
+                                                </CheckBox.ToolTip>
+                                            </CheckBox>
+                                            <CheckBox x:Name="CheckBoxRespectCleavagePromotingModifications" Content="Respect cleavage-promoting modifications" Margin="5 1 1 1" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500"
+                                                      Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
+                                                <CheckBox.ToolTip>
+                                                    <TextBlock>
+                                                    Some proteases cut only beside a modified residue: StcE, for example, needs an O-glycan two residues before the cut.
+                                                    <LineBreak />
+                                                    Checked: such a protease cuts only where the search can place that modification (a variable modification, or one annotated in the database).
+                                                    <LineBreak />
+                                                    Unchecked: it cuts wherever its sequence motif matches, as if the modification were always there.
+                                                    <LineBreak />
+                                                    No effect on other proteases, or on semi-specific and non-specific searches.
+                                                    </TextBlock>
+                                                </CheckBox.ToolTip>
+                                            </CheckBox>
                                             <StackPanel Orientation="Horizontal" Margin="2">
                                                 <Label x:Name="maxModificationIsoformsLabel" Content="Max Modification Isoforms:" Width="250" />
                                                 <local:IntegerTexBoxControl x:Name="maxModificationIsoformsTextBox" Width="45" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">

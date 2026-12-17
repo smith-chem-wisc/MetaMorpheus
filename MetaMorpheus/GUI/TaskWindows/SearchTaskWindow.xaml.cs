@@ -39,13 +39,14 @@ namespace MetaMorpheusGUI
         private readonly ObservableCollection<ModTypeForLoc> LocalizeModTypeForTreeViewObservableCollection = new ObservableCollection<ModTypeForLoc>();
         private readonly ObservableCollection<ModTypeForGrid> ModSelectionGridItems = new ObservableCollection<ModTypeForGrid>();
         private readonly ObservableCollection<SilacInfoForDataGrid> StaticSilacLabelsObservableCollection = new ObservableCollection<SilacInfoForDataGrid>();
-        private bool AutomaticallyAskAndOrUpdateParametersBasedOnProtease = true;
+        private bool AutomaticallyAskAndOrUpdateParametersBasedOnProtease = true; // false only while the constructor shows the task's own settings
         private CustomFragmentationWindow CustomFragmentationWindow;
         private MassDifferenceAcceptorSelectionViewModel _massDifferenceAcceptorViewModel;
         private FragmentationParamsViewModel _fragmentationParamsViewModel;
         private RnaTerminalCapsViewModel _rnaTerminalCapsViewModel;
         private string _defaultMultiplexType = "TMT10";
         private DeconHostViewModel DeconHostViewModel;
+        private bool _loadedSemiSpecificClassicOrModern; // read on load: a save that stops half way has already changed TheTask's SearchType
 
         internal SearchTask TheTask { get; private set; }
 
@@ -280,12 +281,15 @@ namespace MetaMorpheusGUI
                 }
 
                 CheckBoxQuantifyUnlabeledForSilac.IsChecked = digestionParams.GeneratehUnlabeledProteinsForSilac;
+                CheckBoxRespectCleavageBlockingModifications.IsChecked = digestionParams.RespectCleavageBlockingModifications;
+                CheckBoxRespectCleavagePromotingModifications.IsChecked = digestionParams.RespectCleavagePromotingModifications;
                 InitiatorMethionineBehaviorComboBox.SelectedIndex = (int)digestionParams.InitiatorMethionineBehavior;
             }
             else
             {
                 ProteaseComboBox.SelectedItem = task.CommonParameters.DigestionParams.DigestionAgent;
             }
+            _loadedSemiSpecificClassicOrModern = TaskWindowSearchMode.IsSemiSpecificClassicOrModern(task);
             ClassicSearchRadioButton.IsChecked = task.SearchParameters.SearchType == SearchType.Classic;
             ModernSearchRadioButton.IsChecked = task.SearchParameters.SearchType == SearchType.Modern;
             
@@ -352,8 +356,6 @@ namespace MetaMorpheusGUI
             MaxHeterozygousVariantsTextBox.Text = task.CommonParameters.MaxHeterozygousVariants.ToString(CultureInfo.InvariantCulture);
             CustomFragmentationWindow = new CustomFragmentationWindow(task.CommonParameters.CustomIons);
 
-            QValueThresholdTextBox.Text = TaskWindowIdentificationFilter.QValueThresholdText(task.CommonParameters);
-
             // A task still at the bottom-up default starts from the default for its search type
             double pepTrainingQ = task.CommonParameters.QValueCutoffForPepCalculation;
             if (pepTrainingQ == PepAnalysisEngine.DefaultQValueCutoffForPepCalculation(false, false))
@@ -363,10 +365,9 @@ namespace MetaMorpheusGUI
             }
             PepTrainingQValueTextBox.Text = pepTrainingQ.ToString(CultureInfo.InvariantCulture);
 
-            // The box is the identification filter: ticked, the PEP q-value; unticked, the q-value notch. A task saved before
-            // the filter was named, with the old PEP box ticked, loads as the PEP q-value and shows the box ticked.
-            PepQValueThresholdCheckbox.IsChecked = TaskWindowIdentificationFilter.PepBoxTicked(task.CommonParameters);
-            PepQValueThresholdTextBox.Text = TaskWindowIdentificationFilter.PepQValueThresholdText(task.CommonParameters);
+            // The identification filter and its threshold; a task at the bottom-up default with a top-down protease, or in RNA
+            // mode, shows the default for its search type
+            IdentificationFilterControl.Load(task.CommonParameters, GuiGlobalParamsViewModel.Instance.IsRnaMode);
 
             OutputFileNameTextBox.Text = task.CommonParameters.TaskDescriptor;
             CkbMzId.IsChecked = task.SearchParameters.WriteMzId;
@@ -377,6 +378,8 @@ namespace MetaMorpheusGUI
             WriteContaminantCheckBox.IsChecked = task.SearchParameters.WriteContaminants;
             WriteIndividualResultsCheckBox.IsChecked = task.SearchParameters.WriteIndividualFiles;
             WriteSpectralLibraryCheckBox.IsChecked = task.SearchParameters.WriteSpectralLibrary;
+            SpectralLibraryFormatComboBox.SelectedValue = task.SearchParameters.SpectralLibraryFormat;
+            SpectralLibraryRetentionTimeComboBox.SelectedValue = task.SearchParameters.SpectralLibraryRetentionTime;
             UpdateSpectralLibraryCheckBox.IsChecked = task.SearchParameters.UpdateSpectralLibrary;
             CompressIndividualResultsCheckBox.IsChecked = task.SearchParameters.CompressIndividualFiles;
             IncludeMotifInModNamesCheckBox.IsChecked = task.SearchParameters.IncludeModMotifInMzid;
@@ -498,9 +501,8 @@ namespace MetaMorpheusGUI
                 NumberOfWindowsTextBox.Text, 
                 NumberOfDatabaseSearchesTextBox.Text, 
                 MaxModNumTextBox.Text,
-                _fragmentationParamsViewModel.MaxFragmentMassDa.ToString(), 
-                QValueThresholdTextBox.Text, 
-                PepQValueThresholdTextBox.Text,
+                _fragmentationParamsViewModel.MaxFragmentMassDa.ToString(),
+                IdentificationFilterControl.ThresholdText,
                 _fragmentationParamsViewModel.GenerateInternalIons ? _fragmentationParamsViewModel.MinInternalIonLength.ToString() : null))
             {
                 return;
@@ -562,8 +564,10 @@ namespace MetaMorpheusGUI
                     protease.Name, maxMissedCleavages, minPeptideLengthValue, maxPeptideLengthValue, maxModificationIsoformsValue,
                     maxModsForPeptides: maxModsForPeptideValue,
                     initiatorMethionineBehavior: initiatorMethionineBehavior,
-                    searchMode: (searchModeType, fragmentationTerminus),
-                    generateUnlabeledProteinsForSilac: CheckBoxQuantifyUnlabeledForSilac.IsChecked.Value);
+                    searchMode: (TaskWindowSearchMode.ForSearchTypeChoice(searchModeType, _loadedSemiSpecificClassicOrModern, protease), fragmentationTerminus),
+                    generateUnlabeledProteinsForSilac: CheckBoxQuantifyUnlabeledForSilac.IsChecked.Value,
+                    respectCleavageBlockingModifications: CheckBoxRespectCleavageBlockingModifications.IsChecked.Value,
+                    respectCleavagePromotingModifications: CheckBoxRespectCleavagePromotingModifications.IsChecked.Value);
             }
                 
 
@@ -655,8 +659,7 @@ namespace MetaMorpheusGUI
             else if (Prosit2020iRTTMTRadioButton.IsChecked == true) rtPredictorModelName = RTPredictorNames.Prosit2020iRTTMT;
             else rtPredictorModelName = RTPredictorNames.Chronologer; // default
 
-            var savedFilter = TaskWindowIdentificationFilter.ForSave(PepQValueThresholdCheckbox.IsChecked.Value,
-                QValueThresholdTextBox.Text, PepQValueThresholdTextBox.Text);
+            var savedFilter = IdentificationFilterControl.ForSave();
 
             CommonParameters commonParamsToSave = new CommonParameters(
                 taskDescriptor: OutputFileNameTextBox.Text != "" ? OutputFileNameTextBox.Text : "SearchTask",
@@ -665,9 +668,8 @@ namespace MetaMorpheusGUI
                 totalPartitions: int.Parse(NumberOfDatabaseSearchesTextBox.Text, CultureInfo.InvariantCulture),
                 doPrecursorDeconvolution: doPrecursorDeconvolution,
                 useProvidedPrecursorInfo: useProvidedPrecursorInfo,
-                qValueThreshold: savedFilter.QValueThreshold,
-                pepQValueThreshold: savedFilter.PepQValueThreshold,
                 identificationFilter: savedFilter.IdentificationFilter,
+                filterThreshold: savedFilter.FilterThreshold,
                 qValueCutoffForPepCalculation: double.Parse(PepTrainingQValueTextBox.Text, CultureInfo.InvariantCulture),
                 scoreCutoff: double.Parse(MinScoreAllowed.Text, CultureInfo.InvariantCulture),
                 listOfModsFixed: listOfModsFixed,
@@ -737,6 +739,8 @@ namespace MetaMorpheusGUI
             TheTask.SearchParameters.WriteContaminants = WriteContaminantCheckBox.IsChecked.Value;
             TheTask.SearchParameters.WriteIndividualFiles = WriteIndividualResultsCheckBox.IsChecked.Value;
             TheTask.SearchParameters.WriteSpectralLibrary = WriteSpectralLibraryCheckBox.IsChecked.Value;
+            TheTask.SearchParameters.SpectralLibraryFormat = (SpectralLibraryFormat)SpectralLibraryFormatComboBox.SelectedValue;
+            TheTask.SearchParameters.SpectralLibraryRetentionTime = (SpectralLibraryRetentionTime)SpectralLibraryRetentionTimeComboBox.SelectedValue;
             TheTask.SearchParameters.UpdateSpectralLibrary = UpdateSpectralLibraryCheckBox.IsChecked.Value;
             TheTask.SearchParameters.CompressIndividualFiles = CompressIndividualResultsCheckBox.IsChecked.Value;
             TheTask.SearchParameters.IncludeModMotifInMzid = IncludeMotifInModNamesCheckBox.IsChecked.Value;
@@ -906,6 +910,11 @@ namespace MetaMorpheusGUI
 
         private void NonSpecificUsingNonSpecific(object sender, RoutedEventArgs e)
         {
+            if (!AutomaticallyAskAndOrUpdateParametersBasedOnProtease)
+            {
+                return; // opening a task: show its own settings, not this search type's defaults
+            }
+
             if (NonSpecificSearchRadioButton.IsChecked.Value)
             {
                 ProteaseComboBox.SelectedItem = ProteaseDictionary.Dictionary["non-specific"];
@@ -962,6 +971,7 @@ namespace MetaMorpheusGUI
                         {
                             PepTrainingQValueTextBox.Text = PepAnalysisEngine.DefaultQValueCutoffForPepCalculation(isRnaMode, true)
                                 .ToString(CultureInfo.InvariantCulture);
+                            IdentificationFilterControl.UseTopDownRecommended(isRnaMode);
                             DeconHostViewModel.DoPrecursorDeconvolution = true;
                             DeconHostViewModel.UseProvidedPrecursors = false;
                             if (isRnaMode)
@@ -1027,6 +1037,13 @@ namespace MetaMorpheusGUI
                     default:
                         break;
                 }
+
+                if (TaskWindowCleavagePromoting.RecommendTickingTheBox((DigestionAgent)ProteaseComboBox.SelectedItem,
+                        CheckBoxRespectCleavagePromotingModifications.IsChecked == true, GetSearchModeType())
+                    && UpdateGUISettings.UseOGlycoproteaseRecommendedSettings())
+                {
+                    CheckBoxRespectCleavagePromotingModifications.IsChecked = true;
+                }
             }
         }
 
@@ -1059,7 +1076,8 @@ namespace MetaMorpheusGUI
                 }
             }
 
-            if (!ClassicSearchRadioButton.IsChecked.Value && MaxPeptideLengthTextBox.Text.Length != 0)
+            if (AutomaticallyAskAndOrUpdateParametersBasedOnProtease // not while opening a task, whose own MaxFragmentSize is shown
+                && !ClassicSearchRadioButton.IsChecked.Value && MaxPeptideLengthTextBox.Text.Length != 0)
             {
                 //trim maxFragmentMass to reduce index size ( reduces index size on disc and makes reading/writing faster)
                 int maxLength = Convert.ToInt32(MaxPeptideLengthTextBox.Text);
@@ -1072,6 +1090,11 @@ namespace MetaMorpheusGUI
 
         private void SemiSpecificUpdate(object sender, RoutedEventArgs e)
         {
+            if (!AutomaticallyAskAndOrUpdateParametersBasedOnProtease)
+            {
+                return; // opening a task: show its own settings, not this search type's defaults
+            }
+
             _fragmentationParamsViewModel.GenerateComplementaryIons = SemiSpecificSearchRadioButton.IsChecked.Value;
             if (SemiSpecificSearchRadioButton.IsChecked.Value)
             {
@@ -1224,7 +1247,7 @@ namespace MetaMorpheusGUI
                 {
                     searchModeType = CleavageSpecificity.None; //prevents an accidental semi attempt of a non-specific protease
 
-                    if (_fragmentationParamsViewModel.LeftSideFragmentIons)
+                    if (_fragmentationParamsViewModel.RightSideFragmentIons)
                     {
                         Protease singleC = ProteaseDictionary.Dictionary["singleC"];
                         ProteaseComboBox.SelectedItem = singleC;
@@ -1240,14 +1263,7 @@ namespace MetaMorpheusGUI
                     MessageBox.Show("Warning: Complementary ions are strongly recommended when using this algorithm.");
                 }
                 //only use N or C termini, not both
-                if (_fragmentationParamsViewModel.LeftSideFragmentIons)
-                {
-                    _fragmentationParamsViewModel.RightSideFragmentIons = false;
-                }
-                else
-                {
-                    _fragmentationParamsViewModel.LeftSideFragmentIons = true;
-                }
+                _fragmentationParamsViewModel.KeepOneIonSeries();
             }
         }
 
@@ -1418,19 +1434,6 @@ namespace MetaMorpheusGUI
             SaveButton_Click(sender, e);
             var prefix = GuiGlobalParamsViewModel.Instance.IsRnaMode ? "Rna" : "";
             Toml.WriteFile(TheTask, Path.Combine(GlobalVariables.DataDir, "DefaultParameters", $"{prefix}SearchTaskDefault.toml"), MetaMorpheusTask.tomlConfig);
-        }
-
-        /// <summary>
-        /// Retained/Lost Methionine is best handled through truncation search when truncation search is selected.
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
-        private void AddTruncationsCheckBox_Checked(object sender, RoutedEventArgs e)
-        {
-            if (AddTruncationsCheckBox.IsChecked.Value)
-            {
-                InitiatorMethionineBehaviorComboBox.SelectedIndex = (int)InitiatorMethionineBehavior.Retain;
-            }
         }
     }
 

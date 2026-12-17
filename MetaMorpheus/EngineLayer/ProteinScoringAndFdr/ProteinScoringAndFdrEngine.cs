@@ -1,4 +1,5 @@
-﻿using EngineLayer.SpectrumMatch;
+﻿using EngineLayer.FdrAnalysis;
+using EngineLayer.SpectrumMatch;
 using System.Collections.Generic;
 using System.Linq;
 using Omics;
@@ -8,6 +9,7 @@ namespace EngineLayer
     public class ProteinScoringAndFdrEngine : MetaMorpheusEngine
     {
         private readonly IList<SpectralMatch> _FilteredPsms;
+        private readonly PeptideFdrValues _peptideFdrValues;
         private readonly bool NoOneHitWonders;
         private readonly bool TreatModPeptidesAsDifferentPeptides;
         private readonly bool MergeIndistinguishableProteinGroups;
@@ -16,18 +18,54 @@ namespace EngineLayer
         private readonly HashSet<string> _decoyIdentifiers;
         private readonly FilterType _filterType;
         private readonly double _filterThreshold;
+        private readonly bool _psmsAlreadyFiltered;
         private readonly bool _rankByPep;
 
+        /// <summary>
+        /// Whether protein FDR ranks groups by their best peptide's q-value or by its PEP.
+        /// </summary>
+        public FilterType FilterType => _filterType;
+
+        /// <summary>
+        /// The value protein FDR actually ranked groups by: <see cref="FilterType.PepQValue"/> (best peptide PEP) when PEP
+        /// was trained for every match that scored them, otherwise <see cref="FilterType.QValueNotch"/> (best peptide
+        /// q-value notch), which the PEP q-value filter falls back to.
+        /// </summary>
+        public FilterType RankingFilter => _rankByPep ? FilterType.PepQValue : FilterType.QValueNotch;
+
+        /// <summary>
+        /// Takes every PSM from the search; the engine scores groups with those passing the search's identification
+        /// filter at its threshold (<see cref="CommonParameters.IdentificationFilter"/>, <see cref="CommonParameters.FilterThreshold"/>).
+        /// </summary>
         /// <param name="labelPeptidesUniqueToOneGroup">
         /// True for the search's own call: after FDR, label each group's peptides unique or shared among the groups it
         /// returns. False for a per-file call, whose groups are subsets of the search's and already carry its labels
         /// (see <see cref="ProteinGroup.ConstructSubsetProteinGroup"/>), so the per-file tables agree with the combined one.
         /// </param>
+        /// <param name="peptideFdrValues">
+        /// Each peptide's PEP and its peptide-level PEP q-value and estimated PEP, off its best-scoring match; null for those
+        /// of the matches that score the groups. A per-file call passes the whole search's: the search's peptide-level FDR
+        /// gave its values to the peptide's best-scoring match in the whole search, which another file can hold. One object
+        /// serves every file.
+        /// </param>
         public ProteinScoringAndFdrEngine(List<ProteinGroup> proteinGroups, IList<SpectralMatch> filteredPsms, bool noOneHitWonders, bool treatModPeptidesAsDifferentPeptides, bool mergeIndistinguishableProteinGroups,
             CommonParameters commonParameters, List<(string fileName, CommonParameters fileSpecificParameters)> fileSpecificParameters, List<string> nestedIds,
-            bool labelPeptidesUniqueToOneGroup = true) : base(commonParameters, fileSpecificParameters, nestedIds)
+            bool labelPeptidesUniqueToOneGroup = true, PeptideFdrValues peptideFdrValues = null)
+            : this(proteinGroups, filteredPsms, psmsAlreadyFiltered: false, noOneHitWonders, treatModPeptidesAsDifferentPeptides, mergeIndistinguishableProteinGroups,
+                commonParameters, fileSpecificParameters, nestedIds, labelPeptidesUniqueToOneGroup, peptideFdrValues) { }
+
+        /// <summary>
+        /// When <paramref name="psmsAlreadyFiltered"/> is true, <paramref name="psms"/> are scored as-is with no q-value
+        /// filtering. Parallel search relies on this to score every baseline PSM, since it aligns transient FDR to the
+        /// baseline rather than recalculating it.
+        /// </summary>
+        public ProteinScoringAndFdrEngine(List<ProteinGroup> proteinGroups, IList<SpectralMatch> psms, bool psmsAlreadyFiltered, bool noOneHitWonders, bool treatModPeptidesAsDifferentPeptides, bool mergeIndistinguishableProteinGroups,
+            CommonParameters commonParameters, List<(string fileName, CommonParameters fileSpecificParameters)> fileSpecificParameters, List<string> nestedIds,
+            bool labelPeptidesUniqueToOneGroup = true, PeptideFdrValues peptideFdrValues = null) : base(commonParameters, fileSpecificParameters, nestedIds)
         {
-            _FilteredPsms = filteredPsms;
+            _FilteredPsms = psms;
+            _peptideFdrValues = peptideFdrValues ?? new PeptideFdrValues(psms);
+            _psmsAlreadyFiltered = psmsAlreadyFiltered;
             ProteinGroups = proteinGroups;
             NoOneHitWonders = noOneHitWonders;
             TreatModPeptidesAsDifferentPeptides = treatModPeptidesAsDifferentPeptides;
@@ -37,13 +75,13 @@ namespace EngineLayer
 
             // The search's identification filter decides which matches score the groups, and how the groups are ranked
             _filterType = CommonParameters.IdentificationFilter;
-            _filterThreshold = FilteredPsms.Threshold(CommonParameters, _filterType);
+            _filterThreshold = CommonParameters.FilterThreshold;
 
             // Ranked by PEP only when PEP was trained for every match that scores them: an untrained match's PEP is not a
             // PEP, so a group it scored would be ranked on nothing. Otherwise by the q-value notch, which the PEP q-value
             // filter falls back to.
             _rankByPep = _filterType == FilterType.PepQValue
-                && filteredPsms.Where(psm => FilteredPsms.Passes(psm, peptideLevel: false, _filterType, _filterThreshold))
+                && psms.Where(psm => FilteredPsms.Passes(psm, peptideLevel: false, _filterType, _filterThreshold))
                     .All(psm => psm.PsmFdrInfo.PepTrained);
         }
 
@@ -85,7 +123,10 @@ namespace EngineLayer
         /// protease: FlashLFQ and the isobaric engine key a peptide on its sequence alone, so they treat that sequence as
         /// shared between the two groups.
         /// </remarks>
-        internal static void LabelPeptidesUniqueToOneGroup(List<ProteinGroup> proteinGroups, bool treatModPeptidesAsDifferentPeptides)
+        /// <param name="groupsToLabel">The groups whose labels are set; null for all of <paramref name="proteinGroups"/>.
+        /// Either way a peptide is unique when no other group in <paramref name="proteinGroups"/> lists it.</param>
+        internal static void LabelPeptidesUniqueToOneGroup(List<ProteinGroup> proteinGroups, bool treatModPeptidesAsDifferentPeptides,
+            IEnumerable<ProteinGroup> groupsToLabel = null)
         {
             (string, object) Sequence(IBioPolymerWithSetMods peptide) =>
                 (treatModPeptidesAsDifferentPeptides ? peptide.FullSequence : peptide.BaseSequence, peptide.DigestionParams?.DigestionAgent);
@@ -99,7 +140,7 @@ namespace EngineLayer
                 }
             }
 
-            foreach (var proteinGroup in proteinGroups)
+            foreach (var proteinGroup in groupsToLabel ?? proteinGroups)
             {
                 proteinGroup.UniquePeptides = new HashSet<IBioPolymerWithSetMods>(
                     proteinGroup.AllPeptides.Where(peptide => groupsListingSequence[Sequence(peptide)] == 1));
@@ -118,11 +159,15 @@ namespace EngineLayer
         {
             // add each protein groups PSMs
             var peptideToPsmMatching = new Dictionary<IBioPolymerWithSetMods, HashSet<SpectralMatch>>();
-            foreach (var psm in psmList.FilterByQValue(
-                includeHighQValuePsms: false,
-                qValueThreshold: _filterThreshold,
-                filterAtPeptideLevel: false,
-                filterType: _filterType))
+            var psmsToScore = _psmsAlreadyFiltered
+                ? psmList
+                : psmList.FilterByQValue(
+                    includeHighQValuePsms: false,
+                    qValueThreshold: _filterThreshold,
+                    filterAtPeptideLevel: false,
+                    filterType: _filterType);
+
+            foreach (var psm in psmsToScore)
             {
                 if ((TreatModPeptidesAsDifferentPeptides && psm.FullSequence != null) || (!TreatModPeptidesAsDifferentPeptides && psm.BaseSequence != null))
                 {
@@ -231,8 +276,19 @@ namespace EngineLayer
             return proteinGroups.Where(p => p.AllPeptides.Select(x => x.BaseSequence).Distinct().Skip(1).Any()).ToList();
         }
 
-        protected static void PopulateBestPeptideMetrics(IEnumerable<ProteinGroup> proteinGroups)
+        /// <param name="siteAmbiguousPepQValues">
+        /// True when the groups are ranked by PEP q-value, the only time <see cref="ProteinGroup.BestPeptidePepQValue"/> is
+        /// read, so the only time the site-ambiguous peptides' PEP q-values are computed (below).
+        /// </param>
+        protected static void PopulateBestPeptideMetrics(IEnumerable<ProteinGroup> proteinGroups, IEnumerable<SpectralMatch> psms,
+            bool siteAmbiguousPepQValues = false) =>
+            PopulateBestPeptideMetrics(proteinGroups, new PeptideFdrValues(psms), siteAmbiguousPepQValues);
+
+        private static void PopulateBestPeptideMetrics(IEnumerable<ProteinGroup> proteinGroups, PeptideFdrValues peptideFdrValues,
+            bool siteAmbiguousPepQValues)
         {
+            var peptidePep = peptideFdrValues.Get(siteAmbiguousPepQValues);
+
             foreach (var pg in proteinGroups)
             {
                 if (pg.AllPsmsBelowOnePercentFDR.Count == 0)
@@ -240,6 +296,7 @@ namespace EngineLayer
                     pg.BestPeptideScore = 0;
                     pg.BestPeptideQValue = 1;
                     pg.BestPeptidePEP = 1;
+                    pg.BestPeptidePepQValue = 1;
                     continue;
                 }
 
@@ -248,7 +305,15 @@ namespace EngineLayer
                 var bestPeptidePsms = pg.AllPsmsBelowOnePercentFDR.Cast<SpectralMatch>().ToList();
                 pg.BestPeptideScore = bestPeptidePsms.Max(psm => psm.Score);
                 pg.BestPeptideQValue = bestPeptidePsms.Min(psm => psm.FdrInfo.QValueNotch);
-                pg.BestPeptidePEP = bestPeptidePsms.Min(psm => psm.FdrInfo.PEP);
+                pg.BestPeptidePEP = bestPeptidePsms.Min(psm =>
+                    peptidePep.TryGetValue(PeptideFdrValues.PeptideKey(psm), out var peptide) ? peptide.Pep : psm.FdrInfo.PEP);
+                pg.BestPeptidePepQValue = bestPeptidePsms.Min(psm =>
+                    peptidePep.TryGetValue(PeptideFdrValues.PeptideKey(psm), out var peptide) ? peptide.PepQValue : psm.PeptideFdrInfo?.PEP_QValue ?? 2);
+                // Reported, never ranked on. Min skips the matches without an estimate and is null when none has one. A group
+                // whose peptides have no peptide-level estimate reports the PSM-level one, not the classifier's value.
+                pg.BestPeptideEstimatedPEP = bestPeptidePsms.Min(psm =>
+                        peptidePep.TryGetValue(PeptideFdrValues.PeptideKey(psm), out var peptide) ? peptide.EstimatedPep : psm.PeptideFdrInfo?.EstimatedPep)
+                    ?? bestPeptidePsms.Min(psm => psm.PsmFdrInfo.EstimatedPep);
             }
         }
 
@@ -257,7 +322,7 @@ namespace EngineLayer
             proteinGroups = ApplyNoOneHitWondersFilter(proteinGroups);
 
             // Both passes below rank groups by their best peptide, so set its score, q-value and PEP first
-            PopulateBestPeptideMetrics(proteinGroups);
+            PopulateBestPeptideMetrics(proteinGroups, _peptideFdrValues, siteAmbiguousPepQValues: _rankByPep);
 
             // Do Classic protein FDR (all targets, all decoys)
             // order protein groups based on filter type
@@ -328,14 +393,14 @@ namespace EngineLayer
         }
         /// <summary>
         /// Sorts protein groups by the search's identification filter.
-        /// PEP q-value, with PEP trained for every scoring match: by best peptide PEP (ascending), then by best peptide score (descending).
+        /// PEP q-value, with PEP trained for every scoring match: by best peptide PEP q-value (ascending), then by best peptide score (descending).
         /// Otherwise: by best peptide q-value notch (ascending), then by best peptide score (descending).
         /// </summary>
         private List<ProteinGroup> SortProteinGroupsByFilterType(IEnumerable<ProteinGroup> proteinGroups)
         {
             return _rankByPep
                 ? proteinGroups
-                    .OrderBy(p => p.BestPeptidePEP)
+                    .OrderBy(p => p.BestPeptidePepQValue)
                     .ThenByDescending(p => p.BestPeptideScore)
                     .ToList()
                 : proteinGroups

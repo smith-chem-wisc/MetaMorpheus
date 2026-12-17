@@ -735,25 +735,35 @@ namespace Test
 
         // The ordinary pass's cleavage-blocking rule holds for moves too. UniProt's acetyl-K at K4 of AAAKAAAAK, and a
         // spectrum that cannot tell K4 from K9: with the search respecting cleavage-blocking modifications, the tie is not
-        // moved onto K9, the residue trypsin cut after; with it off, K9 is added.
+        // moved onto K9, the residue trypsin cut after; with it off, K9 is added. A carbamyl-K is moved there, because urea
+        // also adds it after the cut. GPTMD is given only Carbamyl on R there, which cannot go on a K, so K9 can come only
+        // from the move, which writes the database's own Carbamyl on K.
         [Test]
-        [TestCase(true, new int[0])]
-        [TestCase(false, new[] { 9 })]
+        [TestCase(true, false, new int[0])]
+        [TestCase(false, false, new[] { 9 })]
+        [TestCase(true, true, new[] { 9 }, TestName = "TestGptmdMovesACarbamylDatabaseModOntoTheResidueTheProteaseCutAfter")]
         public static void TestGptmdDoesNotMoveACleavageBlockingDatabaseModOntoTheResidueTheProteaseCutAfter(bool respectCleavageBlockingModifications,
-            int[] expectedSites)
+            bool carbamyl, int[] expectedSites)
         {
+            Modification databaseMod = carbamyl ? ArtifactMod("Carbamyl on K") : UniProtMod("N6-acetyllysine on K");
+            Modification sourceMod = carbamyl ? databaseMod : GptmdMod("Acetylation on K");
+            Modification gptmdMod = carbamyl ? ArtifactMod("Carbamyl on R") : GptmdMod("Acetylation on K");
+            Assert.That(CleavageBlockingModifications.BlocksCleavageBy(databaseMod, ProteaseDictionary.Dictionary["trypsin"]), Is.True,
+                "the test's premise: both block trypsin");
+            Assert.That(CleavageBlockingModifications.MayFormAfterDigestion(databaseMod), Is.EqualTo(carbamyl),
+                "the test's premise: only carbamyl can form after the cut");
             var protein = new Protein("AAAKAAAAKAAAAR", "accession",
-                oneBasedModifications: new Dictionary<int, List<Modification>> { { 4, new List<Modification> { UniProtMod("N6-acetyllysine on K") } } });
+                oneBasedModifications: new Dictionary<int, List<Modification>> { { 4, new List<Modification> { databaseMod } } });
             var digestionParams = new DigestionParams(minPeptideLength: 5, respectCleavageBlockingModifications: respectCleavageBlockingModifications);
             var matched = protein.Digest(digestionParams, new List<Modification>(), new List<Modification>())
                 .First(p => p.BaseSequence == "AAAKAAAAK" && p.AllModsOneIsNterminus.ContainsKey(5));
             var source = new Protein("AAAKAAAAK", "source",
-                    oneBasedModifications: new Dictionary<int, List<Modification>> { { 9, new List<Modification> { GptmdMod("Acetylation on K") } } })
+                    oneBasedModifications: new Dictionary<int, List<Modification>> { { 9, new List<Modification> { sourceMod } } })
                 .Digest(new CommonParameters().DigestionParams, new List<Modification>(), new List<Modification>())
                 .First(p => p.AllModsOneIsNterminus.Count == 1);
 
             var res = RunGptmd(new List<SpectralMatch> { PsmWithSpectrum(matched, SpectrumOf(source, p => NotDeterminingBetween(p, 4, 9, 9))) },
-                new List<Modification> { GptmdMod("Acetylation on K") });
+                new List<Modification> { gptmdMod });
 
             Assert.That(res.Mods.TryGetValue("accession", out var added) ? added.Select(m => m.Item1) : [], Is.EquivalentTo(expectedSites));
         }
@@ -1060,6 +1070,9 @@ namespace Test
         private static Modification GptmdMod(string idWithMotif) =>
             GlobalVariables.AllModsKnown.First(m => m.ModificationType == "Common Biological" && m.IdWithMotif == idWithMotif);
 
+        private static Modification ArtifactMod(string idWithMotif) =>
+            GlobalVariables.AllModsKnown.First(m => m.ModificationType == "Common Artifact" && m.IdWithMotif == idWithMotif);
+
         private static List<Modification> PhosphoMods() => GlobalVariables.AllModsKnown
             .Where(p => p.ModificationType == "Common Biological" && p.IdWithMotif.StartsWith("Phosphorylation on ")).ToList();
 
@@ -1089,11 +1102,13 @@ namespace Test
         /// The peptide is the protein's first nine residues: K4 is internal, K9 is the residue trypsin cut after, unless the
         /// protein ends there. Lys-N cuts BEFORE K, so its peptide ends at K9 only because K10 follows, and K9 is free.
         /// trypsin (K|) cuts before P too, so a K before P is refused like any other cut K; trypsin|P (K[P]|) never cuts
-        /// there, so its K4 before P5 is no cleavage site. The spectrum is a stub, so every placement scores the same and
-        /// GPTMD writes every site it allows.
+        /// there, so its K4 before P5 is no cleavage site. Carbamylation blocks trypsin too, but urea also adds it after the
+        /// cut, so digestion lets a peptide end in it and GPTMD keeps it there. The spectrum is a stub, so every placement
+        /// scores the same and GPTMD writes every site it allows.
         /// </summary>
         [Test]
         [TestCase("AAAKAAAAKAAAAR", "Acetylation", true, CleavageSpecificity.Full, "4", TestName = "BlockingModOnTheCutResidue_IsRefused")]
+        [TestCase("AAAKAAAAKAAAAR", "Carbamyl", true, CleavageSpecificity.Full, "4,9", TestName = "CarbamylOnTheCutResidue_IsKeptBecauseItCanFormAfterTheCut")]
         [TestCase("AAAKAAAAKAAAAR", "Acetylation", false, CleavageSpecificity.Full, "4,9", TestName = "BlockingModOnTheCutResidue_IsKeptWithTheFlagOff")]
         [TestCase("AAAKAAAAK", "Acetylation", true, CleavageSpecificity.Full, "4,9", TestName = "BlockingModOnTheProteinCTerminus_IsKept")]
         [TestCase("AAAKAAAAKAAAAR", "Acetylation", true, CleavageSpecificity.Semi, "4,9", TestName = "BlockingModOnTheCutResidue_IsKeptInASemiSpecificSearch")]
@@ -1106,11 +1121,13 @@ namespace Test
             string protease = "trypsin")
         {
             ModificationMotif.TryGetMotif("K", out ModificationMotif motifK);
-            double modificationMass = modificationName == "Acetylation" ? 42.010565 : 14.015650;
+            double modificationMass = modificationName switch { "Acetylation" => 42.010565, "Carbamyl" => 43.005814, _ => 14.015650 };
             var modification = new Modification(_originalId: modificationName, _modificationType: "Common Biological", _target: motifK,
                 _locationRestriction: "Anywhere.", _monoisotopicMass: modificationMass);
             Assert.That(CleavageBlockingModifications.BlocksCleavageBy(modification, ProteaseDictionary.Dictionary["trypsin"]),
-                Is.EqualTo(modificationName == "Acetylation"), "the test's premise: only acetyl blocks trypsin");
+                Is.EqualTo(modificationName != "Methylation"), "the test's premise: acetyl and carbamyl block trypsin, methyl does not");
+            Assert.That(CleavageBlockingModifications.MayFormAfterDigestion(modification), Is.EqualTo(modificationName == "Carbamyl"),
+                "the test's premise: only carbamyl can form after the cut");
 
             var protein = new Protein(proteinSequence, "accession");
             var digestionParams = new DigestionParams(protease, minPeptideLength: 5, searchModeType: searchMode,
@@ -1174,9 +1191,62 @@ namespace Test
                 Is.EqualTo(expectedSites.Split(',').Select(int.Parse).ToArray()));
         }
 
+        /// <summary>
+        /// The search puts one modification at a position, so a GPTMD modification where a fixed one sits replaces it
+        /// (mzLib's DigestionProduct.AppendFixedModificationsToVariable), and GPTMD tests and scores that same peptide.
+        /// A real dehydroalanine on a carbamidomethylated Cys (-91.009) and a real acetyl-lysine under TMT are written,
+        /// scored at the mass the search will test; the same shift stacked on the fixed one is not; Ammonia loss on C and
+        /// Amidation, which the search puts on a terminus beside the fixed one, still are. Asked for by aging (S130).
+        /// Where the fixed one is on the terminus itself, as in the usual TMT setup, Ammonia loss on C replaces it.
+        /// </summary>
+        [Test]
+        [TestCase("AGLVCDEFK", "Carbamidomethyl on C", "Dehydroalanine on C", true, 5, true, TestName = "GptmdOnAFixedResidue_RealDehydroalanineIsWritten")]
+        [TestCase("AGLVCDEFK", "Carbamidomethyl on C", "Dehydroalanine on C", false, 5, false, TestName = "GptmdOnAFixedResidue_DehydroalanineStackedOnCarbamidomethylIsNot")]
+        [TestCase("CAGLVDEFK", "Carbamidomethyl on C", "Ammonia loss on C", false, 1, true, TestName = "GptmdOnAFixedResidue_AmmoniaLossBesideCarbamidomethylIsStillWritten")]
+        [TestCase("AGLVKDEFR", "TMT6plex on K", "Acetylation on K", true, 5, true, TestName = "GptmdOnAFixedResidue_RealAcetylLysineUnderTmtIsWritten")]
+        [TestCase("AGLVKDEFR", "TMT6plex on K", "Acetylation on K", false, 5, false, TestName = "GptmdOnAFixedResidue_AcetylStackedOnTmtIsNot")]
+        [TestCase("AGLVDEFK", "TMT6plex on K", "Amidation on X", false, 8, true, TestName = "GptmdOnAFixedResidue_AmidationBesideTmtIsStillWritten")]
+        [TestCase("CAGLVDEFK", "TMT6plex on X", "Ammonia loss on C", true, 1, true, TestName = "GptmdOnAFixedTerminus_RealAmmoniaLossUnderTmtIsWritten")]
+        [TestCase("CAGLVDEFK", "TMT6plex on X", "Ammonia loss on C", false, 1, false, TestName = "GptmdOnAFixedTerminus_AmmoniaLossStackedOnTmtIsNot")]
+        public static void GptmdTestsThePeptideTheSearchWillBuild(string sequence, string fixedId, string gptmdId, bool spectrumReplacesFixed, int site, bool written)
+        {
+            Modification fixedMod = GlobalVariables.AllModsKnown.Where(m => m.IdWithMotif == fixedId).OrderBy(m => m.ModificationType == "Common Fixed" ? 0 : 1).First();
+            Modification gptmdMod = GlobalVariables.AllModsKnown.First(m => m.IdWithMotif == gptmdId && m.ModificationType != "Common Fixed");
+            var digestionParams = new DigestionParams(minPeptideLength: 5, maxMissedCleavages: 1);
+            var commonParameters = new CommonParameters(digestionParams: digestionParams);
+            var forms = new Protein(sequence, "accession").Digest(digestionParams, new List<Modification> { fixedMod }, new List<Modification> { gptmdMod })
+                .Cast<PeptideWithSetModifications>().Where(p => p.BaseSequence == sequence).ToList();
+            var identified = forms.Single(p => p.AllModsOneIsNterminus.Values.All(m => m.Equals(fixedMod)));
+            // the spectrum: the peptide the search builds with the GPTMD modification, or that shift stacked on the fixed one
+            IBioPolymerWithSetMods truth = spectrumReplacesFixed
+                ? forms.Single(p => p.AllModsOneIsNterminus.Values.Contains(gptmdMod))
+                : identified.Localize(site - 1, gptmdMod.MonoisotopicMass.Value);
+
+            var products = new List<Product>();
+            truth.Fragment(DissociationType.HCD, FragmentationTerminus.Both, products);
+            double[] mzs = products.Select(p => p.NeutralMass.ToMz(1)).OrderBy(mz => mz).ToArray();
+            MsDataScan spectrum = new MsDataScan(new MzSpectrum(mzs, mzs.Select(_ => 1.0).ToArray(), false), 0, 1, true, Polarity.Positive, double.NaN, null, null,
+                MZAnalyzerType.Orbitrap, mzs.Length, null, null, "scan=1", double.NaN, null, null, double.NaN, null, DissociationType.HCD, 0, null);
+            var scan = new Ms2ScanWithSpecificMass(spectrum, truth.MonoisotopicMass.ToMz(1), 1, "filepath", new CommonParameters());
+            SpectralMatch psm = new PeptideSpectralMatch(identified, 0, 0, 0, scan, commonParameters, new List<MatchedFragmentIon>());
+            psm.SetFdrValues(1, 0, 0, 1, 0, 0, 0, 0);
+            psm.SetMs2Scan(scan.TheScan);
+
+            var recording = new RecordingGptmdFilter();
+            var result = (GptmdResults)new GptmdEngine(new List<SpectralMatch> { psm }, new List<Modification> { gptmdMod }, new List<Tuple<double, double>>(),
+                new Dictionary<string, Tolerance> { { "filepath", new PpmTolerance(10) } }, commonParameters, null, new List<string>(), null,
+                new List<IGptmdFilter> { recording }, false, new List<Modification> { fixedMod }).Run();
+
+            int[] sites = result.Mods.TryGetValue("accession", out var mods) ? mods.Select(m => m.Item1).ToArray() : Array.Empty<int>();
+            Assert.That(sites, Is.EqualTo(written ? new[] { site } : Array.Empty<int>()));
+            if (written)
+                Assert.That(recording.CandidateMasses, Has.Some.EqualTo(truth.MonoisotopicMass).Within(1e-6), "scored as the peptide the search will build");
+        }
+
         private sealed class RecordingGptmdFilter : IGptmdFilter
         {
             public List<int> Sites { get; } = new();
+            public List<double> CandidateMasses { get; } = new();
 
             public bool Passes(
                 IBioPolymerWithSetMods candidatePeptide,
@@ -1189,6 +1259,7 @@ namespace Test
                 Modification modAttemptingToAdd)
             {
                 Sites.Add(peptideOneBasedModSite);
+                CandidateMasses.Add(candidatePeptide.MonoisotopicMass);
                 return true;
             }
         }

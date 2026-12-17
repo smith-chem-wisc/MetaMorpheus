@@ -132,12 +132,13 @@ namespace Test
             Assert.That(output.Length == 3);
 
             var mzId = File.ReadAllLines(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestSemiSpecificSmall\tinySemi.mzID"));
-            // the spectra are an MGF, which has no native IDs, so each is named by its scan number
+            // the spectra are an MGF, so each is named index=<its block's zero-based position>, PSI's MGF native ID. The
+            // file has two blocks and no SCANS lines: their scan numbers are 1 and 2, their native IDs index=0 and index=1
             Assert.That(mzId[115].Equals("          <cvParam name=\"Mascot MGF format\" cvRef=\"PSI-MS\" accession=\"MS:1001062\" />"));
-            Assert.That(mzId[118].Equals("          <cvParam name=\"scan number only nativeID format\" cvRef=\"PSI-MS\" accession=\"MS:1000776\" />"));
-            var results = mzId.Where(line => line.Contains("<SpectrumIdentificationResult ")).ToList();
-            Assert.That(results, Is.Not.Empty);
-            Assert.That(results, Has.All.Contains("spectrumID=\"scan="));
+            Assert.That(mzId[118].Equals("          <cvParam name=\"multiple peak list nativeID format\" cvRef=\"PSI-MS\" accession=\"MS:1000774\" />"));
+            var spectrumIds = mzId.Where(line => line.Contains("<SpectrumIdentificationResult "))
+                .Select(line => System.Text.RegularExpressions.Regex.Match(line, "spectrumID=\"([^\"]*)\"").Groups[1].Value).ToList();
+            Assert.That(spectrumIds, Is.EquivalentTo(new[] { "index=0", "index=1" }));
             Assert.That(mzId[97].Equals("        <cvParam name=\"pep:FDR threshold\" value=\"0.01\" cvRef=\"PSI-MS\" accession=\"MS:1001448\" />"));
 
         }
@@ -977,7 +978,8 @@ namespace Test
 
                 // use DissociationType.Autodetect as the dissociation type. this signals to the search that the dissociation type
                 // should be taken from the scan header on a scan-specific basis
-                CommonParameters = new CommonParameters(dissociationType: DissociationType.Autodetect, pepQValueThreshold: 0.01, qValueThreshold: 1.0)
+                CommonParameters = new CommonParameters(dissociationType: DissociationType.Autodetect,
+                    identificationFilter: EngineLayer.SpectrumMatch.FilterType.QValueNotch, filterThreshold: 1.0)
             };
 
             string myFile = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\SmallCalibratible_Yeast.mzML");
@@ -1002,7 +1004,8 @@ namespace Test
                 },
 
                 // the same thresholds: Spectrum Match Count is counted at the identification filter's threshold
-                CommonParameters = new CommonParameters(dissociationType: DissociationType.HCD, pepQValueThreshold: 0.01, qValueThreshold: 1.0)
+                CommonParameters = new CommonParameters(dissociationType: DissociationType.HCD,
+                    identificationFilter: EngineLayer.SpectrumMatch.FilterType.QValueNotch, filterThreshold: 1.0)
             };
 
             searchTask.RunTask(hcdTaskFolder, new List<DbForTask> { db }, new List<string> { myFile }, "");
@@ -1034,7 +1037,7 @@ namespace Test
 
                 // The PEP q-value filter, with fewer than 100 psms: PEP is not trained
                 CommonParameters = new CommonParameters(dissociationType: DissociationType.HCD,
-                    pepQValueThreshold: 0.02, qValueThreshold: 1.0, identificationFilter: EngineLayer.SpectrumMatch.FilterType.PepQValue)
+                    identificationFilter: EngineLayer.SpectrumMatch.FilterType.PepQValue, filterThreshold: 0.02)
             };
 
             string myFile = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\SmallCalibratible_Yeast.mzML");
@@ -1091,7 +1094,7 @@ namespace Test
 
                 // The PEP q-value filter, with fewer than 100 psms: PEP is not trained
                 CommonParameters = new CommonParameters(dissociationType: DissociationType.HCD,
-                    pepQValueThreshold: 0.02, qValueThreshold: 1.0, identificationFilter: EngineLayer.SpectrumMatch.FilterType.PepQValue)
+                    identificationFilter: EngineLayer.SpectrumMatch.FilterType.PepQValue, filterThreshold: 0.02)
             };
 
             string myFileOne = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\mouseOne.mzML");

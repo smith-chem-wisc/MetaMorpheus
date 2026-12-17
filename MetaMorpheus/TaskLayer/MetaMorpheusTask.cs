@@ -22,6 +22,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
 using EngineLayer.DatabaseLoading;
@@ -45,7 +46,8 @@ namespace TaskLayer
         XLSearch,
         GlycoSearch,
         Average,
-        Truncation
+        ParallelSearch,
+        DiaLibrarySearch
     }
 
     public abstract class MetaMorpheusTask
@@ -79,7 +81,8 @@ namespace TaskLayer
         /// <c>Rnase.GetUnmodifiedOligos</c> takes Semi from SearchModeType or, failing that, from the rnase, so an rnase
         /// defined as semi (rnase_custom.tsv allows it) does the same under SearchModeType Full. Each leaves the other end
         /// to a search engine that decides it from the precursor mass. Semi with Both asks for semi-specific oligos, not
-        /// seeds; mzLib 1.0.595 does not digest it for nucleic acids yet, and this rule does not refuse it.
+        /// seeds; mzLib 1.0.595 does not digest it for nucleic acids yet, so <see cref="GetSeedDigestionRefusal"/> refuses it
+        /// separately.
         /// </remarks>
         public static bool AsksForSeeds(RnaDigestionParams digestionParams) =>
             digestionParams.Rnase.CleavageSpecificity is CleavageSpecificity.SingleN or CleavageSpecificity.SingleC
@@ -96,30 +99,86 @@ namespace TaskLayer
         /// (it makes its own N and C passes). Classic and Modern search, Glyco, crosslink, GPTMD and calibration score digestion
         /// products as they are, so given seeds they finish normally and report far fewer, wrong identifications. A spectral
         /// averaging task digests nothing, so its digestion settings are never used and are not checked, as it is already
-        /// exempt from needing a protein database.
+        /// exempt from needing a protein database. Nucleic acid digestion with Semi and FragmentationTerminus Both is refused
+        /// too: mzLib does not digest it for nucleic acids yet, and throws from inside the task.
+        /// <para>Each spectra file is digested with what <see cref="GetFileSpecificDigestionParams"/> builds from its
+        /// file-specific toml, and for nucleic acids that takes the rnase from the file. So when the spectra files are given,
+        /// each file's digestion is checked as well, and the message names the file. A toml that cannot be read is left to the
+        /// run, which warns about it and digests that file with the task's settings.</para>
         /// </remarks>
         /// <param name="taskName">The name the user knows the task by, included in the message when given.</param>
-        public string GetSeedDigestionRefusal(string taskName = null)
+        /// <param name="spectraFilePaths">The spectra files the task will run on, whose file-specific tomls are checked.</param>
+        public string GetSeedDigestionRefusal(string taskName = null, IReadOnlyList<string> spectraFilePaths = null)
         {
             if (TaskType == MyTask.Average // averaging does not digest, so its digestion settings are never used
-                || this is SearchTask { SearchParameters.SearchType: SearchType.NonSpecific }) // the non-specific search engine trims seeds
+                || this is SearchTask { SearchParameters.SearchType: SearchType.NonSpecific } // the non-specific search engine trims seeds
+                || CommonParameters == null) // nothing to check
             {
                 return null;
             }
 
             string which = taskName == null ? "This task" : $"Task \"{taskName}\"";
-            IDigestionParams digestion = CommonParameters?.DigestionParams; // null CommonParameters: nothing to check
+            string refusal = DescribeSeedDigestionRefusal(CommonParameters.DigestionParams, which);
+            if (refusal != null || spectraFilePaths == null)
+            {
+                return refusal;
+            }
+
+            foreach (string spectraFilePath in spectraFilePaths)
+            {
+                string fileSpecificTomlPath = Path.Combine(Directory.GetParent(spectraFilePath).ToString(), Path.GetFileNameWithoutExtension(spectraFilePath)) + ".toml";
+                if (!File.Exists(fileSpecificTomlPath))
+                {
+                    continue;
+                }
+
+                IDigestionParams fileDigestion;
+                try
+                {
+                    var fileSpecificParameters = new FileSpecificParameters(Toml.ReadFile(fileSpecificTomlPath, tomlConfig));
+                    fileDigestion = GetFileSpecificDigestionParams(CommonParameters, fileSpecificParameters);
+                }
+                catch (Exception e) when (e is MetaMorpheusException or KeyNotFoundException)
+                {
+                    continue; // RunTask warns about this toml and digests the file with the task's settings
+                }
+
+                refusal = DescribeSeedDigestionRefusal(fileDigestion, $"{which}, with the file-specific parameters of {Path.GetFileName(spectraFilePath)},");
+                if (refusal != null)
+                {
+                    return refusal;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// The refusal for one set of digestion settings, or null when a task that cannot use seeds can run with them.
+        /// </summary>
+        /// <param name="which">Whose settings these are, as the subject of the message.</param>
+        private static string DescribeSeedDigestionRefusal(IDigestionParams digestion, string which)
+        {
             if (digestion is RnaDigestionParams rnaDigestionParams)
             {
+                Rnase rnase = rnaDigestionParams.Rnase;
+                string terminus = $"FragmentationTerminus {rnaDigestionParams.FragmentationTerminus}";
                 if (!AsksForSeeds(rnaDigestionParams))
                 {
-                    return null;
+                    // Semi with Both asks for semi-specific oligos, which mzLib's Rnase.GetUnmodifiedOligos throws on
+                    bool semi = rnaDigestionParams.SearchModeType == CleavageSpecificity.Semi || rnase.CleavageSpecificity == CleavageSpecificity.Semi;
+                    if (!semi || rnaDigestionParams.FragmentationTerminus != FragmentationTerminus.Both)
+                    {
+                        return null;
+                    }
+                    string semiSetting = rnaDigestionParams.SearchModeType == CleavageSpecificity.Semi
+                        ? $"has SearchModeType Semi with {terminus}"
+                        : $"uses the semi-specific rnase {rnase.Name} with {terminus}";
+                    return $"Cannot proceed. {which} {semiSetting}, and semi-specific digestion is not yet supported for nucleic acids. " +
+                           "Choose a fully specific rnase with SearchModeType Full.";
                 }
 
                 // Name what AsksForSeeds decided on. Rnase, not SpecificRnase: a task file saved before mzLib 1.0.592 has no
                 // SpecificRnase, so it reads back as top-down there while Rnase is singleN or singleC.
-                Rnase rnase = rnaDigestionParams.Rnase;
-                string terminus = $"FragmentationTerminus {rnaDigestionParams.FragmentationTerminus}";
                 string setting = rnase.CleavageSpecificity is CleavageSpecificity.SingleN or CleavageSpecificity.SingleC
                     ? rnaDigestionParams.SearchModeType == CleavageSpecificity.None
                         ? "has SearchModeType None (non-specific)"
@@ -281,6 +340,9 @@ namespace TaskLayer
 
         #endregion
 
+        // The settings every task-TOML read uses. A file written before FilterThreshold existed names its filter and
+        // threshold through the old QValueThreshold/PepQValueThreshold keys; OnTargetPropertyNotFound maps them onto the
+        // resolved properties as the task is bound, so functional code and CommonParameters carry no legacy awareness.
         public static readonly TomlSettings tomlConfig = TomlSettings.Create(cfg => cfg
             .ConfigureType<Tolerance>(type => type
                 .WithConversionFor<TomlString>(convert => convert
@@ -429,40 +491,60 @@ namespace TaskLayer
                 .CreateInstance(() => RnaFragmentationParams.Default))
             .ConfigureType<FragmentationParams>(type => type
                 .CreateInstance(() => new()))
+            .ConfigureType<List<DbForTask>>(type => type
+                .WithConversionFor<TomlString>(convert => convert
+                    .ToToml(dbs => string.Join("\t", dbs.Select(db => db.FilePath)))
+                    .FromToml(tmlString => tmlString.Value
+                        .Split('\t', StringSplitOptions.RemoveEmptyEntries)
+                        .Select(filePath => new DbForTask(filePath, false))
+                        .ToList())))
+            .ConfigurePropertyMapping(mapping => mapping
+                .OnTargetPropertyNotFound(ResolveLegacyCommonParametersKey))
         );
+
+        /// <summary>
+        /// Resolves the released legacy filter keys while Nett binds CommonParameters. Threshold keys select the filter
+        /// when present. In the pre-#2285 files, PepQValueOutputFilter was 1.0 and marked the old notch-at-0.01 behavior;
+        /// in transitional files it copied the active PEP threshold, so that key is ignored when below 1.0.
+        /// </summary>
+        private static void ResolveLegacyCommonParametersKey(string[] path, object target, TomlObject node)
+        {
+            if (target is not CommonParameters commonParameters || path.Length == 0 || node is not TomlFloat value)
+            {
+                return;
+            }
+
+            string key = path[^1];
+            FilterType? filter = null;
+            double threshold = value.Value;
+            if (threshold < 1)
+            {
+                filter = key switch
+                {
+                    "QValueThreshold" => FilterType.QValueNotch,
+                    "PepQValueThreshold" => FilterType.PepQValue,
+                    _ => null
+                };
+            }
+            else if (key == "PepQValueOutputFilter")
+            {
+                filter = FilterType.QValueNotch;
+                threshold = CommonParameters.DefaultFilterThreshold;
+            }
+
+            if (filter is FilterType resolved)
+            {
+                typeof(CommonParameters).GetProperty(nameof(CommonParameters.IdentificationFilter))!.SetValue(commonParameters, resolved);
+                typeof(CommonParameters).GetProperty(nameof(CommonParameters.FilterThreshold))!.SetValue(commonParameters, threshold);
+            }
+        }
+
        
 
         protected readonly StringBuilder ProseCreatedWhileRunning = new StringBuilder();
 
         [TomlIgnore]
         public virtual string OutputFolder { get; private set; }
-
-        /// <summary>
-        /// In-memory hand-off shared across the tasks in a run list (docs/Truncation-Search.md decision #1).
-        /// Assigned by <see cref="EverythingRunnerEngine"/> before each task runs; a finishing task can
-        /// deposit results that a later task retrieves, avoiding a file round-trip. Null for tasks run
-        /// outside the runner (e.g. directly in tests), in which case consumers fall back to disk.
-        /// </summary>
-        [TomlIgnore]
-        public TaskChainContext TaskChainContext { get; set; }
-
-        /// <summary>
-        /// True for tasks that read results out of the <see cref="TaskChainContext"/>. The runner wires the
-        /// context up only when a run list contains at least one such task, and clears it once one has run —
-        /// so a task that deposits into the context does not pin its results through run lists that will
-        /// never read them.
-        /// </summary>
-        [TomlIgnore]
-        public virtual bool ConsumesTaskChainContext => false;
-
-        /// <summary>
-        /// Called at the start of <see cref="RunTask"/>, before the task TOML is written and before file-specific
-        /// parameters are resolved, so a task can settle its <see cref="CommonParameters"/> (e.g. adopt an upstream
-        /// task's from the <see cref="TaskChainContext"/>) and have the written TOML record what actually ran.
-        /// </summary>
-        protected virtual void ResolveParametersBeforeRun()
-        {
-        }
 
         /// <summary>
         /// The spectra files the whole run started from, before a Calibrate or Average task replaced them with
@@ -860,21 +942,13 @@ namespace TaskLayer
         #endregion
 
         /// <summary>
-        /// Sets all file-specific common parameters for a given raw file path, using the provided common parameters and file-specific parameters. Any non-null file specific parameter will override the value in the common params. 
+        /// The digestion a spectra file gets: the task's, with whatever the file's own toml overrides. This is the digestion
+        /// part of <see cref="SetAllFileSpecificCommonParams"/>, which the seed-digestion refusal also checks before a run,
+        /// without resolving the rest of the file's settings (deconvolution may load a feature file).
         /// </summary>
-        /// <param name="commonParams">The template to override</param>
-        /// <param name="fileSpecificParams">Specific parameters to override common paramms. Null when no file specific toml is next to the raw file.</param>
-        /// <param name="rawFilePath"></param>
-        /// <returns></returns>
-        /// <exception cref="MetaMorpheusException"></exception>
-        public static CommonParameters SetAllFileSpecificCommonParams(CommonParameters commonParams, FileSpecificParameters fileSpecificParams, string rawFilePath)
+        /// <param name="fileSpecificParams">The file's own settings, or null when it has no toml.</param>
+        public static IDigestionParams GetFileSpecificDigestionParams(CommonParameters commonParams, FileSpecificParameters fileSpecificParams)
         {
-            // If no toml next to raw files and we are not doing file specific decon 
-            if (fileSpecificParams == null && commonParams.PrecursorDeconvolutionParameters is not FeatureMappedFromFileDeconvolutionParameters)
-            {
-                return commonParams;
-            }
-
             // set file-specific digestion parameters
             int minPeptideLength = fileSpecificParams?.MinPeptideLength ?? commonParams.DigestionParams.MinLength;
             int maxPeptideLength = fileSpecificParams?.MaxPeptideLength ?? commonParams.DigestionParams.MaxLength;
@@ -913,8 +987,28 @@ namespace TaskLayer
                     break;
                 default:
                     throw new MetaMorpheusException(
-                        $"Unrecognized digestion parameters of type {commonParams.DigestionParams.GetType().FullName} in MetaMorpheusTask.SetAllFileSpecificCommonParams");
+                        $"Unrecognized digestion parameters of type {commonParams.DigestionParams.GetType().FullName} in MetaMorpheusTask.GetFileSpecificDigestionParams");
             }
+            return fileSpecificDigestionParams;
+        }
+
+        /// <summary>
+        /// Sets all file-specific common parameters for a given raw file path, using the provided common parameters and file-specific parameters. Any non-null file specific parameter will override the value in the common params. 
+        /// </summary>
+        /// <param name="commonParams">The template to override</param>
+        /// <param name="fileSpecificParams">Specific parameters to override common paramms. Null when no file specific toml is next to the raw file.</param>
+        /// <param name="rawFilePath"></param>
+        /// <returns></returns>
+        /// <exception cref="MetaMorpheusException"></exception>
+        public static CommonParameters SetAllFileSpecificCommonParams(CommonParameters commonParams, FileSpecificParameters fileSpecificParams, string rawFilePath)
+        {
+            // If no toml next to raw files and we are not doing file specific decon 
+            if (fileSpecificParams == null && commonParams.PrecursorDeconvolutionParameters is not FeatureMappedFromFileDeconvolutionParameters)
+            {
+                return commonParams;
+            }
+
+            IDigestionParams fileSpecificDigestionParams = GetFileSpecificDigestionParams(commonParams, fileSpecificParams);
 
             // must be set in this manner as CommonParameters constructor will pull from this dictionary, then clear dictionary
             fileSpecificDigestionParams.ProductsFromDissociationType()[DissociationType.Custom] =
@@ -987,9 +1081,8 @@ namespace TaskLayer
                 reportAllAmbiguity: commonParams.ReportAllAmbiguity,
                 addCompIons: commonParams.AddCompIons,
                 totalPartitions: commonParams.TotalPartitions,
-                qValueThreshold: commonParams.QValueThreshold,
-                pepQValueThreshold: commonParams.PepQValueThreshold,
                 identificationFilter: commonParams.IdentificationFilter,
+                filterThreshold: commonParams.FilterThreshold,
                 qValueCutoffForPepCalculation: commonParams.QValueCutoffForPepCalculation,
                 scoreCutoff: commonParams.ScoreCutoff,
                 numberOfPeaksToKeepPerWindow: commonParams.NumberOfPeaksToKeepPerWindow,
@@ -1025,7 +1118,6 @@ namespace TaskLayer
         public MyTaskResults RunTask(string output_folder, List<DbForTask> currentProteinDbFilenameList, List<string> currentRawDataFilepathList, string displayName)
         {
             this.OutputFolder = output_folder;
-            ResolveParametersBeforeRun();
             MetaMorpheusEngine.DetermineAnalyteType(CommonParameters);
             StartingSingleTask(displayName);
 
@@ -2510,6 +2602,7 @@ namespace TaskLayer
             FinishWritingIndexCache();
 
             bool successfullyReadIndices = false;
+            Exception readFailure = null;
             string pathToFolderWithIndices = GetExistingFolderWithIndices(indexEngine, dbFilenameList);
 
             if (pathToFolderWithIndices != null) //if indexes exist
@@ -2527,20 +2620,34 @@ namespace TaskLayer
 
                     successfullyReadIndices = true;
                 }
-                catch
+                catch (Exception e)
                 {
-                    // could put something here... this basically is just to prevent a crash if the index was unable to be read.
-
-                    // if the old index couldn't be read, a new one will be generated.
-
-                    // an old index may not be able to be read because of information required by new versions of MetaMorpheus
-                    // that wasn't written by old versions.
+                    // an old index may not be readable because it lacks information required by newer
+                    // versions of MetaMorpheus, or because the database cannot be indexed at all --
+                    // ReadPeptideIndex rejects duplicate accessions, for one. The index is rebuilt below
+                    // either way; the reason is kept so it can be reported rather than disappearing.
+                    readFailure = e;
                 }
             }
 
             if (!successfullyReadIndices) //if we didn't find indexes with the same params
             {
-                // This is for the second round search, so successfullyReadIndices must be true, otherwise there are problems.
+                if (readFailure != null)
+                {
+                    Warn("Could not read the existing peptide index, so it is being rebuilt. Reason: " + readFailure.Message);
+                }
+
+                // Rebuilt in memory and deliberately not written to disk: a folder holding a peptide
+                // index but no fragment index is never matched by CheckFiles, so writing one would only
+                // leave an unusable directory behind on every run.
+                Status("Running Index Engine...", new List<string> { taskId });
+                var indexResults = (IndexingResults)indexEngine.Run();
+                peptideIndex = indexResults.PeptideIndex.Cast<PeptideWithSetModifications>().ToList();
+
+                if (indexEngine.GeneratePrecursorIndex)
+                {
+                    precursorIndex = indexResults.PrecursorIndex;
+                }
             }
         }
 
