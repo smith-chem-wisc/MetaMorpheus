@@ -1,0 +1,150 @@
+using Chemistry;
+using EngineLayer;
+using NUnit.Framework;
+using Omics.Modifications;
+using Proteomics;
+using Proteomics.ProteolyticDigestion;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using TaskLayer;
+
+namespace Test
+{
+    /// <summary>
+    /// Two fixed modifications on one residue: digestion applies only one, and the user is told which.
+    /// </summary>
+    [TestFixture]
+    [NonParallelizable] // subscribes to the static MetaMorpheusTask.WarnHandler
+    public static class FixedModificationConflictsTests
+    {
+        private static Modification Mod(string motif, string location, string formula)
+        {
+            ModificationMotif.TryGetMotif(motif, out var target);
+            return new Modification(_originalId: formula, _modificationType: "Test", _target: target,
+                _locationRestriction: location, _chemicalFormula: ChemicalFormula.ParseFormula(formula));
+        }
+
+        /// <summary>The modification at each position of every peptide of a protein that has each motif used below.</summary>
+        private static Dictionary<(int, int, int), Modification> Digest(params Modification[] fixedMods) =>
+            new Protein("MCNASKPEPCTIDEKNGTCIKLQDWEK", "P1")
+                .Digest(new DigestionParams(minPeptideLength: 1), fixedMods.ToList(), new List<Modification>())
+                .SelectMany(p => p.AllModsOneIsNterminus.Select(m => (p.OneBasedStartResidue, p.OneBasedEndResidue, m.Key, m.Value)))
+                .Distinct()
+                .ToDictionary(m => (m.OneBasedStartResidue, m.OneBasedEndResidue, m.Key), m => m.Value);
+
+        [TestCase("C", "C", "C")]
+        [TestCase("X", "C", "C")]
+        [TestCase("C", "X", "C")]
+        [TestCase("N", "Nxs", "Nxs")]
+        [TestCase("mC", "Cn", "mCn")]
+        [TestCase("B", "N", "N")]
+        [TestCase("D", "B", "D")]
+        [TestCase("Z", "Q", "Q")]
+        [TestCase("L", "J", "L")]
+        [TestCase("C", "U", null)]
+        [TestCase("Nxs", "Nxt", null)]
+        [TestCase("B", "Z", null)]
+        public static void ResidueConflictIsReportedExactlyWhenDigestionDropsAModification(string firstMotif, string secondMotif, string sharedMotif)
+        {
+            var first = Mod(firstMotif, "Anywhere.", "O1");
+            var second = Mod(secondMotif, "Anywhere.", "C6H7N1O2");
+
+            // where both fit, digestion keeps the later one
+            var bothFit = Digest(first).Keys.Intersect(Digest(second).Keys).ToList();
+            var together = Digest(first, second);
+            Assert.That(bothFit.Any(), Is.EqualTo(sharedMotif != null), "premise: the test protein tells the two cases apart");
+            Assert.That(bothFit.Select(place => together[place]), Is.All.EqualTo(second));
+
+            var messages = FixedModificationConflicts.Describe(new[] { first, second });
+            Assert.That(messages, sharedMotif == null
+                ? Is.Empty
+                : Is.EqualTo(new[]
+                {
+                    $"Fixed modification O1 on {firstMotif} (Test) will not be applied to {sharedMotif}. C6H7N1O2 on {secondMotif} (Test) will be used there instead, " +
+                    "because a residue can carry only one fixed modification. Remove the one your sample does not have or, if a residue carries both, replace them with one custom modification of their combined mass."
+                }));
+        }
+
+        [TestCase("Peptide N-terminal.", "Peptide N-terminal.", true)]
+        [TestCase("Peptide C-terminal.", "Peptide C-terminal.", true)]
+        [TestCase("N-terminal.", "N-terminal.", true)]
+        [TestCase("N-terminal.", "Peptide N-terminal.", false)] // the protein's terminus is preferred on purpose
+        [TestCase("Peptide N-terminal.", "Anywhere.", false)] // the terminus and the first residue are two places
+        [TestCase("Peptide N-terminal.", "Peptide C-terminal.", false)]
+        public static void TerminusConflict(string firstLocation, string secondLocation, bool conflict)
+        {
+            var messages = FixedModificationConflicts.Describe(new[] { Mod("X", firstLocation, "O1"), Mod("X", secondLocation, "C6H7N1O2") });
+            Assert.That(messages, conflict
+                ? Is.EqualTo(new[]
+                {
+                    $"Fixed modifications O1 on X (Test) and C6H7N1O2 on X (Test) fit the same terminus ({firstLocation.TrimEnd('.')}). Only one of them will be applied, " +
+                    "because a terminus can carry only one fixed modification. Remove the one your sample does not have or, if a terminus carries both, replace them with one custom modification of their combined mass."
+                })
+                : Is.Empty);
+        }
+
+        [Test]
+        public static void EveryLosingModificationIsReportedOnceAgainstTheOneUsed()
+        {
+            var messages = FixedModificationConflicts.Describe(new[] { Mod("C", "Anywhere.", "O2"), Mod("C", "Anywhere.", "O3"), Mod("C", "Anywhere.", "O1") });
+            Assert.That(messages.Count, Is.EqualTo(2));
+            Assert.That(messages[0], Does.StartWith("Fixed modification O2 on C (Test) will not be applied to C. O1 on C (Test) will be used"));
+            Assert.That(messages[1], Does.StartWith("Fixed modification O3 on C (Test) will not be applied to C. O1 on C (Test) will be used"));
+        }
+
+        [Test]
+        public static void EqualMassesAreNotReported()
+        {
+            Assert.That(FixedModificationConflicts.Describe(new[] { Mod("C", "Anywhere.", "C2H3N1O1"), Mod("C", "Anywhere.", "H3C2O1N1") }), Is.Empty);
+        }
+
+        /// <summary>A label's own modifications (its K and N-terminal forms, say) are made to be used together, with the default fixed ones.</summary>
+        [Test]
+        public static void NoShippedMultiplexLabelConflictsWithItselfOrTheDefaults()
+        {
+            var defaults = GlobalVariables.AllModsKnown.Where(m => m.ModificationType == "Common Fixed").ToList();
+            var labels = GlobalVariables.AllModsKnown.Where(m => m.ModificationType == "Multiplex Label").GroupBy(m => m.OriginalId).ToList();
+            Assert.That(defaults, Is.Not.Empty);
+            Assert.That(labels, Is.Not.Empty);
+            Assert.That(labels.SelectMany(label => FixedModificationConflicts.Describe(defaults.Concat(label))), Is.Empty);
+        }
+
+        /// <summary>A task reports the conflict whatever the order in its settings file, and the default settings report nothing.</summary>
+        [Test]
+        public static void TaskWarnsAboutASecondCysteineReagent()
+        {
+            var defaultMods = new CommonParameters().ListOfModsFixed.ToList();
+            var reagent = ("Unimod", "Nethylmaleimide on C");
+
+            Assert.That(WarningsOfTaskWith(defaultMods), Is.Empty);
+            Assert.That(WarningsOfTaskWith(defaultMods.Append(reagent)), Is.EqualTo(WarningsOfTaskWith(defaultMods.Prepend(reagent))));
+            Assert.That(WarningsOfTaskWith(defaultMods.Append(reagent)), Is.EqualTo(new[]
+            {
+                "Fixed modification Carbamidomethyl on C (Common Fixed) will not be applied to C. Nethylmaleimide on C (Unimod) will be used there instead, " +
+                "because a residue can carry only one fixed modification. Remove the one your sample does not have or, if a residue carries both, replace them with one custom modification of their combined mass."
+            }));
+        }
+
+        private static List<string> WarningsOfTaskWith(IEnumerable<(string, string)> fixedMods)
+        {
+            var warnings = new List<string>();
+            EventHandler<StringEventArgs> collect = (_, e) => warnings.Add(e.S);
+            MetaMorpheusTask.WarnHandler += collect;
+            try
+            {
+                new ModLoadingTask { CommonParameters = new CommonParameters(listOfModsFixed: fixedMods) }.LoadMods();
+            }
+            finally
+            {
+                MetaMorpheusTask.WarnHandler -= collect;
+            }
+            return warnings;
+        }
+
+        private class ModLoadingTask : SearchTask
+        {
+            public void LoadMods() => LoadModifications("", out _, out _, out _);
+        }
+    }
+}

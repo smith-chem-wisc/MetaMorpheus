@@ -1299,6 +1299,10 @@ namespace TaskLayer
             {
                 Warn("Unrecognized mod " + unrecognizedMod + "; are you using an old .toml?");
             }
+            foreach (string conflict in FixedModificationConflicts.Describe(fixedModifications))
+            {
+                Warn(conflict);
+            }
         }
 
         protected void WritePrunedDatabase(List<SpectralMatch> allSpectralMatches, List<IBioPolymer> bioPolymersToWrite, Dictionary<string, int> modificationsToWrite, List<DbForTask> inputDatabases, string outputDirectory, string taskId)
