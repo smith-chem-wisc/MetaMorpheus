@@ -462,6 +462,7 @@ namespace EngineLayer
             {
                 box._motifCount = null;
                 box._localizationCache = null;
+                box._glycansWithoutSites = null;
 
                 // Only a box the box builders made can rebuild its child boxes; an array assigned to any other box is kept.
                 if (box._childBoxBuilder != ChildBoxBuilder.None)
@@ -476,6 +477,29 @@ namespace EngineLayer
         internal MotifCount GetMotifCount()
         {
             return LazyInitializer.EnsureInitialized(ref _motifCount, () => new MotifCount(ModIds));
+        }
+
+        /// <summary>
+        /// True when the other box holds the same glycans and differs at most in the residue types they target. Each glycan
+        /// is loaded once per motif (S and T, or Nxs and Nxt), so one set of glycans is searched as several boxes.
+        /// </summary>
+        internal bool HasSameGlycansAs(GlycanBox other)
+        {
+            return GetGlycansWithoutSites() == other.GetGlycansWithoutSites();
+        }
+
+        private string _glycansWithoutSites;
+
+        /// <summary>
+        /// The box's glycans in a fixed order, without their motifs. Built on first use. A structure identifies a glycan, and
+        /// its composition does when the database gave no structure; an N-glycan (negative id) is never an O-glycan.
+        /// </summary>
+        private string GetGlycansWithoutSites()
+        {
+            return LazyInitializer.EnsureInitialized(ref _glycansWithoutSites, () => string.Join("|", ModIds
+                .Select(id => id >= 0 ? (Prefix: "O", Glycan: GlobalOGlycans[id]) : (Prefix: "N", Glycan: GlobalNGlycans[id]))
+                .Select(g => g.Prefix + (g.Glycan.Struc ?? g.Glycan.Composition))
+                .OrderBy(g => g, StringComparer.Ordinal)));
         }
 
         /// <summary>

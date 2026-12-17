@@ -180,5 +180,83 @@ namespace Test
                     "the warning should carry the reason the read failed");
             });
         }
+
+        /// <summary>
+        /// Round two of a crosslink search reads each partition's peptide index again and looks round one's peptide
+        /// ids up in it, so both copies must hold the peptides in the same order. The cache key has no thread count,
+        /// but the order of equal-mass peptides depends on it. Here a run reads, in round one, the cache a 1-thread
+        /// run wrote; the cache is deleted as round one finishes, so round two rebuilds with the run's own threads.
+        /// With 7 threads the order changes and the search must stop rather than report wrong crosslinks. With 1
+        /// thread the rebuild matches and the search must finish, as #2412 needs.
+        /// </summary>
+        [TestCase(1, false)]
+        [TestCase(7, true)]
+        [NonParallelizable] // subscribes to a process-wide task event
+        public static void XLSearchTask_IndexRebuiltBetweenRounds_StopsOnlyWhenTheOrderChanged(int threads, bool orderChanges)
+        {
+            // 13 proteins and their decoys: one partition, and enough proteins for 7 threads to digest them in another order
+            string xlData = Path.Combine(TestContext.CurrentContext.TestDirectory, "XlTestData");
+            string database = Path.Combine(_testDirectory, "bsa_and_yeastpol2.fasta");
+            File.WriteAllText(database, File.ReadAllText(Path.Combine(xlData, "BSA.fasta")).TrimEnd() + Environment.NewLine +
+                File.ReadAllText(Path.Combine(xlData, "YeastPol2.fasta")));
+
+            List<Protein> proteins = ProteinDbLoader.LoadProteinFasta(database, true, DecoyType.Reverse, false, out _);
+            int Fingerprint(int maxThreads)
+            {
+                var parameters = new XLSearchTask().CommonParameters.CloneWithNewMaxThreadsToUsePerFile(maxThreads);
+                var engine = new IndexingEngine(proteins, new List<Modification>(), new List<Modification>(), null, null, null, 0,
+                    DecoyType.Reverse, parameters, new List<(string, CommonParameters)> { ("", parameters) }, 30000, false,
+                    new List<FileInfo> { new FileInfo(database) }, TargetContaminantAmbiguity.RemoveContaminant, new List<string>());
+                return IndexingEngine.PeptideOrderFingerprint(((IndexingResults)engine.Run()).PeptideIndex);
+            }
+            Assert.That(Fingerprint(1), Is.Not.EqualTo(Fingerprint(7)), "premise: the thread count must change the peptide order on this database");
+
+            var databases = new List<DbForTask> { new DbForTask(database, false) };
+            var spectra = new List<string> { Path.Combine(xlData, "BSA_DSS_23747.mzML") };
+            XLSearchTask XlTask(int maxThreads)
+            {
+                var task = new XLSearchTask();
+                task.XlSearchParameters.Crosslinker = GlobalVariables.Crosslinkers.First(c => c.CrosslinkerName == "DSS");
+                task.XlSearchParameters.CrosslinkSearchTopNum = 1;
+                task.CommonParameters.MaxThreadsToUsePerFile = maxThreads;
+                return task;
+            }
+
+            XlTask(1).RunTask(Directory.CreateDirectory(Path.Combine(_testDirectory, "seed")).FullName, databases, spectra, "seed");
+            string cache = Path.Combine(_testDirectory, MetaMorpheusTask.IndexFolderName);
+            Assert.That(Directory.Exists(cache), "premise: the seeding run must leave a cache for round one to read");
+
+            bool deleted = false;
+            EventHandler<ProgressEventArgs> deleteCacheAfterRoundOne = (_, e) =>
+            {
+                if (!deleted && e.V == "Done with search 1/1!")
+                {
+                    Directory.Delete(cache, true);
+                    deleted = true;
+                }
+            };
+
+            MetaMorpheusTask.OutProgressHandler += deleteCacheAfterRoundOne;
+            try
+            {
+                string output = Directory.CreateDirectory(Path.Combine(_testDirectory, "rerun")).FullName;
+                TestDelegate rerun = () => XlTask(threads).RunTask(output, databases, spectra, "rerun");
+                if (orderChanges)
+                {
+                    var e = Assert.Throws<MetaMorpheusException>(rerun);
+                    Assert.That(e.Message, Does.Contain("changed between the two rounds"));
+                    Assert.That(e.Message, Does.Contain(MetaMorpheusTask.IndexFolderName), "must say how to recover");
+                }
+                else
+                {
+                    Assert.DoesNotThrow(rerun, "the rebuild has the same order, so the search must finish");
+                }
+                Assert.That(deleted, "premise: the cache must have been deleted between the rounds");
+            }
+            finally
+            {
+                MetaMorpheusTask.OutProgressHandler -= deleteCacheAfterRoundOne;
+            }
+        }
     }
 }
