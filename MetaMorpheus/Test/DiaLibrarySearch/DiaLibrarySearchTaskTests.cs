@@ -1657,8 +1657,8 @@ public class DiaLibrarySearchTaskTests
         Assert.That(results, Does.Contain("trypsinRun.mzML (trypsin): Library: DiaPredictedLibrary_trypsin.msl, predicted from the protein databases (150 proteins)"));
         Assert.That(results, Does.Contain("elastaseRun.mzML (elastase|P): Library: DiaPredictedLibrary_elastase_P.msl, predicted from the protein databases (150 proteins)"));
         Assert.That(Regex.Matches(results, @"(permuted|reversed) decoy precursors").Select(m => m.Groups[1].Value), Is.EqualTo(new[] { "permuted", "reversed" }));
-        Assert.That(results, Does.Contain("searched and quantified in 2 groups: trypsinRun.mzML (trypsin); elastaseRun.mzML (elastase|P)."));
-        Assert.That(File.ReadAllText(Path.Combine(alone, "results.txt")), Does.Not.Contain("searched and quantified in"));
+        Assert.That(results, Does.Contain("in 2 groups: trypsinRun.mzML (trypsin); elastaseRun.mzML (elastase|P)."));
+        Assert.That(File.ReadAllText(Path.Combine(alone, "results.txt")), Does.Not.Contain("groups: "));
 
         // With no q-value cut-off, the groups written include the decoys'
         string everyGroup = SearchRuns(folder, "everyGroup", new CannedProsit(), fasta, [trypsinRun, elastaseRun], commonParameters: new CommonParameters(filterThreshold: 1));
@@ -1754,6 +1754,39 @@ public class DiaLibrarySearchTaskTests
         var peptideTable = new DiaPeptideFile(Path.Combine(output, "AllDiaPeptides.tsv"));
         peptideTable.LoadResults();
         Assert.That(peptideTable.Results.Where(r => r.Label == "T").Select(r => r.FullSequence), Is.Not.Empty.And.Unique);
+    }
+
+    /// <summary>
+    /// Runs that share a protease share their global q-values, whatever else their files set, as in a DDA search. Here one
+    /// run's toml sets something that puts it in a group of its own and changes nothing it finds, so every precursor and
+    /// peptide row is the one the same runs give without it, its q-values and its quantities too.
+    /// </summary>
+    [TestCase(true, "MaxMissedCleavages = 3")]
+    [TestCase(false, "DissociationType = \"CID\"")]
+    public void RunsOfOneProteaseShareTheirGlobalQValues(bool libraryGiven, string ownSetting)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(_directory, "oneprotease" + libraryGiven)).FullName;
+        var proteins = Proteins(150);
+        var entries = PredictFrom(proteins, new CannedProsit(), out _);
+        string database = libraryGiven ? Path.Combine(folder, "given.msl") : WriteProteins(folder, proteins);
+        if (libraryGiven)
+            MslLibrary.Save(database, entries);
+        var runA = SyntheticDiaRun.Plant(entries, e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0, noisePeaksPerScan: 1500, withMs1: true);
+        var runB = SyntheticDiaRun.Plant(entries, e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 3) != 0, seed: 43, noisePeaksPerScan: 1500, withMs1: true);
+        string Search(string name, params string[] own) => SearchRuns(folder, name, new CannedProsit(), database,
+            [WriteRun(Path.Combine(folder, name), "runA", runA), WriteRun(Path.Combine(folder, name), "runB", runB, own)]);
+
+        string together = Search("together"), apart = Search("apart", ownSetting);
+
+        string[] Lines(string output, string file) => File.ReadAllLines(Path.Combine(output, file));
+        string[] Totals(string output) => Lines(output, "results.txt").Where(line => line.StartsWith("All target ")).ToArray();
+        Assert.That(string.Join("\n", Lines(apart, "results.txt")), Does.Contain("in 2 groups: runA.mzML (trypsin); runB.mzML (trypsin)."));
+        var table = new DiaPrecursorFile(Path.Combine(together, "AllDiaPrecursors.tsv"));
+        table.LoadResults();
+        Assert.That(table.Results.Any(r => r.Label == "T" && r.QValuePrecursorGlobal != r.QValuePrecursorRun), "q-values over both runs are not one run's");
+        Assert.That(Lines(apart, "AllDiaPrecursors.tsv"), Is.EqualTo(Lines(together, "AllDiaPrecursors.tsv")));
+        Assert.That(Lines(apart, "AllDiaPeptides.tsv"), Is.EquivalentTo(Lines(together, "AllDiaPeptides.tsv")));
+        Assert.That(Totals(apart), Is.Not.Empty.And.EqualTo(Totals(together)));
     }
 
     /// <summary>
