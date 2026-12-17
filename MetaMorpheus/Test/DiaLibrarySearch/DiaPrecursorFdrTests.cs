@@ -20,21 +20,23 @@ public class DiaPrecursorFdrTests
     private static DiaPrecursorMatch Match(int precursor, bool decoy, double score, double q = double.NaN) =>
         new(precursor, "PEPTIDE" + precursor, 2, 400, decoy, new Irt(0), new RtMinutes(1), new Irt(0), score, [], q);
 
+    /// <summary>A precursor is its sequence and charge: the second run's library holds the same precursors at other indices.</summary>
     [Test]
     public void EachPrecursorCompetesOnceWithItsBestScore()
     {
         var run1 = new List<DiaPrecursorMatch> { Match(1, false, 0.9), Match(2, false, 0.2), Match(10, true, 0.5) };
-        var run2 = new List<DiaPrecursorMatch> { Match(1, false, 0.1), Match(2, false, 0.8), Match(3, false, 0.3), Match(10, true, 0.6), Match(11, true, 0.25) };
+        var run2 = new List<DiaPrecursorMatch> { Match(1, false, 0.1), Match(2, false, 0.8), Match(3, false, 0.3), Match(10, true, 0.6), Match(11, true, 0.25) }
+            .Select(m => m with { PrecursorIndex = 20 - m.PrecursorIndex }).ToList();
 
         var global = DiaPrecursorFdr.GlobalQValues([run1, run2]);
 
         // Best per precursor: targets 1 (0.9), 2 (0.8), 3 (0.3); decoys 10 (0.6), 11 (0.25)
         double[] expected = DeconvolutionQValueCalculator.AssignQValues([0.9, 0.8, 0.3], [0.6, 0.25]);
-        Assert.That(global.Keys, Is.EquivalentTo(new[] { 1, 2, 3 }), "targets only");
-        Assert.That(global[1], Is.EqualTo(expected[0]));
-        Assert.That(global[2], Is.EqualTo(expected[1]));
-        Assert.That(global[3], Is.EqualTo(expected[2]));
-        Assert.That(global[3], Is.GreaterThan(global[1]), "the decoy at 0.6 outranks target 3");
+        Assert.That(global.Keys, Is.EquivalentTo(new[] { ("PEPTIDE1", 2), ("PEPTIDE2", 2), ("PEPTIDE3", 2) }), "targets only");
+        Assert.That(global[("PEPTIDE1", 2)], Is.EqualTo(expected[0]));
+        Assert.That(global[("PEPTIDE2", 2)], Is.EqualTo(expected[1]));
+        Assert.That(global[("PEPTIDE3", 2)], Is.EqualTo(expected[2]));
+        Assert.That(expected[2], Is.GreaterThan(expected[0]), "the decoy at 0.6 outranks target 3");
     }
 
     [Test]
@@ -48,7 +50,7 @@ public class DiaPrecursorFdrTests
         var global = DiaPrecursorFdr.GlobalQValues([run]);
 
         foreach (var m in run.Where(m => !m.IsDecoy))
-            Assert.That(global[m.PrecursorIndex], Is.EqualTo(m.QValue));
+            Assert.That(global[(m.FullSequence, m.Charge)], Is.EqualTo(m.QValue));
     }
 
     /// <summary>With no decoy scored in any run, D is 0 and (D+1)/T gives every target 1/T, as each run's own q-values do; never 0.</summary>
@@ -60,7 +62,7 @@ public class DiaPrecursorFdrTests
 
         var global = DiaPrecursorFdr.GlobalQValues([run1, run2]);
 
-        Assert.That(global.Keys, Is.EquivalentTo(new[] { 1, 2, 3, 4 }));
+        Assert.That(global, Has.Count.EqualTo(4));
         Assert.That(global.Values, Is.All.EqualTo(1.0 / 4));
     }
 }

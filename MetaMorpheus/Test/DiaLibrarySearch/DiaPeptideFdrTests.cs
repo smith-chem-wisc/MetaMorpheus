@@ -121,4 +121,38 @@ public class DiaPeptideFdrTests
         }
         Assert.That(peptides.Single(p => p.Peptide.BestPrecursorIndex == 6).Run, Is.EqualTo("run0.mzML"));
     }
+
+    /// <summary>
+    /// Groups of runs that share a protease but not a library: each group keeps its own peptides, with their best precursors in
+    /// its own library, and their q-values are those of every run pooled.
+    /// </summary>
+    [Test]
+    public void GroupsOfOneProteaseShareTheirPeptidesQValues()
+    {
+        var random = new Random(5);
+        // The second group's library holds the same peptides at other indices, and 40 of its own
+        List<DiaPrecursorMatch> Run(int firstIndex, int count) => Enumerable.Range(0, count)
+            .Select(i => Match(firstIndex + i, $"PEP{i:D3}K", 2, i % 4 == 0, random.NextDouble() + (i % 4 == 0 ? 0 : 0.4))).ToList();
+        List<DiaPrecursorMatch> first = Run(0, 200), second = Run(1000, 240);
+        var groups = new[] { first, second }.Select((run, g) =>
+        {
+            var best = new DiaPeptideFdr.BestPrecursors();
+            best.Add($"run{g}.mzML", run);
+            return best;
+        }).ToList();
+
+        var peptides = DiaPeptideFdr.BestPrecursors.Assign(groups);
+
+        var pooled = DiaPeptideFdr.Assign(first.Concat(second).ToList()).ToDictionary(p => p.FullSequence, p => p.QValue);
+        Assert.That(peptides.Select(g => g.Count), Is.EqualTo(new[] { 200, 240 }));
+        foreach (var (group, run) in peptides.Zip(new[] { first, second }))
+            foreach (var (peptide, precursor, _) in group)
+            {
+                Assert.That(run, Does.Contain(precursor));
+                Assert.That((peptide.BestPrecursorIndex, peptide.Score), Is.EqualTo((precursor.PrecursorIndex, precursor.Score)));
+                Assert.That(peptide.QValue, Is.EqualTo(pooled[peptide.FullSequence]), peptide.FullSequence);
+            }
+        Assert.That(groups[0].Assign().Select(p => p.Peptide.QValue), Is.Not.EqualTo(peptides[0].Select(p => p.Peptide.QValue)), "one group alone would give others");
+        Assert.That(DiaPeptideFdr.BestPrecursors.Assign([groups[0]]).Single(), Is.EqualTo(groups[0].Assign()), "a protease with one group keeps that group's");
+    }
 }

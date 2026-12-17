@@ -23,11 +23,15 @@ public class DiaLibrarySearchTaskParameters
 {
     /// <summary>
     /// Fragment m/z tolerance, ppm. 20 by default, for Orbitrap MS2; set 10 for Orbitrap Astral MS2, which gained 2.5-13% on
-    /// PXD071205's 5-min runs (see <see cref="DiaLibrarySearchParameters.FragmentTolerancePpm"/>).
+    /// PXD071205's 5-min runs (see <see cref="DiaLibrarySearchParameters.FragmentTolerancePpm"/>). A file's own
+    /// ProductMassTolerance takes its place for that file.
     /// </summary>
     public double FragmentTolerancePpm { get; set; } = new DiaLibrarySearchParameters().FragmentTolerancePpm;
 
-    /// <summary>MS1 precursor m/z tolerance, ppm, around the run's calibrated MS1 offset.</summary>
+    /// <summary>
+    /// MS1 precursor m/z tolerance, ppm, around the run's calibrated MS1 offset. A file's own PrecursorMassTolerance takes
+    /// its place for that file.
+    /// </summary>
     public double Ms1TolerancePpm { get; set; } = new DiaLibrarySearchParameters().Ms1TolerancePpm;
 
     /// <summary>Seed for the classifier, so a search can be repeated exactly.</summary>
@@ -60,8 +64,8 @@ public class DiaLibrarySearchTaskParameters
     /// <summary>
     /// How a predicted library's decoys are made. Permuted by default: each decoy protein a composition-preserving
     /// permutation of its target's tryptic pieces (mzLib's entrapment generator), so every target peptide has a near-isomeric
-    /// decoy, as in the benchmark libraries. Reversed decoys are for a digestion the permuter refuses (not fully specific,
-    /// cleavage-blocking modifications respected, or a rule such as trypsin|P).
+    /// decoy, as in the benchmark libraries. A library whose digestion cannot be permuted (a rule such as trypsin|P's, a
+    /// protease that cleaves at most residues, semi-specific digestion) gets reversed decoys instead, and the search says so.
     /// </summary>
     public DiaLibraryDecoys LibraryDecoys { get; set; } = DiaLibraryDecoys.Permuted;
 
