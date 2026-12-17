@@ -4,8 +4,10 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using EngineLayer;
+using EngineLayer.DiaLibrarySearch;
 using FlashLFQ;
 using MassSpectrometry;
+using Readers;
 
 namespace TaskLayer
 {
@@ -57,6 +59,23 @@ namespace TaskLayer
         public bool ContaminantsWritten { get; init; }
     }
 
+    /// <summary>What a DIA library search's quantification did.</summary>
+    internal sealed record DiaQuantificationFacts
+    {
+        /// <summary>The settings the quantities were made with.</summary>
+        public required DiaLibrarySearchParameters Settings { get; init; }
+        /// <summary>Spectra files searched.</summary>
+        public int Files { get; init; }
+        /// <summary>The library given, or null when the search predicted its own.</summary>
+        public string Library { get; init; }
+        /// <summary>The q-value threshold, as results.txt states it.</summary>
+        public required string Threshold { get; init; }
+        /// <summary>The target rows of AllDiaPrecursors.tsv.</summary>
+        public required IReadOnlyCollection<DiaPrecursorFromTsv> Precursors { get; init; }
+        /// <summary>Contaminants are written to the tables.</summary>
+        public bool ContaminantsWritten { get; init; }
+    }
+
     /// <summary>
     /// <c>QuantificationMethods.md</c>: how the quantities a search writes were made, in words and with references, written
     /// from what the search did beside the tables it describes. A search that was asked to quantify and did not says why.
@@ -66,14 +85,15 @@ namespace TaskLayer
         /// <summary>The file's name.</summary>
         public const string FileName = "QuantificationMethods.md";
 
-        /// <summary>The text: a label-free section, an isobaric section, or why quantification was not done.</summary>
+        /// <summary>The text: a label-free section, an isobaric section, a DIA section, or why quantification was not done.</summary>
         /// <param name="metaMorpheusVersion">MetaMorpheus's version.</param>
         /// <param name="labelFree">What label-free quantification did, or null.</param>
         /// <param name="labelFreeResults">Its results, after contaminant rows were removed, or null.</param>
         /// <param name="multiplex">What isobaric quantification did, or null.</param>
         /// <param name="notDone">Why quantification was asked for and not done, or null.</param>
+        /// <param name="dia">What a DIA library search's quantification did, or null.</param>
         internal static string Text(string metaMorpheusVersion, LabelFreeQuantificationFacts labelFree, FlashLfqResults labelFreeResults,
-            MultiplexQuantificationFacts multiplex, string notDone)
+            MultiplexQuantificationFacts multiplex, string notDone, DiaQuantificationFacts dia = null)
         {
             var md = new StringBuilder("# Quantification methods\n\n");
             string metaMorpheus = metaMorpheusVersion.Length > 0 && char.IsDigit(metaMorpheusVersion[0]) ? $"MetaMorpheus {metaMorpheusVersion}" : "a MetaMorpheus build that is not a release";
@@ -93,6 +113,8 @@ namespace TaskLayer
                 LabelFree(md, labelFree, labelFreeResults, Cite);
             else if (multiplex != null)
                 Multiplex(md, multiplex, Cite);
+            else if (dia != null)
+                Dia(md, dia, Cite);
             else
                 md.Append("**Not quantified.** Quantification was asked for and not done: no identification passed the filters. No quantity in this folder comes from it.\n");
 
@@ -198,6 +220,52 @@ namespace TaskLayer
             });
         }
 
+        private static void Dia(StringBuilder md, DiaQuantificationFacts f, Func<string, string> cite)
+        {
+            var s = f.Settings;
+            string Kinds(Func<DiaPrecursorFromTsv, PrecursorQuantityKind?> kindOf)
+            {
+                string Rows(PrecursorQuantityKind kind) => f.Precursors.Count(p => kindOf(p) == kind).ToString("N0", CultureInfo.InvariantCulture) + $" `{kind}`";
+                return $"{Rows(PrecursorQuantityKind.Value)}, {Rows(PrecursorQuantityKind.BelowFloor)} and {Rows(PrecursorQuantityKind.NotLooked)}";
+            }
+            md.Append("## DIA quantification\n\n")
+                .Append($"Precursors were quantified from their fragments in the MS2 scans, by the DIA library search of MetaMorpheus {cite(MetaMorpheus)}. The table is `AllDiaPrecursors.tsv`: one row per ")
+                .Append("precursor (a sequence with its modifications, at one charge) and spectra file, with its `Precursor Quantity` and its `MS1 Quantity`. ")
+                .Append("No peptide or protein value is made: `AllDiaPeptides.tsv` and `AllDiaProteinGroups.tsv` hold no quantity.\n\n");
+            Steps(md, new List<string>
+            {
+                "**Samples.** No experimental design is read: " + (f.Files == 1 ? "the one spectra file is its own sample." : $"each of the {Count(f.Files, "spectra file")} is its own sample."),
+                "**The library.** " + (f.Library == null ? "Predicted by this search from the protein databases." : $"`{f.Library}`, given to the search.") +
+                " `results.txt` describes it, its decoys included. Decoys are not quantified.",
+                $"**What was quantified.** {Count(f.Precursors.Count, "target precursor row")} at a q-value of at most {f.Threshold}, both in the file and across the files searched together." +
+                (f.ContaminantsWritten ? " Contaminants are quantified and written." : " Contaminants are left out."),
+
+                // DiaLibrarySearchEngine.ScoreCandidates chooses the fragments and reads the traces; mzLib's FragmentQuantity.Area
+                // integrates them, or InterferenceCorrectedAreas; DiaLibrarySearchTask.QuantifyAcrossRuns selects and sums
+                $"**A precursor's quantity in a file** is a sum of fragment areas. The fragments are the library's most intense, {s.TopFragmentCount} at most, by the library's intensities as " +
+                $"adjusted to that file" + (s.DiaNnFragmentFilter ? $", from those between m/z {Num(s.FragmentMinimumMz)} and 1800 with at least {Count(s.FragmentMinimumResidues, "residue")} (from all of them when fewer than 3 qualify)" : "") +
+                $". In each MS2 scan a fragment's intensity is that of {(s.MostIntenseFragmentPeak ? "the most intense peak" : "the peak nearest its m/z")} within the file's fragment tolerance " +
+                "(`DiaCalibrationSummary.tsv`). Its area is summed over the scans of the precursor's elution peak, less a flat baseline at the lower of the peak's two ends. " +
+                "It is intensity times scans, not time, so files with different cycle times are not on one scale. " +
+                (s.QuantityInterferenceCorrection ? $"Each trace was first corrected for interference, by DIA-NN's method {cite(DiaNn)}. "
+                    : "Nothing is corrected for interference: another peptide's signal at a fragment's m/z is part of its area, and pulls ratios between files towards 1. ") +
+                (s.QuantityFragmentCount is { } chosen
+                    ? $"The sum is of the {chosen} fragments that follow the elution profile best on average over the files, chosen once for every file, as DIA-NN does {cite(DiaNn)}"
+                    : "The sum is of every one of these fragments. They are chosen file by file, so a precursor's sums in two files need not hold the same ones") +
+                (s.QuantityCorrelationGate > 0 ? $", leaving out, in each file, any that correlates with the profile below {Num(s.QuantityCorrelationGate)}." : "."),
+
+                "**The MS1 quantity** is the area of the precursor's monoisotopic peak over the same scans, read from the MS1 scan nearest each MS2 scan, with the same baseline. It is a quantity of its own, " +
+                "never added to the fragments' or used in their place.",
+
+                "**Normalization.** None: the values are as measured.",
+
+                $"**Missing values.** Nothing was imputed, and nothing was carried from one file to another: a precursor with no row for a file was not identified there. A blank quantity is not a measured zero, and " +
+                $"its state column says what it is. `BelowFloor`: it was looked for, and nothing rose above the floor ({Num(DiaLibrarySearchEngine.QuantityFloor)}). `NotLooked`: there was nothing to measure, " +
+                $"because fewer than {FragmentQuantity.MinimumFragments} fragments (or, for MS1, the one peak) gave an area. " +
+                $"`Quantity State` holds {Kinds(p => p.QuantityState)}; `MS1 Quantity State` holds {Kinds(p => p.Ms1QuantityState)}.",
+            });
+        }
+
         private static void Steps(StringBuilder md, IReadOnlyList<string> steps)
         {
             for (int i = 0; i < steps.Count; i++) md.Append($"{i + 1}. {steps[i]}\n");
@@ -217,6 +285,8 @@ namespace TaskLayer
             "*J. Proteome Res.* **2018**, 17 (1), 386-391. https://doi.org/10.1021/acs.jproteome.7b00608";
         private const string PipEcho = "Solivais, A. J.; Boekweg, H.; Smith, L. M.; Noble, W. S.; Shortreed, M. R.; Payne, S. H.; Keich, U. Improved Detection of Differentially Abundant " +
             "Proteins through FDR-Control of Peptide-Identity-Propagation. *J. Proteome Res.* **2025**, 24 (9), 4437-4449. https://doi.org/10.1021/acs.jproteome.5c00065";
+        private const string DiaNn = "Demichev, V.; Messner, C. B.; Vernardis, S. I.; Lilley, K. S.; Ralser, M. DIA-NN: Neural Networks and Interference Correction Enable Deep Proteome " +
+            "Coverage in High Throughput. *Nat. Methods* **2020**, 17 (1), 41-44. https://doi.org/10.1038/s41592-019-0638-x";
         private const string Tukey = "Tukey, J. W. *Exploratory Data Analysis*; Addison-Wesley: Reading, MA, **1977**.";
     }
 }

@@ -15,7 +15,7 @@ namespace GuiFunctions.Util;
 /// the non-specific search engine can use. See <c>DigestionParams.SearchModeType</c> in mzLib for the full table.</para>
 /// <para>Windows that build a <see cref="DigestionParams"/> without passing them reset every task to Full and Both on
 /// save, which silently turned a semi-specific task into a fully specific one. The Search window has its own semi- and
-/// non-specific controls and does not use this class.</para>
+/// non-specific controls, but none for a semi-specific Classic or Modern search; see <see cref="ForSearchTypeChoice"/>.</para>
 /// </remarks>
 public static class TaskWindowSearchMode
 {
@@ -39,6 +39,27 @@ public static class TaskWindowSearchMode
         loaded is DigestionParams digestionParams
             ? (digestionParams.SearchModeType, digestionParams.FragmentationTerminus)
             : (CleavageSpecificity.Full, FragmentationTerminus.Both);
+
+    /// <summary>
+    /// Whether a loaded Search task is a Classic or Modern search of semi-specific peptides, which the Search window has no
+    /// control for. Its "Semi-Specific Search" button is the non-specific search engine, which saves Semi too, so the search
+    /// mode alone does not tell the two apart.
+    /// </summary>
+    public static bool IsSemiSpecificClassicOrModern(SearchTask loaded) =>
+        loaded.SearchParameters.SearchType != SearchType.NonSpecific && IsSemiSpecific(loaded.CommonParameters.DigestionParams);
+
+    /// <summary>
+    /// The search mode the Search window saves, given the one its search-type buttons stand for. Classic and Modern stand for
+    /// Full, but a task that was loaded as a semi-specific Classic or Modern search stays semi-specific.
+    /// </summary>
+    /// <param name="shown">Semi or None for the window's semi- and non-specific searches, Full for Classic and Modern.</param>
+    /// <param name="loadedSemiSpecific"><see cref="IsSemiSpecificClassicOrModern"/> for the task the window opened.</param>
+    /// <param name="protease">The protease the window shows. Semi is kept only for one that cuts: mzLib applies Semi to any
+    /// protease, so top-down with Semi would digest into truncated proteins.</param>
+    public static CleavageSpecificity ForSearchTypeChoice(CleavageSpecificity shown, bool loadedSemiSpecific, DigestionAgent protease) =>
+        shown == CleavageSpecificity.Full && loadedSemiSpecific && protease.CleavageSpecificity == CleavageSpecificity.Full
+            ? CleavageSpecificity.Semi
+            : shown;
 
     /// <summary>
     /// The protease a window shows and saves for a loaded task: the one the user chose. That is
