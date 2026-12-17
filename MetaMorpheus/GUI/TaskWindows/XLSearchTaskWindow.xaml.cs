@@ -31,13 +31,16 @@ namespace MetaMorpheusGUI
         private readonly ObservableCollection<ModTypeForTreeViewModel> VariableModTypeForTreeViewObservableCollection = new ObservableCollection<ModTypeForTreeViewModel>();
         private CustomFragmentationWindow CustomFragmentationWindow;
         private DeconHostViewModel DeconHostViewModel;
+        private bool AutomaticallyAskAndOrUpdateParametersBasedOnProtease = true;
 
         public XLSearchTaskWindow(XLSearchTask task)
         {
             InitializeComponent();
+            AutomaticallyAskAndOrUpdateParametersBasedOnProtease = false;
             PopulateChoices();
             TheTask = task ?? new XLSearchTask();
             UpdateFieldsFromTask(TheTask);
+            AutomaticallyAskAndOrUpdateParametersBasedOnProtease = true;
             DeisotopingControl.DataContext = DeconHostViewModel;
 
             if (task == null)
@@ -161,6 +164,7 @@ namespace MetaMorpheusGUI
                 SearchModeWarningTextBlock.Text = searchModeWarning;
                 SearchModeWarningTextBlock.Visibility = searchModeWarning == null ? Visibility.Collapsed : Visibility.Visible;
                 initiatorMethionineBehaviorComboBox.SelectedIndex = (int)digestionParams.InitiatorMethionineBehavior;
+                CheckBoxRespectCleavageBlockingModifications.IsChecked = digestionParams.RespectCleavageBlockingModifications;
                 CheckBoxRespectCleavagePromotingModifications.IsChecked = digestionParams.RespectCleavagePromotingModifications;
             }
 
@@ -292,6 +296,7 @@ namespace MetaMorpheusGUI
             DigestionParams digestionParamsToSave = TaskWindowDigestionParams.ForSave(TheTask.CommonParameters.DigestionParams,
                 protease.Name, MaxMissedCleavages, MinPeptideLength, MaxPeptideLength, MaxModificationIsoforms,
                 initiatorMethionineBehavior: InitiatorMethionineBehavior,
+                respectCleavageBlockingModifications: CheckBoxRespectCleavageBlockingModifications.IsChecked.Value,
                 respectCleavagePromotingModifications: CheckBoxRespectCleavagePromotingModifications.IsChecked.Value);
 
             Tolerance ProductMassTolerance;
@@ -465,6 +470,15 @@ namespace MetaMorpheusGUI
             if (((Protease)proteaseComboBox.SelectedItem).Name.Contains("non-specific"))
             {
                 MaxPeptideLengthTextBox.Text = maxLength.ToString();
+            }
+
+            if (AutomaticallyAskAndOrUpdateParametersBasedOnProtease
+                && TaskWindowCleavagePromoting.RecommendTickingTheBox((Protease)proteaseComboBox.SelectedItem,
+                    CheckBoxRespectCleavagePromotingModifications.IsChecked == true,
+                    TaskWindowSearchMode.Preserve(TheTask.CommonParameters.DigestionParams).SearchModeType)
+                && UpdateGUISettings.UseOGlycoproteaseRecommendedSettings())
+            {
+                CheckBoxRespectCleavagePromotingModifications.IsChecked = true;
             }
         }
 

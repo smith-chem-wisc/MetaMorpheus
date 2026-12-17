@@ -181,7 +181,9 @@ namespace Test
             Assert.That(psm.NextAminoAcid, Is.EqualTo("G"));
             Assert.That(psm.Notch, Is.EqualTo("0"));
             Assert.That(psm.OrganismName, Is.EqualTo("Homo sapiens"));
-            Assert.That(0, Is.EqualTo(psm.PEP).Within(1E-04));
+            // The PEP column is the estimated PEP: the best-ranked block of this small search holds 203 targets and 6 decoys,
+            // so 6 / 203. The classifier's own value for this match is below 1E-04.
+            Assert.That(psm.PEP, Is.EqualTo(6.0 / 203).Within(1E-04));
             Assert.That(0.005, Is.EqualTo(psm.PEP_QValue).Within(1E-03));
             Assert.That(psm.PeptideDescription, Is.EqualTo("full"));
             Assert.That(psm.PeptideMonoMass, Is.EqualTo("2125.92875"));

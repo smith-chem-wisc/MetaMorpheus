@@ -9,6 +9,7 @@ using System.Linq;
 using EngineLayer.DatabaseLoading;
 using FlashLFQ;
 using MassSpectrometry;
+using Omics.Digestion;
 using Omics.Modifications;
 using Omics.SpectrumMatch;
 using Proteomics.ProteolyticDigestion;
@@ -110,6 +111,14 @@ namespace TaskLayer
 
                         var protein_oglyco_localization_file = Path.Combine(OutputFolder, "protein_oglyco_localization.tsv");
                         WriteGlycoFile.WriteProteinGlycoLocalization(ProteinLevelLocalization, protein_oglyco_localization_file);
+
+                        if (glycoSearchParameters.ApplyGlycoproteaseCleavageRule)
+                        {
+                            var cleavageRuleSites = CleavageRuleSite.Find(OglyInAllPsms
+                                .Where(p => p.FdrInfo.QValue <= 0.01 && !p.IsDecoy && !p.IsContaminant && p.Accession != null && p.OneBasedStartResidue.HasValue)
+                                .Select(p => ((DigestionProduct)p.BestMatchingBioPolymersWithSetMods.First().SpecificBioPolymer, p.DigestionParams.DigestionAgent, Level1SiteKeys(p))));
+                            WriteGlycoFile.WriteCleavageRuleSites(cleavageRuleSites, Path.Combine(OutputFolder, "oglyco_cleavage_rule_sites.tsv"));
+                        }
                         // Writing the oglyco results to a file and summary text
                         WriteGlycoFile.WritePsmGlycoToTsv(OglyInAllPsms, writtenFileOGlyco, true); //we write this last so localization can be attempted 
                         
@@ -298,6 +307,14 @@ namespace TaskLayer
             }
         }
 
+        // The site keys a PSM written as Level 1 places glycans on; null at any other level.
+        private static IEnumerable<int> Level1SiteKeys(GlycoSpectralMatch psm) =>
+            psm.Routes is { Count: > 0 } && psm.LocalizationGraphs is { Count: > 0 }
+            && GlycoSpectralMatch.CorrectLocalizationLevel(psm.ModSitePairProbDict, psm.LocalizationGraphs.First(), psm.Routes.First(),
+                psm.LocalizedGlycan, psm.LocalizationLevel) == LocalizationLevel.Level1
+                ? psm.Routes.First().ModSitePairs.Select(pair => pair.SiteIndex)
+                : null;
+
         //Calculate the FDR of single peptide FP/TP
         private void SingleFDRAnalysis(List<GlycoSpectralMatch> items, CommonParameters commonParameters, List<string> taskIds)
         {
@@ -345,7 +362,13 @@ namespace TaskLayer
             }
 
             //get non-ambigous psms above cutoffs that are normally used for parsimony
-            List<SpectralMatch>  _filteredPsms = psmsForProteinParsimony.Where(p => p.FullSequence != null && p.FdrInfo.QValue <= 0.01 && p.FdrInfo.QValueNotch <= 0.01).ToList();
+            List<SpectralMatch> _filteredPsms = FilteredPsms.Filter(psmsForProteinParsimony, null,
+                includeDecoys: true,
+                includeContaminants: true,
+                includeAmbiguous: true,
+                includeAmbiguousMods: false,
+                filterType: FilterType.QValueAndQValueNotch,
+                filterThreshold: 0.01).FilteredPsmsList;
 
             // if there are no peptides observed, there are no proteins; return an empty list of protein groups
             if (_filteredPsms.Count != 0)
@@ -499,11 +522,15 @@ namespace TaskLayer
             }
 
             // get PSMs to pass to FlashLFQ
-            var unambiguousPsmsBelowOnePercentFdr = Parameters.AllPsms.Where(p =>
-                p.FdrInfo.QValue <= 0.01
-                && p.FdrInfo.QValueNotch <= 0.01
-                && !p.IsDecoy
-                && p.FullSequence != null).ToList();
+            var unambiguousPsmsBelowOnePercentFdr = FilteredPsms.Filter(Parameters.AllPsms.Cast<SpectralMatch>(), null,
+                includeDecoys: false,
+                includeContaminants: true,
+                includeAmbiguous: true,
+                includeAmbiguousMods: false,
+                filterType: FilterType.QValueAndQValueNotch,
+                filterThreshold: 0.01).FilteredPsmsList
+                .Cast<GlycoSpectralMatch>()
+                .ToList();
 
             // pass protein group info for each PSM
             var psmToProteinGroups = new Dictionary<SpectralMatch, List<FlashLFQ.ProteinGroup>>();
@@ -651,7 +678,6 @@ namespace TaskLayer
             }
 
             foreach (var form in psmsForQuantification
-                .Where(p => p.FullSequence != null)
                 .GroupBy(p => (p.FullFilePath, p.FullSequence)))
             {
                 if (!filesByPath.TryGetValue(form.Key.FullFilePath, out var spectraFile)
