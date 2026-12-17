@@ -269,6 +269,13 @@ namespace TaskLayer
 
             // start loading all data in the background while task is being set up
             LoadModifications(taskId, out var variableModifications, out var fixedModifications, out var localizeableModificationTypes);
+            if (SearchParameters.SearchType == SearchType.NonSpecific)
+            {
+                foreach (var mod in NonSpecificEnzymeSearchEngine.GetVariableTerminalModsWithUnmatchableMotif(CommonParameters.DigestionParams.FragmentationTerminus, variableModifications))
+                {
+                    Warn($"Variable modification {mod.IdWithMotif} has motif \"{mod.Target}\". The non-specific search only places terminal modifications inside a peptide when the motif is a single residue, so it will not be considered at those positions.");
+                }
+            }
 
             // start loading proteins in the background
             // one view of each database for every index key this task builds; see SnapshotDatabases
