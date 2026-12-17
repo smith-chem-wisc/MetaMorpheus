@@ -50,3 +50,15 @@ If you prefer discoverable typed tools over shell commands, add a **user-global*
 ```
 
 Merge this entry into existing config rather than replacing other settings. Without arguments, the executable serves MCP over stdio (stdout reserved for protocol, logs to stderr). A workspace-local config or a running MetaMorpheus window is **not** required for CLI use. The MCP tools provide per-window state, file management, exact PSM selection, tabs, scan/chimera choices, and filters; there is no bulk result-mining tool. CLI `show` is the one-call launch-and-display path.
+
+## Skill for coding agents
+
+`skill/metadraw/` is an agent skill (a `SKILL.md` with one reference file) that teaches a model to use this tool: how to pick the PSM row from a result table, where MetaMorpheus records the spectra file path, which window a command acts on, how to write `--args` JSON from bash and PowerShell, and what each exit code calls for. An agent that only has `metadraw --help` reaches the same result by trial and error; with the skill it gets there without failed calls.
+
+To install it for Claude Code, copy the folder into your skills directory:
+
+```powershell
+Copy-Item -Recurse MetaMorpheus\MetaDrawAgentMcp\skill\metadraw "$env:USERPROFILE\.claude\skills\metadraw"
+```
+
+Other agents that read `SKILL.md` folders can use the same copy. The skill covers the CLI and, in `references/mcp.md`, the MCP tools.
