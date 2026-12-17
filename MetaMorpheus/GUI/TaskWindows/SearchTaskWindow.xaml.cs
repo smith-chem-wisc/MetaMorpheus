@@ -46,6 +46,7 @@ namespace MetaMorpheusGUI
         private RnaTerminalCapsViewModel _rnaTerminalCapsViewModel;
         private string _defaultMultiplexType = "TMT10";
         private DeconHostViewModel DeconHostViewModel;
+        private bool _loadedSemiSpecificClassicOrModern; // read on load: a save that stops half way has already changed TheTask's SearchType
 
         internal SearchTask TheTask { get; private set; }
 
@@ -288,6 +289,7 @@ namespace MetaMorpheusGUI
             {
                 ProteaseComboBox.SelectedItem = task.CommonParameters.DigestionParams.DigestionAgent;
             }
+            _loadedSemiSpecificClassicOrModern = TaskWindowSearchMode.IsSemiSpecificClassicOrModern(task);
             ClassicSearchRadioButton.IsChecked = task.SearchParameters.SearchType == SearchType.Classic;
             ModernSearchRadioButton.IsChecked = task.SearchParameters.SearchType == SearchType.Modern;
             
@@ -560,7 +562,7 @@ namespace MetaMorpheusGUI
                     protease.Name, maxMissedCleavages, minPeptideLengthValue, maxPeptideLengthValue, maxModificationIsoformsValue,
                     maxModsForPeptides: maxModsForPeptideValue,
                     initiatorMethionineBehavior: initiatorMethionineBehavior,
-                    searchMode: (searchModeType, fragmentationTerminus),
+                    searchMode: (TaskWindowSearchMode.ForSearchTypeChoice(searchModeType, _loadedSemiSpecificClassicOrModern, protease), fragmentationTerminus),
                     generateUnlabeledProteinsForSilac: CheckBoxQuantifyUnlabeledForSilac.IsChecked.Value,
                     respectCleavageBlockingModifications: CheckBoxRespectCleavageBlockingModifications.IsChecked.Value,
                     respectCleavagePromotingModifications: CheckBoxRespectCleavagePromotingModifications.IsChecked.Value);
