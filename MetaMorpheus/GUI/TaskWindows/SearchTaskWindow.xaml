@@ -685,21 +685,37 @@
                                     </CheckBox.ToolTip>
                                 </CheckBox>
                                 <CheckBox x:Name="WriteSpectralLibraryCheckBox" Content="Write spectral library" />
-                                <StackPanel Orientation="Horizontal" Margin="20,0,0,0" IsEnabled="{Binding IsChecked, ElementName=WriteSpectralLibraryCheckBox}">
+                                <StackPanel Orientation="Horizontal" Margin="20,0,0,0" IsEnabled="{Binding IsChecked, ElementName=WriteSpectralLibraryCheckBox}"
+                                            Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
                                     <Label Content="Format:" />
                                     <ComboBox x:Name="SpectralLibraryFormatComboBox" SelectedValuePath="Tag" VerticalAlignment="Center" MinWidth="90"
-                                              ToolTip="An .msl library is smaller and faster to open, and is the format the DIA library search and 'Update spectral library' work with. Other programs read .msp.">
+                                              ToolTip="An .msl library is smaller and faster to open. Other programs read .msp. Both hold only the spectra this search measured, with no decoys, so a DIA library search does not accept them.">
                                         <ComboBoxItem Content=".msp" Tag="{x:Static taskLayer:SpectralLibraryFormat.Msp}" />
                                         <ComboBoxItem Content=".msl" Tag="{x:Static taskLayer:SpectralLibraryFormat.Msl}" />
                                         <ComboBoxItem Content="both" Tag="{x:Static taskLayer:SpectralLibraryFormat.MspAndMsl}" />
                                     </ComboBox>
-                                    <Label Content="Retention times:" Margin="10,0,0,0" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}" />
+                                    <Label Content="Retention times:" Margin="10,0,0,0" />
                                     <ComboBox x:Name="SpectralLibraryRetentionTimeComboBox" SelectedValuePath="Tag" VerticalAlignment="Center" MinWidth="150"
-                                              Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}"
-                                              ToolTip="Experimental: each spectrum's scan time, in minutes. It holds only for the run the spectrum came from. Biognosys iRT: each measured time converted to the iRT scale of the Biognosys kit, so times from different runs compare, and a DIA library search can use them. It runs on this computer, and the kit does not have to be in the samples. A peptide without a trustworthy measured time is given none.">
+                                              ToolTip="Experimental: each spectrum's scan time, in minutes. It holds only for the run the spectrum came from. Biognosys iRT: each measured time converted to the iRT scale of the Biognosys kit, so times from different runs compare. It runs on this computer, and the kit does not have to be in the samples. A peptide without a trustworthy measured time is given none.">
                                         <ComboBoxItem Content="experimental (minutes)" Tag="{x:Static taskLayer:SpectralLibraryRetentionTime.Experimental}" />
                                         <ComboBoxItem Content="Biognosys iRT" Tag="{x:Static taskLayer:SpectralLibraryRetentionTime.BiognosysIrt}" />
                                     </ComboBox>
+                                    <TextBlock x:Name="SpectralLibraryMinutesNote" Text="Minutes hold for one run only" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="DarkRed">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <MultiDataTrigger>
+                                                        <MultiDataTrigger.Conditions>
+                                                            <Condition Binding="{Binding SelectedValue, ElementName=SpectralLibraryFormatComboBox}" Value="{x:Static taskLayer:SpectralLibraryFormat.Msl}" />
+                                                            <Condition Binding="{Binding SelectedValue, ElementName=SpectralLibraryRetentionTimeComboBox}" Value="{x:Static taskLayer:SpectralLibraryRetentionTime.Experimental}" />
+                                                        </MultiDataTrigger.Conditions>
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </MultiDataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
                                 </StackPanel>
                                 <CheckBox x:Name="UpdateSpectralLibraryCheckBox" Content="Update spectral library" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}" />
                                 <CheckBox x:Name="CompressIndividualResultsCheckBox" Content="Compress individual file results" IsEnabled="{Binding IsChecked, ElementName=WriteIndividualResultsCheckBox}"/>
