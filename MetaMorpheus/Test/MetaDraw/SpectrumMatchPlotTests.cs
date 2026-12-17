@@ -381,6 +381,165 @@ namespace Test.MetaDraw
                 "RefreshPlot should redraw the bottom mirror sequence canvas when sequence-display settings change.");
         }
 
+        private static void SetSpectrumMatchProperty(SpectrumMatchFromTsv sm, string propertyName, object value)
+        {
+            typeof(SpectrumMatchFromTsv).GetProperty(propertyName)!.SetValue(sm, value);
+        }
+
+        [Test]
+        public void MirrorPlotRebuild_MissingInputs_DoesNotBuildPlot()
+        {
+            var allPsms = metadrawLogic.FilteredListOfPsms.ToList();
+            var otherPsm = allPsms.First(p => !ReferenceEquals(p, psm));
+
+            // Left PSM's data file is not loaded
+            var mirrorPlotViewModel = new GuiFunctions.MetaDraw.MirrorPlotTabViewModel { MirrorPlotView = new OxyPlot.Wpf.PlotView() };
+            mirrorPlotViewModel.ProcessMirrorData(allPsms, new Dictionary<string, MsDataFile>());
+            mirrorPlotViewModel.SelectedLeftPsm = psm;
+            mirrorPlotViewModel.SelectedRightPsm = psm;
+            Assert.That(mirrorPlotViewModel.MirrorPlot, Is.Null);
+
+            // Right PSM's data file is not loaded
+            string originalFileName = otherPsm.FileNameWithoutExtension;
+            try
+            {
+                SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.FileNameWithoutExtension), "NotLoaded");
+                mirrorPlotViewModel = new GuiFunctions.MetaDraw.MirrorPlotTabViewModel { MirrorPlotView = new OxyPlot.Wpf.PlotView() };
+                mirrorPlotViewModel.ProcessMirrorData(allPsms, metadrawLogic.MsDataFiles);
+                mirrorPlotViewModel.SelectedLeftPsm = psm;
+                mirrorPlotViewModel.SelectedRightPsm = otherPsm;
+                Assert.That(mirrorPlotViewModel.MirrorPlot, Is.Null);
+            }
+            finally
+            {
+                SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.FileNameWithoutExtension), originalFileName);
+            }
+
+            // Data file is loaded but the scan is missing
+            var fileWithoutScans = new GenericMsDataFile(new MsDataScan[psm.Ms2ScanNumber], null);
+            mirrorPlotViewModel = new GuiFunctions.MetaDraw.MirrorPlotTabViewModel { MirrorPlotView = new OxyPlot.Wpf.PlotView() };
+            mirrorPlotViewModel.ProcessMirrorData(allPsms,
+                new Dictionary<string, MsDataFile> { [psm.FileNameWithoutExtension] = fileWithoutScans });
+            mirrorPlotViewModel.SelectedLeftPsm = psm;
+            mirrorPlotViewModel.SelectedRightPsm = psm;
+            Assert.That(mirrorPlotViewModel.MirrorPlot, Is.Null);
+
+            // No plot view to draw into
+            mirrorPlotViewModel = new GuiFunctions.MetaDraw.MirrorPlotTabViewModel();
+            mirrorPlotViewModel.ProcessMirrorData(allPsms, metadrawLogic.MsDataFiles);
+            mirrorPlotViewModel.SelectedLeftPsm = psm;
+            mirrorPlotViewModel.SelectedRightPsm = psm;
+            Assert.That(mirrorPlotViewModel.MirrorPlot, Is.Null);
+        }
+
+        [Test]
+        public void MirrorPlotRefreshSequencesAndExport_WithoutSelection_DoNothing()
+        {
+            var mirrorPlotViewModel = new GuiFunctions.MetaDraw.MirrorPlotTabViewModel
+            {
+                TopCanvasExport = new Canvas(),
+                BottomCanvasExport = new Canvas()
+            };
+            mirrorPlotViewModel.TopCanvasExport.Children.Add(new Canvas());
+            mirrorPlotViewModel.BottomCanvasExport.Children.Add(new Canvas());
+
+            mirrorPlotViewModel.RefreshSequences();
+
+            Assert.That(mirrorPlotViewModel.TopCanvasExport.Children.Count, Is.EqualTo(0));
+            Assert.That(mirrorPlotViewModel.BottomCanvasExport.Children.Count, Is.EqualTo(0));
+
+            // No plot has been built, so export should return without writing anything
+            Assert.DoesNotThrow(() => mirrorPlotViewModel.ExportPlot());
+        }
+
+        [Test]
+        public void MirrorPlotRenderToBitmap_UnsizedElement_UsesDefaultSize()
+        {
+            var renderMethod = typeof(GuiFunctions.MetaDraw.MirrorPlotTabViewModel)
+                .GetMethod("RenderFrameworkElementToBitmap", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.That(renderMethod, Is.Not.Null);
+
+            using var bitmap = (System.Drawing.Bitmap)renderMethod!.Invoke(null, new object[] { new Grid() })!;
+
+            Assert.That(bitmap.Width, Is.GreaterThan(0));
+            Assert.That(bitmap.Height, Is.GreaterThan(0));
+            Assert.That((double)bitmap.Width / bitmap.Height, Is.EqualTo(700.0 / 490.0).Within(0.01),
+                "An element with no size should be rendered at the default 700 x 490.");
+        }
+
+        [Test]
+        public void MirrorPlotBottomDescription_ShowsRnaLabelIonMobilityAndShortAccession()
+        {
+            var otherPsm = metadrawLogic.FilteredListOfPsms.First(p => !ReferenceEquals(p, psm));
+            string originalAccession = otherPsm.Accession;
+            double? originalOneOverK0 = otherPsm.OneOverK0;
+            string originalMonoMass = otherPsm.MonoisotopicMassString;
+            bool originalRnaMode = GuiGlobalParamsViewModel.Instance.IsRnaMode;
+            var originalDescription = MetaDrawSettings.SpectrumDescription.ToDictionary(p => p.Key, p => p.Value);
+
+            try
+            {
+                SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.Accession), "P1");
+                SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.OneOverK0), (double?)0.95);
+                SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.MonoisotopicMassString), "N/A");
+                foreach (var key in MetaDrawSettings.SpectrumDescription.Keys.ToList())
+                    MetaDrawSettings.SpectrumDescription[key] = true;
+                GuiGlobalParamsViewModel.Instance.IsRnaMode = true;
+
+                var scanA = metadrawLogic.MsDataFiles[psm.FileNameWithoutExtension].GetOneBasedScan(psm.Ms2ScanNumber);
+                var scanB = metadrawLogic.MsDataFiles[otherPsm.FileNameWithoutExtension].GetOneBasedScan(otherPsm.Ms2ScanNumber);
+                var mirrorPlotView = new OxyPlot.Wpf.PlotView();
+                _ = new MirrorSpectrumMatchPlot(mirrorPlotView, psm, scanA, psm.MatchedIons,
+                    otherPsm, scanB, otherPsm.MatchedIons);
+
+                string bottomDescription = mirrorPlotView.Model.Annotations
+                    .OfType<PlotTextAnnotation>()
+                    .Last()
+                    .Text;
+
+                Assert.That(bottomDescription, Does.Contain("Transcript: "));
+                Assert.That(bottomDescription, Does.Contain("1/K₀: 0.95"));
+                Assert.That(bottomDescription, Does.Contain("Accession: P1\r\n"));
+                Assert.That(bottomDescription, Does.Contain("Theoretical Mass: N/A"));
+            }
+            finally
+            {
+                GuiGlobalParamsViewModel.Instance.IsRnaMode = originalRnaMode;
+                foreach (var entry in originalDescription)
+                    MetaDrawSettings.SpectrumDescription[entry.Key] = entry.Value;
+                SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.Accession), originalAccession);
+                SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.OneOverK0), originalOneOverK0);
+                SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.MonoisotopicMassString), originalMonoMass);
+            }
+        }
+
+        [Test]
+        public void PeptideSpectrumMatchPlot_UnmatchedMirrorIons_AreAnnotated()
+        {
+            var scan = metadrawLogic.MsDataFiles[psm.FileNameWithoutExtension].GetOneBasedScan(psm.Ms2ScanNumber);
+
+            var baselinePlotView = new OxyPlot.Wpf.PlotView();
+            _ = new PeptideSpectrumMatchPlot(baselinePlotView, psm, scan, psm.MatchedIons);
+            int baselineSeriesCount = baselinePlotView.Model.Series.Count;
+
+            // Mirror ions with no counterpart among the PSM's matched ions leave both intensity sums at zero,
+            // which exercises the zero-sum guard when scaling the mirrored ions.
+            var unmatchedMirrorIons = psm.MatchedIons
+                .Select(p =>
+                {
+                    var product = p.NeutralTheoreticalProduct;
+                    var shifted = new Product(product.ProductType, product.Terminus, product.NeutralMass,
+                        product.FragmentNumber + 1000, product.ResiduePosition, product.NeutralLoss);
+                    return new MatchedFragmentIon(shifted, p.Mz, p.Intensity, p.Charge);
+                })
+                .ToList();
+
+            var mirrorPlotView = new OxyPlot.Wpf.PlotView();
+            Assert.DoesNotThrow(() =>
+                _ = new PeptideSpectrumMatchPlot(mirrorPlotView, psm, scan, psm.MatchedIons, mirrorIons: unmatchedMirrorIons));
+            Assert.That(mirrorPlotView.Model.Series.Count, Is.GreaterThan(baselineSeriesCount));
+        }
+
         [Test]
         public static void TestCrossLinkSpectrumMatchPlot()
         { 
