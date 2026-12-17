@@ -16,6 +16,7 @@ public class CachedProteinGroupTests
         original.BestPeptideScore = 88.9;
         original.CumulativeTarget = 10;
         original.CumulativeDecoy = 1;
+        original.BestPeptideEstimatedPEP = 0.03;
 
         object cachedProteinGroup = CreateCachedProteinGroup(original);
 
@@ -35,6 +36,7 @@ public class CachedProteinGroupTests
             Assert.That(runtimeCopy.BestPeptideScore, Is.EqualTo(88.9).Within(1e-10));
             Assert.That(runtimeCopy.CumulativeTarget, Is.EqualTo(10));
             Assert.That(runtimeCopy.CumulativeDecoy, Is.EqualTo(1));
+            Assert.That(runtimeCopy.BestPeptideEstimatedPEP, Is.EqualTo(0.03), "the Best Peptide PEP column reports it");
             Assert.That(runtimeCopy.QValue, Is.EqualTo(0.02).Within(1e-10));
         });
     }

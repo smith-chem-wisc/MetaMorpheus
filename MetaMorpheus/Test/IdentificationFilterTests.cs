@@ -424,6 +424,72 @@ namespace Test
             Assert.That((groups["X"].QValue, groups["Y"].QValue), Is.EqualTo((0.0, 0.5)), "Y ranks after the decoy");
         }
 
+        // The "Best Peptide PEP" column reports the estimated PEP of the same match, at peptide level, as the PEP q-value
+        // beside it is. Y's best-scoring match has 0.02 at peptide level and 0.004 at PSM level; its repeat has a lower
+        // PSM-level estimate and no peptide-level one. W's match never got a peptide-level estimate, so W reports its
+        // PSM-level one. X was never estimated and reports the classifier's value.
+        [Test]
+        public static void ProteinFdr_ReportsThePeptideLevelEstimatedPepOfTheBestScoringMatch()
+        {
+            var x = OneGroup("X", "ACDEFK", decoy: false, score: 60, notch: 0.001, pep: 0.0001, peptidePepQ: 0.0001);
+            var y = OneGroup("Y", "GHILMK", decoy: false, score: 50, notch: 0.001, pep: 0.01, peptidePepQ: 0.01);
+            var w = OneGroup("W", "NQSTVK", decoy: false, score: 40, notch: 0.001, pep: 0.005, peptidePepQ: 0.005);
+            y.Psm.PsmFdrInfo.EstimatedPep = 0.004;
+            y.Psm.PeptideFdrInfo.EstimatedPep = 0.02;
+            w.Psm.PsmFdrInfo.EstimatedPep = 0.03;
+            var repeat = Repeat(y.Psm, score: 20, pep: 0);
+            repeat.PeptideFdrInfo = new FdrInfo { PEP_QValue = 2 };
+            repeat.PsmFdrInfo.EstimatedPep = 0.001;
+
+            var results = (ProteinScoringAndFdrResults)new ProteinScoringAndFdrEngine(
+                new List<ProteinGroup> { x.Group, y.Group, w.Group }, new List<SpectralMatch> { x.Psm, y.Psm, repeat, w.Psm },
+                noOneHitWonders: false, treatModPeptidesAsDifferentPeptides: true, mergeIndistinguishableProteinGroups: false, Chosen(FilterType.PepQValue),
+                new List<(string, CommonParameters)>(), new List<string>()).Run();
+            var groups = results.SortedAndScoredProteinGroups.ToDictionary(g => g.ProteinGroupName);
+
+            Assert.That(groups["Y"].BestPeptideEstimatedPEP, Is.EqualTo(0.02), "peptide level, not the match's 0.004 or the repeat's 0.001");
+            Assert.That(groups["Y"].BestPeptidePEP, Is.EqualTo(0.01), "the classifier's value, which is not reported, is left as it was");
+            Assert.That(groups["W"].BestPeptideEstimatedPEP, Is.EqualTo(0.03), "no peptide-level estimate, so the PSM-level one");
+            Assert.That(groups["X"].BestPeptideEstimatedPEP, Is.Null, "nothing was estimated");
+            Assert.That(groups["X"].ToString().Split('\t').Last(), Is.EqualTo(0.0001.ToString()), "so the column falls back to the classifier's value");
+        }
+
+        // A match ambiguous in which modifications it carries belongs to no one peptide, so its group reads the match's own
+        // estimates: V1's at peptide level, and V2's at PSM level, as V2 has no peptide-level values at all.
+        [Test]
+        public static void ProteinFdr_EstimatedPepOfAModificationAmbiguousMatchIsItsOwn()
+        {
+            static (ProteinGroup Group, SpectralMatch Psm) Ambiguous(string accession, string sequence, double score)
+            {
+                var one = OneGroup(accession, sequence, decoy: false, score: score, notch: 0.001, pep: 0.005);
+                ModificationMotif.TryGetMotif("K", out var motif);
+                var acetyl = new Modification(_originalId: "Acetylation", _modificationType: "Test", _target: motif, _locationRestriction: "Anywhere.", _monoisotopicMass: 42.010565);
+                one.Psm.AddOrReplace(new PeptideWithSetModifications($"{sequence}[Test:{acetyl.IdWithMotif}]", new Dictionary<string, Modification> { { acetyl.IdWithMotif, acetyl } },
+                    digestionParams: new DigestionParams(), p: new Protein(sequence, accession), oneBasedStartResidueInProtein: 1, oneBasedEndResidueInProtein: sequence.Length),
+                    score, 0, true, new List<MatchedFragmentIon>());
+                one.Psm.ResolveAllAmbiguities();
+                Assert.That(one.Psm.BaseSequence, Is.EqualTo(sequence));
+                Assert.That(one.Psm.FullSequence, Is.Null);
+                Assert.That(one.Psm.IsLocalizationAmbiguous, Is.False);
+                return one;
+            }
+
+            var v1 = Ambiguous("V1", "ACDEFK", score: 60);
+            v1.Psm.PsmFdrInfo.EstimatedPep = 0.01;
+            v1.Psm.PeptideFdrInfo.EstimatedPep = 0.04;
+            var v2 = Ambiguous("V2", "GHILMK", score: 50);
+            v2.Psm.PsmFdrInfo.EstimatedPep = 0.05;
+            v2.Psm.PeptideFdrInfo = null;
+
+            new ProteinScoringAndFdrEngine(
+                new List<ProteinGroup> { v1.Group, v2.Group }, new List<SpectralMatch> { v1.Psm, v2.Psm },
+                noOneHitWonders: false, treatModPeptidesAsDifferentPeptides: false, mergeIndistinguishableProteinGroups: false, Chosen(FilterType.QValueNotch),
+                new List<(string, CommonParameters)>(), new List<string>()).Run();
+
+            Assert.That(v1.Group.BestPeptideEstimatedPEP, Is.EqualTo(0.04));
+            Assert.That(v2.Group.BestPeptideEstimatedPEP, Is.EqualTo(0.05));
+        }
+
         // Under the PEP q-value filter, protein groups rank by their best peptide PEP q-value, not by raw PEP. The top block
         // of peptides shares one PEP q-value (FdrAnalysisEngine.PepQValueInverted takes the lowest decoy-to-target ratio
         // below each), so a decoy whose peptide reached PEP 0 does not rank ahead of a higher-scoring target in that block.
