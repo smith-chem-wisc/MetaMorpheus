@@ -541,6 +541,10 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             MyTaskResults.AddTaskSummaryText(line);
         foreach (var (fileName, reason) in skipped)
             MyTaskResults.AddTaskSummaryText($"{fileName}: skipped. {reason}");
+        // QuantifyAcrossRuns chooses a precursor's fragments within a group
+        if (groups.Count > 1)
+            MyTaskResults.AddTaskSummaryText($"The files' own settings differ, so the runs were searched and quantified in {groups.Count} groups: {string.Join("; ", groups.Select(group => group.Name))}. " +
+                "Each group chose its own fragments to quantify, so compare quantities within a group, not between groups.");
         foreach (string line in librarySummaries)
             MyTaskResults.AddTaskSummaryText(line);
         return MyTaskResults;
@@ -647,16 +651,21 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             notice.Replace(baseName, Path.GetFileName(paths[g])), libraryIrt), decoys[g])).ToList();
     }
 
-    /// <summary>A file for each group: the name given for one group, and for several, the name with each one's protease.</summary>
+    /// <summary>
+    /// A file for each group: the name given for one group, and for several, the name with each one's protease, and a number
+    /// where that is taken. A custom protease can have any name, so what a file name cannot hold (a '/' too) becomes '_'
+    /// before it joins the path, and the number is part of the ending, which a name too long for a path keeps.
+    /// </summary>
     private static List<string> PathsFor(string outputFolder, string baseName, List<RunGroup> groups)
     {
         var paths = new List<string>();
         foreach (var group in groups)
         {
-            string stem = groups.Count == 1 ? Path.GetFileNameWithoutExtension(baseName) : $"{Path.GetFileNameWithoutExtension(baseName)}_{group.Protease}";
-            string path = PathSafety.MakeSafeOutputPath(Path.Combine(outputFolder, stem), ".msl");
+            string stem = Path.Combine(outputFolder, Path.GetFileNameWithoutExtension(baseName) +
+                (groups.Count == 1 ? "" : "_" + string.Join('_', group.Protease.Split(Path.GetInvalidFileNameChars()))));
+            string path = PathSafety.MakeSafeOutputPath(stem, ".msl");
             for (int n = 2; paths.Contains(path, StringComparer.OrdinalIgnoreCase); n++)
-                path = PathSafety.MakeSafeOutputPath(Path.Combine(outputFolder, $"{stem}_{n}"), ".msl");
+                path = PathSafety.MakeSafeOutputPath(stem, $"_{n}.msl");
             paths.Add(path);
         }
         return paths;
