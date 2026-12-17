@@ -43,7 +43,6 @@ namespace Test
         private const string NeverMeasured = "NEVERMEASVREDK";
         private const string NoPrediction = "NQPREDICTIQNK";
         private const string KeptElsewhere = "KEPTELSEWHEREK";
-        private const string Decoy = "YQEDITPEPK";
         /// <summary>Identified in both files in the void at the start of the run, so no time is taken for it.</summary>
         private const string InTheVoid = "VQIDFLEMAGHK";
         /// <summary>Never measured, unmodified and 35 residues long: past Prosit, so Chronologer predicts it.</summary>
@@ -115,7 +114,7 @@ namespace Test
                 Is.EqualTo(new[] { written, "proteins.fasta" }));
             Assert.That(File.Exists(Path.Combine(_folder, "UpdateSpectralLibrary_crash.txt")), Is.False);
             Assert.That(_warnings, Is.Empty);
-            AssertTheDiaLibrarySearchOpens(written);
+            AssertNoRunMinutes(written);
 
             using var library = MslLibrary.Load(written);
             var entries = library.GetAllEntries().ToDictionary(e => (e.FullSequence, e.IsDecoy));
@@ -150,9 +149,6 @@ namespace Test
             Assert.That(entries[(NoPrediction, false)].RetentionTime, Is.NaN);
             Assert.That(entries[(LongNeverMeasured, false)].RetentionTime, Is.Not.NaN, () => "Chronologer, mapped onto the library's iRT: " + task.Parameters.SearchTaskResults);
             Assert.That(asked, Does.Not.Contain(LongNeverMeasured), "Prosit is not asked past 30 residues");
-            Assert.That(entries.ContainsKey((Decoy, true)), "the library's decoy is kept as a decoy");
-            Assert.That(entries[(Decoy, true)].RetentionTime, Is.EqualTo(77.0).Within(1e-4), "an untimed decoy gets its own sequence's prediction");
-            Assert.That(entries[(Decoy, true)].RtIsCalibrated, Is.False);
 
             // Each sequence is asked once for the whole update: the peptide in the void is asked as a calibration
             // candidate, refused a time, and not asked again for a predicted one
@@ -162,10 +158,11 @@ namespace Test
 
             string summary = task.Parameters.SearchTaskResults.ToString();
             Assert.That(summary, Does.Contain("Spectral library updated as .msl"));
-            Assert.That(summary, Does.Contain($"{Peptides.Count - 1} added, 1 replaced, {6 + TimedInTheLibrary.Count} kept"));
+            Assert.That(summary, Does.Contain("It holds no decoys, so a DIA library search refuses it."));
+            Assert.That(summary, Does.Contain($"{Peptides.Count - 1} added, 1 replaced, {5 + TimedInTheLibrary.Count} kept"));
             Assert.That(summary, Does.Contain("2 of 2 files calibrated"));
             Assert.That(summary, Does.Contain("Do not update this library with the same files again"));
-            Assert.That(summary, Does.Contain("Predicted times given to 2 targets never measured and 1 decoys; 2 have none."), "none for NoPrediction and InTheVoid");
+            Assert.That(summary, Does.Contain("Predicted times given to 2 entries never measured; 2 have none."), "none for NoPrediction and InTheVoid");
         }
 
         [Test]
@@ -184,7 +181,7 @@ namespace Test
             string written = Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single();
             Assert.That(task.Parameters.SearchTaskResults.NewDatabases[0].FilePath, Is.EqualTo(written));
             Assert.That(File.Exists(Path.Combine(_folder, "UpdateSpectralLibrary_crash.txt")), Is.False);
-            AssertTheDiaLibrarySearchOpens(written);
+            AssertNoRunMinutes(written);
 
             using var library = MslLibrary.Load(written);
             var entries = library.GetAllEntries().ToDictionary(e => (e.FullSequence, e.IsDecoy));
@@ -227,7 +224,7 @@ namespace Test
 
             Assert.That(_warnings, Is.Empty);
             string updated = Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single();
-            AssertTheDiaLibrarySearchOpens(updated);
+            AssertNoRunMinutes(updated);
             using var written = MslLibrary.Load(updated);
             var entries = written.GetAllEntries().ToDictionary(e => (e.FullSequence, e.IsDecoy));
 
@@ -240,7 +237,6 @@ namespace Test
                 AssertOnTheScale(entries[(sequence, false)], irt);
             }
             AssertOnTheScale(entries[(NeverMeasured, false)], 42);
-            AssertOnTheScale(entries[(Decoy, true)], 77);
             Assert.That(entries[(LongNeverMeasured, false)].RetentionTime, Is.InRange(scale(-60), scale(200)), "Chronologer");
 
             foreach (var (sequence, _) in TimedInTheLibrary.Append((KeptElsewhere, 55.5)))
@@ -255,15 +251,49 @@ namespace Test
         [Test]
         public void ALibraryWithoutDecoys_IsGivenTargetsOnly()
         {
-            string path = Path.Combine(_folder, "targets.msl");
-            using (var library = MslLibrary.Load(WriteLibrary()))
-                MslLibrary.Save(path, library.GetAllEntries(includeDecoys: false).ToList());
-
-            TaskUpdating(path, sequences => sequences.Select(PredictedIrt).ToArray()).UpdateSpectralLibrary();
+            TaskUpdating(WriteLibrary(), sequences => sequences.Select(PredictedIrt).ToArray()).UpdateSpectralLibrary();
 
             using var written = MslLibrary.Load(Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single());
             Assert.That(written.DecoyCount, Is.Zero);
             Assert.That(written.GetAllEntries().Select(e => e.FullSequence), Is.SupersetOf(Peptides.Select(p => p.Sequence)));
+        }
+
+        /// <summary>
+        /// A library with decoys is one for DIA searches, and measured spectra beside its decoys would give them false results:
+        /// the update leaves it alone, however its decoys were made, and says so. The search's other results stand.
+        /// </summary>
+        [TestCase("predicted pairs")] // as the DIA task predicts a library: without this, 126 targets and 125 decoys became 275 and 125
+        [TestCase("reversed, with measured spectra and times")]
+        [TestCase("one decoy, without a time")]
+        public void ALibraryWithDecoys_IsLeftAsItIs_AndTheSearchSaysWhy(string made)
+        {
+            List<MslLibraryEntry> targets;
+            using (var library = MslLibrary.Load(WriteLibrary()))
+                targets = library.GetAllEntries().Where(e => e.BaseSequence.Length <= 30).ToList();
+            bool predicted = made == "predicted pairs";
+            List<MslLibraryEntry> decoys = made == "one decoy, without a time"
+                ? new List<MslLibraryEntry> { Entry("YQEDITPEPK", ions: 4, decoy: true) }
+                : targets.Select(t =>
+                {
+                    var decoy = Entry(new string(t.BaseSequence[..^1].Reverse().ToArray()) + t.BaseSequence[^1], ions: 4, time: t.RetentionTime, t.RtStatus, decoy: true);
+                    decoy.Source = predicted ? MslFormat.SourceType.Predicted : MslFormat.SourceType.Empirical;
+                    return decoy;
+                }).ToList();
+            if (predicted)
+                targets.ForEach(t => t.Source = MslFormat.SourceType.Predicted);
+            string path = Path.Combine(_folder, "withDecoys.msl");
+            MslLibrary.Save(path, targets.Concat(decoys).ToList());
+            byte[] before = File.ReadAllBytes(path);
+            var task = TaskUpdating(path, _ => throw new AssertionException("Prosit must not be asked"));
+
+            task.UpdateSpectralLibrary();
+
+            Assert.That(Directory.GetFiles(_folder, "updateSpectralLibrary*"), Is.Empty);
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+            Assert.That(task.Parameters.SearchTaskResults.NewDatabases, Is.Null, "a later task searches the library that was given");
+            Assert.That(File.Exists(Path.Combine(_folder, "UpdateSpectralLibrary_crash.txt")), Is.False);
+            foreach (string said in new[] { _warnings.Single(), task.Parameters.SearchTaskResults.ToString() })
+                Assert.That(said, Does.Contain($"withDecoys.msl was not updated: it holds {decoys.Count} decoy").And.Contain("false results").And.Contain("Write spectral library"));
         }
 
         /// <summary>
@@ -325,7 +355,7 @@ namespace Test
             using (var library = MslLibrary.Load(Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single()))
             {
                 var after = library.GetAllEntries().ToDictionary(e => (e.FullSequence, e.IsDecoy));
-                Assert.That(after, Has.Count.EqualTo(Peptides.Count + 6 + TimedInTheLibrary.Count), "the search's spectra went in");
+                Assert.That(after, Has.Count.EqualTo(Peptides.Count + 5 + TimedInTheLibrary.Count), "the search's spectra went in");
                 foreach (var (key, entry) in after)
                 {
                     Assert.That(entry.RetentionTime, Is.EqualTo(before.TryGetValue(key, out var was) ? was.RetentionTime : double.NaN), key.ToString());
@@ -453,7 +483,7 @@ namespace Test
 
             string written = Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single();
             using var library = MslLibrary.Load(written);
-            Assert.That(library.GetAllEntries().Count(), Is.EqualTo(Peptides.Count + 6 + TimedInTheLibrary.Count));
+            Assert.That(library.GetAllEntries().Count(), Is.EqualTo(Peptides.Count + 5 + TimedInTheLibrary.Count));
             Assert.That(task.Parameters.SearchTaskResults.ToString(),
                 Does.Contain("Retention times not updated: Prosit predicts peptides, and this is a Oligo search"));
         }
@@ -482,7 +512,7 @@ namespace Test
             task.UpdateSpectralLibrary();
 
             string written = Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single();
-            AssertTheDiaLibrarySearchOpens(written);
+            AssertNoRunMinutes(written);
             using var library = MslLibrary.Load(written);
             var entries = library.GetAllEntries().ToDictionary(e => (e.FullSequence, e.IsDecoy));
             foreach (var (sequence, _) in Peptides)
@@ -531,21 +561,17 @@ namespace Test
             Assert.That(replaced.DissociationType, Is.EqualTo(DissociationType.Unknown), "Autodetect decides per scan, and a PSM does not record it");
         }
 
-        /// <summary>
-        /// The DIA library search refuses a library holding run minutes (DiaLibrarySearchTask.OpenLibrary); what the update
-        /// writes must open there, times or not.
-        /// </summary>
-        private static void AssertTheDiaLibrarySearchOpens(string path)
+        /// <summary>Every time in the library is iRT, or there is none: never run minutes, as the .msp update would have written.</summary>
+        private static void AssertNoRunMinutes(string path)
         {
-            MslLibrary opened = null;
-            Assert.DoesNotThrow(() => opened = DiaLibrarySearchTask.OpenLibrary(path), "the DIA library search refused it");
-            opened?.Dispose();
+            using var library = MslLibrary.Load(path);
+            Assert.That(library.GetAllEntries().Any(e => e.RtIsCalibrated), Is.False, "run minutes in the library");
         }
 
         /// <summary>
         /// The library before the search: the first identified peptide with fewer ions than the search finds (replaced),
         /// with a confirmed time, and the second with more (kept), both from an ETD library; a peptide the search does not see, with a
-        /// confirmed time; three never measured, one with no prediction and one past Prosit's 30 residues; a decoy; and
+        /// confirmed time; three never measured, one with no prediction and one past Prosit's 30 residues; and
         /// <paramref name="timed"/> of <see cref="TimedInTheLibrary"/>, each up to 5 iRT from its prediction, as measured times are.
         /// </summary>
         /// <param name="scale">The library's time for an iRT on the predictor's scale; the same when null, no time when it gives NaN.</param>
@@ -568,7 +594,6 @@ namespace Test
                 Entry(NeverMeasured, ions: 4),
                 Entry(NoPrediction, ions: 4),
                 Entry(LongNeverMeasured, ions: 4),
-                Entry(Decoy, ions: 4, decoy: true),
             };
             entries.AddRange(TimedInTheLibrary.Take(timed).Select((p, i) =>
                 Timed(p.Sequence, ions: 4, p.Irt + 5 * (i % 3 - 1), MslFormat.RetentionTimeStatus.ObservedOnce)));
@@ -666,8 +691,6 @@ namespace Test
         {
             if (sequence == NeverMeasured)
                 return 42.0;
-            if (sequence == Decoy)
-                return 77.0;
             return Peptides.Concat(TimedInTheLibrary).Where(p => p.Sequence == sequence).Select(p => p.Irt).DefaultIfEmpty(double.NaN).First();
         }
 

@@ -30,6 +30,7 @@ namespace TaskLayer
     ///   <item>Predicted times: <see cref="MslPredictedRetentionTimes.Assign"/> in
     ///   <see cref="MslPredictedIrtMode.FillMissing"/> mode, for entries that have never been measured.</item>
     /// </list>
+    /// A library with decoys is not updated (<see cref="WhyNotUpdated"/>).
     /// Steps 2 and 3 work on the iRT scale the library's times are already on (<see cref="MslTimeScale"/>): Prosit 2025's,
     /// the Biognosys kit's, another tool's. A library with no times takes Prosit's. Run minutes are no scale, as each run
     /// has its own, so a library that holds any is given no times: it never ends up holding two scales.
@@ -71,10 +72,16 @@ namespace TaskLayer
         /// <summary>
         /// Updates the <c>.msl</c> library at <paramref name="libraryPath"/> from <paramref name="psms"/> (the
         /// search's confident target PSMs) and writes it to the output folder. Returns its path, or null when
-        /// Stop was pressed.
+        /// Stop was pressed or the library is one that is not updated.
         /// </summary>
         internal string UpdateMslLibrary(string libraryPath, IReadOnlyList<SpectralMatch> psms)
         {
+            if (WhyNotUpdated(libraryPath) is string why)
+            {
+                Warn(why);
+                Parameters.SearchTaskResults.AddTaskSummaryText(why);
+                return null;
+            }
             Status("Updating the .msl spectral library...", Parameters.SearchTaskId);
             var report = new MslUpdateReport();
             string stamp = DateTime.Now.ToString("yyyy-MM-dd-HH-mm-ss", CultureInfo.InvariantCulture);
@@ -100,7 +107,7 @@ namespace TaskLayer
                 Dictionary<(string, int), MslLibraryEntry> before;
                 using (var library = MslLibrary.Load(libraryPath))
                 {
-                    before = EntriesFor(library.GetAllEntries(includeDecoys: false), best.Keys);
+                    before = EntriesFor(library.GetAllEntries(), best.Keys);
                     report.Spectra = library.UpdateAndSave(spectra, spectraPath);
                 }
                 string current = spectraPath;
@@ -121,7 +128,7 @@ namespace TaskLayer
                     try
                     {
                         using var library = MslLibrary.Load(current);
-                        var targets = library.GetAllEntries(includeDecoys: false).ToList();
+                        var targets = library.GetAllEntries().ToList();
                         scale = MslTimeScale.Of(targets, predictIrt, out string reason);
                         if (scale is null)
                         {
@@ -166,17 +173,10 @@ namespace TaskLayer
                 {
                     try
                     {
-                        // Decoys too: the DIA search skips any precursor without a time, so a target given one
-                        // while its decoy has none would be searched with no decoy to compete with. Each decoy gets
-                        // its own sequence's iRT, as in a library mzLib predicts (MslLibraryBuilder).
                         // Chronologer is mapped with the times step 2 just gave, not the ones it started from.
-                        var unchanged = entries;
                         entries = MslPredictedRetentionTimes.Assign(entries, predictIrt, MslPredictedIrtMode.FillMissing,
-                            out var predicted, LongPeptideIrtPredictor(KnownIrt(entries.Where(e => !e.IsDecoy)), report));
+                            out var predicted, LongPeptideIrtPredictor(KnownIrt(entries), report));
                         report.Predicted = predicted;
-                        // Assign returns a copy of each entry it selected, and every other entry as it was
-                        report.DecoysPredicted = entries.Where((e, i) => e.IsDecoy && !ReferenceEquals(e, unchanged[i])
-                            && double.IsFinite(e.RetentionTime)).Count();
                     }
                     catch (OperationCanceledException) when (GlobalVariables.StopLoops)
                     {
@@ -203,6 +203,20 @@ namespace TaskLayer
                 File.Delete(spectraPath);
                 File.Delete(timesPath);
             }
+        }
+
+        /// <summary>
+        /// Why this library is left as it is, or null when it can be updated. A library with decoys is for DIA searches, which
+        /// estimate their false matches from them, and that holds only when targets and decoys were made the same way. The
+        /// search has measured targets and no decoys to go with them, and a DIA search could not tell.
+        /// </summary>
+        private static string WhyNotUpdated(string libraryPath)
+        {
+            using var library = MslLibrary.LoadIndexOnly(libraryPath);
+            return library.DecoyCount == 0 ? null :
+                $"The spectral library {Path.GetFileName(libraryPath)} was not updated: it holds {library.DecoyCount} {(library.DecoyCount == 1 ? "decoy" : "decoys")}, " +
+                "as a library for DIA searches does, and measured spectra beside its decoys would give those searches false results. " +
+                "To keep this search's spectra, update a library without decoys, or write a new one (\"Write spectral library\").";
         }
 
         /// <summary>
@@ -424,7 +438,7 @@ namespace TaskLayer
             foreach (var entry in entries)
             {
                 var key = (entry.FullSequence, entry.ChargeState);
-                if (entry.IsDecoy || !best.TryGetValue(key, out var psm))
+                if (!best.TryGetValue(key, out var psm))
                     continue;
                 if (before.TryGetValue(key, out var original) && SameFragments(entry, original))
                     continue;
@@ -468,14 +482,14 @@ namespace TaskLayer
             public MslPredictedIrtResult Predicted;
             public string PredictionsNotGiven;
             public string LongPeptidePredictorNotUsed;
-            public int Requested, WithoutPrediction, DissociationTypesSet, DecoysPredicted;
+            public int Requested, WithoutPrediction, DissociationTypesSet;
             public bool PredictorFailed, LongPeptidePredictorUsed;
 
             public string Describe(string outputPath)
             {
                 var text = new StringBuilder();
                 text.Append($"Spectral library updated as .msl: {Path.GetFileName(outputPath)}. Spectra: {Spectra.AddedCount} added, " +
-                    $"{Spectra.ReplacedCount} replaced, {Spectra.RetainedCount} kept; {DissociationTypesSet} given their file's dissociation type.");
+                    $"{Spectra.ReplacedCount} replaced, {Spectra.RetainedCount} kept; {DissociationTypesSet} given their file's dissociation type. It holds no decoys, so a DIA library search refuses it.");
 
                 if (Times is not null)
                 {
@@ -496,8 +510,8 @@ namespace TaskLayer
                     text.Append($" The times added were converted to the library's own iRT scale ({Scale.Description}).");
 
                 if (Predicted is not null)
-                    text.Append($" Predicted times given to {Predicted.FromIrtPredictor + Predicted.FromLongPeptidePredictor - DecoysPredicted} " +
-                        $"targets never measured and {DecoysPredicted} decoys; {Predicted.NoPrediction} have none.");
+                    text.Append($" Predicted times given to {Predicted.FromIrtPredictor + Predicted.FromLongPeptidePredictor} " +
+                        $"entries never measured; {Predicted.NoPrediction} have none.");
                 else if (PredictionsNotGiven is not null)
                     text.Append($" No predicted times given: {PredictionsNotGiven}.");
 
