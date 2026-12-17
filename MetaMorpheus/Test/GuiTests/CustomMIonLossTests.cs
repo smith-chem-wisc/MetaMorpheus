@@ -13,31 +13,13 @@ namespace Test.GuiTests;
 [TestFixture]
 public class CustomMIonLossTests
 {
-    private string _testFilePath;
-
+    /// <summary>The manager writes to the output folder, where a file left by one test or run would be read by the next.</summary>
     [SetUp]
-    public void Setup()
-    {
-        // Use a temporary test file path
-        _testFilePath = Path.Combine(Path.GetTempPath(), "TestCustomMIonLosses.txt");
-        
-        // Clear any existing cache and test file
-        CustomMIonLossManager.ClearCache();
-        if (File.Exists(_testFilePath))
-        {
-            File.Delete(_testFilePath);
-        }
-    }
-
     [TearDown]
-    public void TearDown()
+    public void DeleteCustomMIonLosses()
     {
-        // Clean up test file
-        if (File.Exists(_testFilePath))
-        {
-            File.Delete(_testFilePath);
-        }
         CustomMIonLossManager.ClearCache();
+        File.Delete(CustomMIonLossManager.GetCustomMIonLossFilePath());
     }
 
     #region CustomMIonLoss Tests
