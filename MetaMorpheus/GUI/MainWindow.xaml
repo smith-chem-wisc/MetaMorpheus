@@ -535,7 +535,7 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="60"/>
                         <RowDefinition Height="60"/>
-                        <RowDefinition Height="25"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="1*"/>
                     </Grid.RowDefinitions>
 
@@ -572,19 +572,20 @@
                        in .msp or .msl format can be added to improve search results.
                     </TextBlock>
 
-                    <!--Buttons to add databases-->
-                    <Button Name="DownloadUniProtDatabaseButton" Grid.Row="2" Content="DOWNLOAD PROTEOME" Visibility="Collapsed"
-                        Click="DownloadUniProtDatabase_Click" Style="{StaticResource ImportantButtonStyle}" Margin="10,0,0,0" HorizontalAlignment="Left" />
+                    <!--Buttons to add databases: from the right, and onto a second line where the window is narrow-->
+                    <WrapPanel Grid.Row="2" FlowDirection="RightToLeft" ItemHeight="26" Margin="0,0,10,0">
+                        <Button Name="AddDatabaseButton" Content="+ADD DATABASE" FlowDirection="LeftToRight"
+                            Click="AddProteinDatabase_Click" Style="{StaticResource ImportantButtonStyle}" Margin="0,0,1,1"/>
 
-                    <Button Name="OpenProteomesFolder" Grid.Row="2" Content="OPEN DATABASE FOLDER"
-                        Click="OpenProteomesFolder_Click" Style="{StaticResource ImportantButtonStyle}" Margin="211,0,0,0" HorizontalAlignment="Left" />
+                        <Button Name="AddDefaultContaminantsButton" Content="+ADD DEFAULT CONTAMINANTS" FlowDirection="LeftToRight"
+                            Click="AddDefaultContaminantDatabase_Click" Style="{StaticResource ImportantButtonStyleNotForRna}" Margin="0,0,1,1"/>
 
-                    <Button Name="AddDatabaseButton" Grid.Row="2" Content="+ADD DATABASE" 
-                        Click="AddProteinDatabase_Click" Style="{StaticResource ImportantButtonStyle}" Margin="0,0,10,0" HorizontalAlignment="Right"/>
+                        <Button Name="OpenProteomesFolder" Content="OPEN DATABASE FOLDER" FlowDirection="LeftToRight"
+                            Click="OpenProteomesFolder_Click" Style="{StaticResource ImportantButtonStyle}" Margin="0,0,1,1"/>
 
-                    <Button Name="AddDefaultContaminantsButton" Grid.Row="2" Content="+ADD DEFAULT CONTAMINANTS" 
-                        Click="AddDefaultContaminantDatabase_Click" Style="{StaticResource ImportantButtonStyleNotForRna}" Margin="0,0,211,0" HorizontalAlignment="Right">
-                    </Button>
+                        <Button Name="DownloadUniProtDatabaseButton" Content="DOWNLOAD PROTEOME" FlowDirection="LeftToRight" Visibility="Collapsed"
+                            Click="DownloadUniProtDatabase_Click" Style="{StaticResource ImportantButtonStyle}" Margin="0,0,1,1"/>
+                    </WrapPanel>
 
                     <!--The list of databases-->
                     <DataGrid Name="dataGridProteinDatabases" Grid.Row="3" Grid.ColumnSpan="4" ItemsSource="{Binding}" Style="{StaticResource x:DataGridStyle}"
@@ -875,7 +876,9 @@
                     <!--Header label-->
                     <Label Content="Settings" Grid.Row="0" Style="{StaticResource HeaderLabelStyle}" />
 
-                    <Grid Grid.Row="2" Style="{StaticResource PageGridStyle}" Margin="5,0,0,0">
+                    <!-- Drawn smaller where the window is too narrow for both columns -->
+                    <Viewbox Grid.Row="2" StretchDirection="DownOnly" HorizontalAlignment="Left" VerticalAlignment="Top">
+                    <Grid Style="{StaticResource PageGridStyle}" Margin="5,0,0,0">
 
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="300"/>
@@ -1027,16 +1030,20 @@
                                       SelectedItem="{Binding CachedModeSwitchResult, Mode=TwoWay}" />
                         </Grid>
                     </Grid>
+                    </Viewbox>
 
                     <!-- Proteome Directory -->
-                    <StackPanel Grid.Row="3"  Orientation="Horizontal" HorizontalAlignment="Stretch">
+                    <Grid Grid.Row="3" Background="{StaticResource BackgroundColor}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*" MaxWidth="700"/>
+                        </Grid.ColumnDefinitions>
                         <TextBlock  Text="Database Directory" Margin ="24 10"
                                     VerticalAlignment="Center" Style="{StaticResource TextBlockStyle}"/>
-                        <TextBox  FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"
+                        <TextBox  Grid.Column="1" Margin="0,0,10,4" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"
                             Text="{Binding Source={x:Static guiFunctions:GuiGlobalParamsViewModel.Instance}, Path=ProteomeDirectory, Mode=TwoWay}" 
-                            VerticalAlignment="Center" HorizontalContentAlignment="Left"
-                            MinWidth="600" MaxWidth="700"/>
-                </StackPanel>
+                            VerticalAlignment="Center" HorizontalContentAlignment="Left"/>
+                    </Grid>
                 </Grid>
             </TabItem>
 
