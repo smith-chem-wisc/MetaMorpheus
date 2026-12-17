@@ -117,6 +117,10 @@ namespace TaskLayer
         /// </summary>
         public bool WriteIndividualFiles { get; set; }
         public bool WriteSpectralLibrary { get; set; }
+        /// <summary>With <see cref="WriteSpectralLibrary"/>, the file or files the library is written as: .msp, .msl or both.</summary>
+        public SpectralLibraryFormat SpectralLibraryFormat { get; set; } = SpectralLibraryFormat.Msp;
+        /// <summary>With <see cref="WriteSpectralLibrary"/>, the library's retention times: experimental minutes or Biognosys iRT.</summary>
+        public SpectralLibraryRetentionTime SpectralLibraryRetentionTime { get; set; } = SpectralLibraryRetentionTime.Experimental;
         /// <summary>
         /// Opt in to filling missing spectral angles with Prosit-predicted spectra. Off by
         /// default because it is a call to a third-party web service (Koina) on every search:

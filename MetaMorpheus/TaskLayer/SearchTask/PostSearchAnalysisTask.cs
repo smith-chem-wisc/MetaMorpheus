@@ -2057,7 +2057,7 @@ namespace TaskLayer
         }
 
         //for those spectra matching the same peptide/protein with same charge, save the one with highest score
-        private void SpectralLibraryGeneration()
+        internal void SpectralLibraryGeneration()
         {
             try
             {
@@ -2075,15 +2075,9 @@ namespace TaskLayer
                 var fullSeqChargeGrouping = peptidesForSpectralLibrary
                     .Where(p => p.BioPolymerWithSetModsMonoisotopicMass.HasValue)
                     .GroupBy(p => (p.FullSequence, p.ScanPrecursorCharge));
-                List<LibrarySpectrum> spectraLibrary = new();
-                foreach (var matchGroup in fullSeqChargeGrouping)
-                {
-                    SpectralMatch bestPsm = matchGroup.MaxBy(p => p.Score);
-                    if (bestPsm == null) continue;
-                    spectraLibrary.Add(bestPsm.ToLibrarySpectrum());
-                }
+                List<SpectralMatch> bestPsms = fullSeqChargeGrouping.Select(g => g.MaxBy(p => p.Score)).ToList();
 
-                WriteSpectrumLibrary(spectraLibrary, Parameters.OutputFolder);
+                WriteNewSpectralLibrary(bestPsms, peptidesForSpectralLibrary);
             }
             catch (Exception e)
             {
