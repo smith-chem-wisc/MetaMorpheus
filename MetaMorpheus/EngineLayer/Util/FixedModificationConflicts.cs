@@ -26,19 +26,19 @@ namespace EngineLayer
             for (int i = 0; i < mods.Count; i++)
             {
                 Modification mod = mods[i];
-                var replacedBy = new Dictionary<string, Modification>();
-                foreach (Modification later in mods.Skip(i + 1))
+                var rivals = mods.Skip(i + 1).Where(m => m.LocationRestriction == mod.LocationRestriction).ToList();
+                for (int j = 0; j < rivals.Count; j++)
                 {
-                    if (later.LocationRestriction == mod.LocationRestriction
-                        && later.MonoisotopicMass - mod.MonoisotopicMass is < -0.001 or > 0.001
-                        && SharedMotif(mod.Target.Motif, later.Target.Motif) is string motif)
+                    Modification winner = rivals[j];
+                    string motif = SharedMotif(mod.Target.Motif, winner.Target.Motif);
+                    // the winner is settled before its mass is compared: a still later one that fits everywhere these two do is used instead
+                    if (motif == null
+                        || rivals.Skip(j + 1).Any(later => SharedMotif(motif, later.Target.Motif) == motif)
+                        || winner.MonoisotopicMass - mod.MonoisotopicMass is not (< -0.001 or > 0.001))
                     {
-                        replacedBy[motif] = later;
+                        continue;
                     }
-                }
 
-                foreach (var (motif, winner) in replacedBy)
-                {
                     messages.Add(mod.LocationRestriction == "Anywhere."
                         ? $"Fixed modification {Name(mod)} will not be applied to {motif}. {Name(winner)} will be used there instead, because a residue can carry only one fixed modification. Remove the one your sample does not have or, if a residue carries both, replace them with one custom modification of their combined mass."
                         // which one is used depends on whether the peptide is at the end of its protein, so neither is named as the one
