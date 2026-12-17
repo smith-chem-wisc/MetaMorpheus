@@ -5,6 +5,7 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:MetaMorpheusGUI"
         xmlns:guiFunctions="clr-namespace:GuiFunctions;assembly=GuiFunctions"
+        xmlns:taskLayer="clr-namespace:TaskLayer;assembly=TaskLayer"
         mc:Ignorable="d"
         KeyDown="KeyPressed"
         Title="Search Task" Width="750" Height="725" d:DesignHeight="1500"
@@ -684,6 +685,22 @@
                                     </CheckBox.ToolTip>
                                 </CheckBox>
                                 <CheckBox x:Name="WriteSpectralLibraryCheckBox" Content="Write spectral library" />
+                                <StackPanel Orientation="Horizontal" Margin="20,0,0,0" IsEnabled="{Binding IsChecked, ElementName=WriteSpectralLibraryCheckBox}">
+                                    <Label Content="Format:" />
+                                    <ComboBox x:Name="SpectralLibraryFormatComboBox" SelectedValuePath="Tag" VerticalAlignment="Center" MinWidth="90"
+                                              ToolTip="An .msl library is smaller and faster to open, and is the format the DIA library search and 'Update spectral library' work with. Other programs read .msp.">
+                                        <ComboBoxItem Content=".msp" Tag="{x:Static taskLayer:SpectralLibraryFormat.Msp}" />
+                                        <ComboBoxItem Content=".msl" Tag="{x:Static taskLayer:SpectralLibraryFormat.Msl}" />
+                                        <ComboBoxItem Content="both" Tag="{x:Static taskLayer:SpectralLibraryFormat.MspAndMsl}" />
+                                    </ComboBox>
+                                    <Label Content="Retention times:" Margin="10,0,0,0" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}" />
+                                    <ComboBox x:Name="SpectralLibraryRetentionTimeComboBox" SelectedValuePath="Tag" VerticalAlignment="Center" MinWidth="150"
+                                              Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}"
+                                              ToolTip="Experimental: each spectrum's scan time, in minutes. It holds only for the run the spectrum came from. Biognosys iRT: each measured time converted to the iRT scale of the Biognosys kit, so times from different runs compare, and a DIA library search can use them. It runs on this computer, and the kit does not have to be in the samples. A peptide without a trustworthy measured time is given none.">
+                                        <ComboBoxItem Content="experimental (minutes)" Tag="{x:Static taskLayer:SpectralLibraryRetentionTime.Experimental}" />
+                                        <ComboBoxItem Content="Biognosys iRT" Tag="{x:Static taskLayer:SpectralLibraryRetentionTime.BiognosysIrt}" />
+                                    </ComboBox>
+                                </StackPanel>
                                 <CheckBox x:Name="UpdateSpectralLibraryCheckBox" Content="Update spectral library" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}"
                                           ToolTip="Updates the spectral library given with this search's spectra, written to the output folder. An .msl library is written as .msl, with this search's retention times converted to the library's own iRT scale through Prosit 2025 predictions from Koina (a library with times in minutes is given no times; network required; without it, the spectra are still updated and results.txt says so). Do not update an .msl library twice with the same raw files: it does not record them, and their times would confirm themselves."
                                           ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500" />
