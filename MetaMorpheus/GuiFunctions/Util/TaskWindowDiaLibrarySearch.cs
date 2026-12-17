@@ -1,5 +1,8 @@
+using EngineLayer;
+using MassSpectrometry;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using TaskLayer;
 
 namespace GuiFunctions.Util;
@@ -33,6 +36,14 @@ public static class TaskWindowDiaLibrarySearch
             loaded.WriteContaminants,
             loaded.DoParsimony,
             loaded.ProteinGroupsFromLibrary);
+
+    /// <summary>
+    /// The dissociation types the window offers: those MetaMorpheus supports but Custom, which no prediction model takes, and
+    /// the loaded task's own whatever it is. A search of a given library never reads it, so such a task can have any, and
+    /// opening and saving the task keeps it.
+    /// </summary>
+    public static IEnumerable<DissociationType> DissociationTypes(DissociationType loaded) =>
+        GlobalVariables.AllSupportedDissociationTypes.Values.Where(type => type != DissociationType.Custom).Union([loaded]);
 
     /// <summary>Why <paramref name="shown"/> cannot be saved, one line per field that is wrong, or null when it can.</summary>
     public static string Error(Fields shown)

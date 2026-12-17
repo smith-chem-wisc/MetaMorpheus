@@ -1,5 +1,7 @@
 using GuiFunctions.Util;
+using MassSpectrometry;
 using NUnit.Framework;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -75,6 +77,20 @@ namespace Test.GuiTests
                 Assert.That(custom, Is.Not.EqualTo(fallback), $"Custom() must set {property.Name} away from its default");
                 Assert.That(property.GetValue(saved), Is.EqualTo(custom), $"{property.Name} is not carried through the window");
             }
+        }
+
+        /// <summary>
+        /// A task can be loaded with any dissociation type, since a search of a given library does not read it. One the window
+        /// did not offer left its picker empty, and Save threw.
+        /// </summary>
+        [Test]
+        public static void TheLoadedTasksDissociationTypeIsAlwaysOffered()
+        {
+            foreach (var loaded in Enum.GetValues<DissociationType>())
+                Assert.That(TaskWindowDiaLibrarySearch.DissociationTypes(loaded), Is.Unique.And.Contains(loaded));
+
+            Assert.That(TaskWindowDiaLibrarySearch.DissociationTypes(DissociationType.HCD), Does.Contain(DissociationType.CID).And.Not.Contain(DissociationType.Custom),
+                "no prediction model takes Custom, so it is offered only to a task that has it");
         }
 
         [TestCase("3,4", new[] { 3, 4 })]

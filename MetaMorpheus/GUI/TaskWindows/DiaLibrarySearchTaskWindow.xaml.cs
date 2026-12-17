@@ -47,8 +47,7 @@ namespace MetaMorpheusGUI
 
         private void PopulateChoices()
         {
-            // Custom needs the custom-fragmentation window, which a prediction model cannot use
-            foreach (string dissociationType in GlobalVariables.AllSupportedDissociationTypes.Keys.Where(k => k != DissociationType.Custom.ToString()))
+            foreach (DissociationType dissociationType in TaskWindowDiaLibrarySearch.DissociationTypes(TheTask.CommonParameters.DissociationType))
             {
                 DissociationTypeComboBox.Items.Add(dissociationType);
             }
@@ -99,7 +98,7 @@ namespace MetaMorpheusGUI
             OutputFileNameTextBox.Text = common.TaskDescriptor;
             MaxThreadsTextBox.Text = common.MaxThreadsToUsePerFile.ToString(CultureInfo.InvariantCulture);
             FilterThresholdTextBox.Text = common.FilterThreshold.ToString(CultureInfo.InvariantCulture);
-            DissociationTypeComboBox.SelectedItem = common.DissociationType.ToString();
+            DissociationTypeComboBox.SelectedItem = common.DissociationType;
 
             if (common.DigestionParams is DigestionParams digestion)
             {
@@ -170,7 +169,12 @@ namespace MetaMorpheusGUI
                 return;
             }
 
-            var protease = (DigestionAgent)ProteaseComboBox.SelectedItem;
+            // empty for a loaded task that digests RNA, whose RNase is not among the proteases
+            if (ProteaseComboBox.SelectedItem is not DigestionAgent protease)
+            {
+                MessageBox.Show("Please choose a protease.", "DIA Library Search Task", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
             int maxMissedCleavages = string.IsNullOrEmpty(MissedCleavagesTextBox.Text) ? int.MaxValue : int.Parse(MissedCleavagesTextBox.Text, CultureInfo.InvariantCulture);
             int minPeptideLength = int.Parse(MinPeptideLengthTextBox.Text, NumberStyles.Any, CultureInfo.InvariantCulture);
             int maxPeptideLength = string.IsNullOrEmpty(MaxPeptideLengthTextBox.Text) ? int.MaxValue : int.Parse(MaxPeptideLengthTextBox.Text, NumberStyles.Any, CultureInfo.InvariantCulture);
@@ -186,11 +190,13 @@ namespace MetaMorpheusGUI
                     : null);
 
             TheTask.Parameters = TaskWindowDiaLibrarySearch.ForSave(shown);
+            // the constructor takes a Custom task's ions from here, not from an argument
+            loaded.SetCustomProductTypes();
             TheTask.CommonParameters = new CommonParameters(
                 taskDescriptor: OutputFileNameTextBox.Text != "" ? OutputFileNameTextBox.Text : "DiaLibrarySearchTask",
-                maxThreadsToUsePerFile: threads > 0 && threads <= Environment.ProcessorCount ? threads : new CommonParameters().MaxThreadsToUsePerFile,
+                maxThreadsToUsePerFile: threads,
                 digestionParams: digestion,
-                dissociationType: GlobalVariables.AllSupportedDissociationTypes[DissociationTypeComboBox.SelectedItem.ToString()],
+                dissociationType: (DissociationType)DissociationTypeComboBox.SelectedItem,
                 filterThreshold: double.Parse(FilterThresholdTextBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture),
                 listOfModsFixed: TickedMods(FixedModTypeForTreeViewObservableCollection),
                 listOfModsVariable: listOfModsVariable,
