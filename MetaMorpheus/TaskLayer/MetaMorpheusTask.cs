@@ -611,6 +611,7 @@ namespace TaskLayer
             }
 
             // Tallied across threads and reported once per file below; a damaged raw file can have thousands of these.
+            int missingPrecursorScanCount = 0;
             int emptyPrecursorScanCount = 0;
             int unrefinablePrecursorScanCount = 0;
             string firstUnrefinableReason = null;
@@ -629,7 +630,14 @@ namespace TaskLayer
 
                         if (ms2scan.OneBasedPrecursorScanNumber.HasValue)
                         {
-                            MsDataScan precursorSpectrum = myMSDataFile.GetOneBasedScan(ms2scan.OneBasedPrecursorScanNumber.Value);
+                            int precursorScanNumber = ms2scan.OneBasedPrecursorScanNumber.Value;
+                            if (precursorScanNumber < 1 || precursorScanNumber > myMSDataFile.NumSpectra)
+                            {
+                                System.Threading.Interlocked.Increment(ref missingPrecursorScanCount);
+                                goto PrecursorFromScanHeader;
+                            }
+
+                            MsDataScan precursorSpectrum = myMSDataFile.GetOneBasedScan(precursorScanNumber);
 
                             if (precursorSpectrum is null)
                                 goto PrecursorFromScanHeader;
@@ -807,6 +815,14 @@ namespace TaskLayer
                 });
 
             string fileName = Path.GetFileName(fullFilePath);
+            if (missingPrecursorScanCount > 0)
+            {
+                Warn(fileName + ": " + missingPrecursorScanCount + " MS2 scan(s) name a precursor scan that is not in the file; " +
+                    (commonParameters.UseProvidedPrecursorInfo
+                        ? "their precursor was taken from the scan header where it had a charge state, otherwise they were skipped."
+                        : "they were skipped because the scan-header precursor is not in use.") +
+                    " The spectra file may be damaged.");
+            }
             if (emptyPrecursorScanCount > 0)
             {
                 Warn(fileName + ": " + emptyPrecursorScanCount + " MS2 scan(s) have a precursor MS1 scan with no peaks; " +
