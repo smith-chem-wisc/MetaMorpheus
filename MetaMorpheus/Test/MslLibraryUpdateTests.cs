@@ -251,6 +251,21 @@ namespace Test
             Assert.That(summary, Does.Contain("converted to the library's own iRT scale (a predicted iRT of "));
         }
 
+        /// <summary>A library without decoys stays one: the search's targets are added, and no decoy is made for them.</summary>
+        [Test]
+        public void ALibraryWithoutDecoys_IsGivenTargetsOnly()
+        {
+            string path = Path.Combine(_folder, "targets.msl");
+            using (var library = MslLibrary.Load(WriteLibrary()))
+                MslLibrary.Save(path, library.GetAllEntries(includeDecoys: false).ToList());
+
+            TaskUpdating(path, sequences => sequences.Select(PredictedIrt).ToArray()).UpdateSpectralLibrary();
+
+            using var written = MslLibrary.Load(Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single());
+            Assert.That(written.DecoyCount, Is.Zero);
+            Assert.That(written.GetAllEntries().Select(e => e.FullSequence), Is.SupersetOf(Peptides.Select(p => p.Sequence)));
+        }
+
         /// <summary>
         /// mzLib's thresholds are in Prosit 2025's iRT. On a scale twice as wide, a stored time 5 iRT off is 10 units off,
         /// and still agrees; unscaled, the 7 would call it a disagreement.
