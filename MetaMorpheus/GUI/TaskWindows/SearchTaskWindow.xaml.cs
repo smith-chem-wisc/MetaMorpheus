@@ -1230,7 +1230,7 @@ namespace MetaMorpheusGUI
                 {
                     searchModeType = CleavageSpecificity.None; //prevents an accidental semi attempt of a non-specific protease
 
-                    if (_fragmentationParamsViewModel.LeftSideFragmentIons)
+                    if (_fragmentationParamsViewModel.RightSideFragmentIons)
                     {
                         Protease singleC = ProteaseDictionary.Dictionary["singleC"];
                         ProteaseComboBox.SelectedItem = singleC;
@@ -1246,14 +1246,7 @@ namespace MetaMorpheusGUI
                     MessageBox.Show("Warning: Complementary ions are strongly recommended when using this algorithm.");
                 }
                 //only use N or C termini, not both
-                if (_fragmentationParamsViewModel.LeftSideFragmentIons)
-                {
-                    _fragmentationParamsViewModel.RightSideFragmentIons = false;
-                }
-                else
-                {
-                    _fragmentationParamsViewModel.LeftSideFragmentIons = true;
-                }
+                _fragmentationParamsViewModel.KeepOneIonSeries();
             }
         }
 
