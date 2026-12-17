@@ -7,6 +7,7 @@ using Proteomics.ProteolyticDigestion;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using TaskLayer;
 
 namespace Test
@@ -18,10 +19,10 @@ namespace Test
     [NonParallelizable] // subscribes to the static MetaMorpheusTask.WarnHandler
     public static class FixedModificationConflictsTests
     {
-        private static Modification Mod(string motif, string location, string formula)
+        private static Modification Mod(string motif, string location, string formula, string id = null)
         {
             ModificationMotif.TryGetMotif(motif, out var target);
-            return new Modification(_originalId: formula, _modificationType: "Test", _target: target,
+            return new Modification(_originalId: id ?? formula, _modificationType: "Test", _target: target,
                 _locationRestriction: location, _chemicalFormula: ChemicalFormula.ParseFormula(formula));
         }
 
@@ -84,13 +85,39 @@ namespace Test
                 : Is.Empty);
         }
 
-        [Test]
-        public static void EveryLosingModificationIsReportedOnceAgainstTheOneUsed()
+        /// <summary>
+        /// With three, the one named must be the one digestion uses, also where that one has the mass of the modification that lost.
+        /// </summary>
+        [Test, Combinatorial]
+        public static void OfThreeModificationsTheWarningsNameTheOneDigestionUses(
+            [Values("C C C", "X C X", "X C C", "C X C", "X X C", "X C K", "N N Nxs", "N Nxs N")] string motifs,
+            [Values("O1 O2 O1", "O1 O2 O3", "O3 O2 O1", "O1 O1 O2", "O1 O2 O2")] string formulas)
         {
-            var messages = FixedModificationConflicts.Describe(new[] { Mod("C", "Anywhere.", "O2"), Mod("C", "Anywhere.", "O3"), Mod("C", "Anywhere.", "O1") });
-            Assert.That(messages.Count, Is.EqualTo(2));
-            Assert.That(messages[0], Does.StartWith("Fixed modification O2 on C (Test) will not be applied to C. O1 on C (Test) will be used"));
-            Assert.That(messages[1], Does.StartWith("Fixed modification O3 on C (Test) will not be applied to C. O1 on C (Test) will be used"));
+            var mods = new[] { "First", "Middle", "Last" }
+                .Zip(motifs.Split(' '), formulas.Split(' ')).Select(m => Mod(m.Second, "Anywhere.", m.Third, m.First)).ToArray();
+
+            // at every place, what digestion used against what it did not use and has another mass
+            var together = Digest(mods);
+            var lostTo = mods.SelectMany(mod => Digest(mod).Keys
+                    .Where(place => Math.Abs(together[place].MonoisotopicMass.Value - mod.MonoisotopicMass.Value) > 0.001)
+                    .Select(place => (mod.OriginalId, together[place].OriginalId)))
+                .Distinct();
+
+            var warned = FixedModificationConflicts.Describe(mods)
+                .Select(message => Regex.Match(message, @"^Fixed modification (\w+) on \w+ \(Test\) will not be applied to \w+\. (\w+) on \w+ \(Test\) will be used"))
+                .Select(match => (match.Groups[1].Value, match.Groups[2].Value));
+            Assert.That(warned, Is.EquivalentTo(lostTo));
+        }
+
+        /// <summary>Every peptide gets First or Last, which have the same mass, so only Middle is lost.</summary>
+        [Test]
+        public static void OfThreeModificationsOfATerminusOnlyTheOneNeverUsedIsReported()
+        {
+            var messages = FixedModificationConflicts.Describe(new[]
+            {
+                Mod("X", "Peptide N-terminal.", "O1", "First"), Mod("X", "Peptide N-terminal.", "O2", "Middle"), Mod("X", "Peptide N-terminal.", "O1", "Last")
+            });
+            Assert.That(messages.Single(), Does.StartWith("Fixed modifications Middle on X (Test) and Last on X (Test) fit the same terminus"));
         }
 
         [Test]
