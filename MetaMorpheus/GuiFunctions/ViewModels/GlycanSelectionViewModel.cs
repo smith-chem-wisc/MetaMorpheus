@@ -284,15 +284,31 @@ public class GlycanSelectionViewModel : BaseViewModel
         int selected = active.Sum(db => db.Children.Count(c => c.Use));
         int total = active.Sum(db => db.Children.Count);
         int databases = active.Count(db => db.Children.Any(c => c.Use));
+        int searchedWhole = active.Count(db => db.Children.Count > 0 && !db.Children.Any(c => c.Use));
 
         // "entries", not "glycans": a glycan is listed once per attachment site, so the 12 lines of
         // OGlycan.gdb are 24 rows here. Calling them glycans invites the reader to compare the number
         // with the file and find it wrong.
-        Summary = selected == 0
-            ? string.Format(CultureInfo.InvariantCulture,
-                "   none checked " + EmDash + " the whole selected database will be searched ({0} entries available)", total)
-            : string.Format(CultureInfo.InvariantCulture,
+        //
+        // Keep each line under about 70 characters: the task window cuts off a longer one at its
+        // default width.
+        if (selected == 0)
+        {
+            Summary = string.Format(CultureInfo.InvariantCulture,
+                "   none checked " + EmDash + " every entry is searched ({0} available)", total);
+        }
+        else if (searchedWhole > 0)
+        {
+            // An N-O search narrows each database on its own, so ticks in one leave the other whole.
+            // The count alone would read as though only the checked entries were searched.
+            Summary = string.Format(CultureInfo.InvariantCulture,
+                "   {0} of {1} entries checked; the unchecked database{2} searched whole", selected, total, searchedWhole == 1 ? " is" : "s are");
+        }
+        else
+        {
+            Summary = string.Format(CultureInfo.InvariantCulture,
                 "   {0} of {1} entries checked, across {2} database{3}", selected, total, databases, databases == 1 ? "" : "s");
+        }
     }
 
     /// <summary>

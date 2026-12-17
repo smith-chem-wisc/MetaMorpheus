@@ -424,7 +424,8 @@ public class DiaLibrarySearchTaskTests
     /// <summary>
     /// AllDiaPrecursors.tsv (M7 slice 2) is written through mzLib's DiaPrecursorFile, in the schema agreed with dataRepo: one
     /// row per target precursor at the threshold, so its rows are the headline; the run key verbatim; each row's apex scan,
-    /// retention in minutes and iRT, and quantity; and, with no contaminant database, "contaminants: not assessed".
+    /// retention in minutes and iRT, and quantity; and, with no contaminant database, "contaminants: not assessed". Beside it,
+    /// QuantificationMethods.md says how its quantities were made, and counts its rows.
     /// </summary>
     [Test]
     public void TheTaskWritesThePrecursorTable()
@@ -465,6 +466,11 @@ public class DiaLibrarySearchTaskTests
         }
         Assert.That(table.Results.Count(r => r.QuantityState == PrecursorQuantityKind.Value), Is.GreaterThan(0.9 * count), "planted precursors are measured");
         Assert.That(table.Results.Count(r => r.Ms1QuantityState == PrecursorQuantityKind.Value), Is.GreaterThan(0.9 * count), "and their M0 elutes");
+
+        string methods = File.ReadAllText(Path.Combine(Path.GetDirectoryName(path)!, QuantificationMethods.FileName));
+        Assert.That(methods, Does.Contain($"**What was quantified.** {count.ToString("N0", CultureInfo.InvariantCulture)} target precursor rows at a q-value of at most 0.01"));
+        Assert.That(methods, Does.Contain("the one spectra file is its own sample.").And.Contain(".msl`, given to the search."));
+        Assert.That(methods, Does.Contain($"`Quantity State` holds {table.Results.Count(r => r.QuantityState == PrecursorQuantityKind.Value).ToString("N0", CultureInfo.InvariantCulture)} `Value`"));
     }
 
     /// <summary>
