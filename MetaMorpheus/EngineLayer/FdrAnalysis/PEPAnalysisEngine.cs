@@ -39,6 +39,15 @@ namespace EngineLayer
         public const int SmallTrainingSetThreshold = 1000;
 
         /// <summary>
+        /// The most one tree may add to or take from a match's raw score. A leaf's output is its mean gradient over its mean
+        /// hessian, times the learning rate: 1 for a pure leaf of the first tree, falling to 0.5 as the model gets its
+        /// matches right. Only matches the model has wrong push it past 1, and then without bound, because a confidently
+        /// wrong match has a full gradient and almost no hessian. At FastTree's own limit of 100 one such leaf outweighs
+        /// the other 399 trees (PEP is exactly 0 from a raw score of about 43), so poor matches that fell in it ranked first.
+        /// </summary>
+        public const double MaximumTreeOutput = 1;
+
+        /// <summary>
         /// This method contains the hyper-parameters that will be used when training the machine learning model
         /// </summary>
         /// <returns> Options object to be passed in to the FastTree constructor </returns>
@@ -59,6 +68,7 @@ namespace EngineLayer
                 MinimumExampleCountPerLeaf = small ? 20 : 10,
                 NumberOfLeaves = small ? 8 : 20,
                 LearningRate = small ? 0.1 : 0.2,
+                MaximumTreeOutput = MaximumTreeOutput,
                 LabelColumnName = "Label",
                 FeatureColumnName = "Features",
                 Seed = seed,

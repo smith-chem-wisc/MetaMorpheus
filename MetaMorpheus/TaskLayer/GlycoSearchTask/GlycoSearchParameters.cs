@@ -63,6 +63,15 @@ namespace TaskLayer
         public bool OxoniumIonFilt { get; set; }
 
         /// <summary>
+        /// Applies the glycoprotease's cleavage rule in an O-glyco search: a cut needs a glycan at its subsite (OpeRATOR at
+        /// P1', StcE at P2), and IMPa forbids one at P1. Among placements the spectrum scores equally, a PSM reports the
+        /// first the rule allows; a placement the spectrum prefers is never overridden. Missed cleavages are counted from
+        /// the placed glycans, and oglyco_cleavage_rule_sites.tsv is written. Off by default; not for a non-specific
+        /// search. TOMLs written before this existed omit it and get off.
+        /// </summary>
+        public bool ApplyGlycoproteaseCleavageRule { get; set; }
+
+        /// <summary>
         /// With <see cref="OxoniumIonFilt"/> on, a custom-monosaccharide diagnostic ion (MonosaccharidesCustom.tsv) counts as
         /// observed only above this fraction of the HexNAc 138.055 ion. Within [0, 1]; default 0.02 (2%). The built-in NeuAc
         /// and HexNAc(1)Hex(1) rules always use 0.02. TOMLs written before this existed omit it and get the default.
