@@ -2172,6 +2172,9 @@ namespace TaskLayer
                 }
             }
 
+            // Each peptide's values are on its best match in the whole search, so every file reads the same ones
+            var peptideFdrValues = new PeptideFdrValues(Parameters.AllSpectralMatches);
+
             //write the individual result files for each datafile
             foreach (var fullFilePath in psmsGroupedByFile.Select(v => v.Key))
             {
@@ -2197,7 +2200,7 @@ namespace TaskLayer
                     this.FileSpecificParameters,
                     new List<string> { Parameters.SearchTaskId, "Individual Spectra Files", fullFilePath },
                     labelPeptidesUniqueToOneGroup: false, // each subset keeps the search's labels
-                    peptideFdrPsms: Parameters.AllSpectralMatches // each peptide's values are on its best match in the whole search
+                    peptideFdrValues: peptideFdrValues
                     ).Run();
 
                 subsetProteinGroupsForThisFile = subsetProteinScoringAndFdrResults.SortedAndScoredProteinGroups;
