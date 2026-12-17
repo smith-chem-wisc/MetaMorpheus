@@ -454,6 +454,19 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         File.WriteAllLines(summaryPath, summaryLines);
         FinishedWritingFile(summaryPath, new List<string> { taskId });
 
+        // How the quantities in AllDiaPrecursors.tsv were made, beside them, as the search task writes it
+        string methodsPath = Path.Combine(OutputFolder, QuantificationMethods.FileName);
+        File.WriteAllText(methodsPath, QuantificationMethods.Text(GlobalVariables.MetaMorpheusVersion, null, null, null, null, new DiaQuantificationFacts
+        {
+            Settings = Parameters.ToEngineParameters(),
+            Files = currentRawFileList.Count - skipped.Count,
+            Library = predict ? null : Path.GetFileName(libraries[0].FilePath),
+            Threshold = threshold,
+            Precursors = rows.Where(r => Listed(r.Label)).ToList(),
+            ContaminantsWritten = Parameters.WriteContaminants,
+        }), new System.Text.UTF8Encoding(false));
+        FinishedWritingFile(methodsPath, new List<string> { taskId });
+
         string coElutingPath = Path.Combine(OutputFolder, "AllDiaCoElutingModifiedForms.tsv");
         File.WriteAllLines(coElutingPath, coElutingLines);
         FinishedWritingFile(coElutingPath, new List<string> { taskId });
