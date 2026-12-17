@@ -1197,6 +1197,7 @@ namespace Test
         /// A real dehydroalanine on a carbamidomethylated Cys (-91.009) and a real acetyl-lysine under TMT are written,
         /// scored at the mass the search will test; the same shift stacked on the fixed one is not; Ammonia loss on C and
         /// Amidation, which the search puts on a terminus beside the fixed one, still are. Asked for by aging (S130).
+        /// Where the fixed one is on the terminus itself, as in the usual TMT setup, Ammonia loss on C replaces it.
         /// </summary>
         [Test]
         [TestCase("AGLVCDEFK", "Carbamidomethyl on C", "Dehydroalanine on C", true, 5, true, TestName = "GptmdOnAFixedResidue_RealDehydroalanineIsWritten")]
@@ -1205,6 +1206,8 @@ namespace Test
         [TestCase("AGLVKDEFR", "TMT6plex on K", "Acetylation on K", true, 5, true, TestName = "GptmdOnAFixedResidue_RealAcetylLysineUnderTmtIsWritten")]
         [TestCase("AGLVKDEFR", "TMT6plex on K", "Acetylation on K", false, 5, false, TestName = "GptmdOnAFixedResidue_AcetylStackedOnTmtIsNot")]
         [TestCase("AGLVDEFK", "TMT6plex on K", "Amidation on X", false, 8, true, TestName = "GptmdOnAFixedResidue_AmidationBesideTmtIsStillWritten")]
+        [TestCase("CAGLVDEFK", "TMT6plex on X", "Ammonia loss on C", true, 1, true, TestName = "GptmdOnAFixedTerminus_RealAmmoniaLossUnderTmtIsWritten")]
+        [TestCase("CAGLVDEFK", "TMT6plex on X", "Ammonia loss on C", false, 1, false, TestName = "GptmdOnAFixedTerminus_AmmoniaLossStackedOnTmtIsNot")]
         public static void GptmdTestsThePeptideTheSearchWillBuild(string sequence, string fixedId, string gptmdId, bool spectrumReplacesFixed, int site, bool written)
         {
             Modification fixedMod = GlobalVariables.AllModsKnown.Where(m => m.IdWithMotif == fixedId).OrderBy(m => m.ModificationType == "Common Fixed" ? 0 : 1).First();
