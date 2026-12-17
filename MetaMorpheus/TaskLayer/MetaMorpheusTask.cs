@@ -1303,6 +1303,8 @@ namespace TaskLayer
             {
                 Warn(conflict);
             }
+            // digestion would not use the others, and the files that describe the search list what is returned here
+            fixedModifications = FixedModificationConflicts.WithoutNeverApplied(fixedModifications);
         }
 
         protected void WritePrunedDatabase(List<SpectralMatch> allSpectralMatches, List<IBioPolymer> bioPolymersToWrite, Dictionary<string, int> modificationsToWrite, List<DbForTask> inputDatabases, string outputDirectory, string taskId)

@@ -48,6 +48,20 @@ namespace EngineLayer
             return messages;
         }
 
+        /// <summary>
+        /// The fixed modifications that can be applied to some residue, for describing a search: one is left out when a later one fits
+        /// every residue it fits, as two on C do.
+        /// </summary>
+        /// <param name="fixedModifications">In the order they are given to digestion, which uses the last one that fits a residue.</param>
+        /// <remarks>Modifications of a terminus are all kept, because which of two is used depends on the peptide.</remarks>
+        public static List<Modification> WithoutNeverApplied(IEnumerable<Modification> fixedModifications)
+        {
+            var mods = fixedModifications.ToList();
+            return mods.Where((mod, i) => mod.LocationRestriction != "Anywhere."
+                || !mods.Skip(i + 1).Any(later => later.LocationRestriction == "Anywhere."
+                    && SharedMotif(mod.Target.Motif, later.Target.Motif) == mod.Target.Motif)).ToList();
+        }
+
         private static string Name(Modification mod) => $"{mod.IdWithMotif} ({mod.ModificationType})";
 
         /// <summary>
