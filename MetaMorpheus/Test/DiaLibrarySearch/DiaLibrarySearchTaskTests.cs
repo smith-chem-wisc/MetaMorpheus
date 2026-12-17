@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using EngineLayer;
 using EngineLayer.DatabaseLoading;
+using EngineLayer.Util;
 using MassSpectrometry;
 using Nett;
 using Newtonsoft.Json;
@@ -1650,6 +1651,8 @@ public class DiaLibrarySearchTaskTests
         Assert.That(results, Does.Contain("trypsinRun.mzML (trypsin): Library: DiaPredictedLibrary_trypsin.msl, predicted from the protein databases (150 proteins)"));
         Assert.That(results, Does.Contain("elastaseRun.mzML (elastase|P): Library: DiaPredictedLibrary_elastase_P.msl, predicted from the protein databases (150 proteins)"));
         Assert.That(Regex.Matches(results, @"(permuted|reversed) decoy precursors").Select(m => m.Groups[1].Value), Is.EqualTo(new[] { "permuted", "reversed" }));
+        Assert.That(results, Does.Contain("searched and quantified in 2 groups: trypsinRun.mzML (trypsin); elastaseRun.mzML (elastase|P)."));
+        Assert.That(File.ReadAllText(Path.Combine(alone, "results.txt")), Does.Not.Contain("searched and quantified in"));
 
         // With no q-value cut-off, the groups written include the decoys'
         string everyGroup = SearchRuns(folder, "everyGroup", new CannedProsit(), fasta, [trypsinRun, elastaseRun], commonParameters: new CommonParameters(filterThreshold: 1));
@@ -1745,6 +1748,50 @@ public class DiaLibrarySearchTaskTests
         var peptideTable = new DiaPeptideFile(Path.Combine(output, "AllDiaPeptides.tsv"));
         peptideTable.LoadResults();
         Assert.That(peptideTable.Results.Where(r => r.Label == "T").Select(r => r.FullSequence), Is.Not.Empty.And.Unique);
+    }
+
+    /// <summary>
+    /// A custom protease's name is free text, and two runs can share it and still need a library each. A '/' in it makes no
+    /// folder: both libraries are in the task's output folder. A name too long for a path is cut short, and the number that
+    /// tells the two libraries apart is kept.
+    /// </summary>
+    [TestCase("testLys/Arg", 1)]
+    [TestCase("testLongName", 25)]
+    public void ACustomProteaseOfAnyNameGivesEachLibraryItsOwnFile(string name, int repeats)
+    {
+        string protease = string.Concat(Enumerable.Repeat(name, repeats));
+        string folder = Directory.CreateDirectory(Path.Combine(_directory, "anyname" + repeats)).FullName;
+        string custom = Path.Combine(folder, "customProteases.tsv");
+        File.WriteAllLines(custom, ["Name\tMotif\tSpecificity\tPSI-MS Accession\tPSI-MS Name\tCleavage Modification", protease + "\tK|,R|\tfull\t\t\t"]);
+        var proteins = Proteins(150);
+        string fasta = WriteProteins(folder, proteins);
+        var run = SyntheticDiaRun.Plant(PredictFrom(proteins, new CannedProsit(), out _), e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0, withMs1: true);
+        string own = $"DigestionAgent = \"{protease}\"";
+        string[] runs = [WriteRun(folder, "plain", run, own), WriteRun(folder, "noMissed", run, own, "MaxMissedCleavages = 0")];
+        string output;
+        try
+        {
+            ProteaseDictionary.LoadAndMergeCustomProteases(custom);
+            // On a thread of its own, so that a search that never finds a free name fails this test and does not hang the suite
+            var search = Task.Run(() => SearchRuns(folder, "output", new CannedProsit(), fasta, runs));
+            Assert.That(search.Wait(TimeSpan.FromMinutes(2)), "the search ends (it takes seconds)");
+            output = search.Result;
+        }
+        finally
+        {
+            ProteaseDictionary.Dictionary.Remove(protease);
+        }
+
+        string[] libraries = Directory.GetFiles(output, "*.msl", SearchOption.AllDirectories).OrderBy(l => l.EndsWith("_2.msl")).ToArray();
+        Assert.That(libraries.Select(Path.GetDirectoryName), Is.EqualTo(new[] { output, output }), "both are in the output folder itself");
+        Assert.That(libraries, Has.All.Length.LessThanOrEqualTo(PathSafety.DefaultMaxPath));
+        string whole = "DiaPredictedLibrary_" + protease.Replace('/', '_');
+        Assert.That(whole, Does.StartWith(Path.GetFileNameWithoutExtension(libraries[0])));
+        Assert.That(libraries[1], Does.EndWith("_2.msl"));
+        Assert.That(whole, Does.StartWith(Path.GetFileName(libraries[1])[..^"_2.msl".Length]));
+        var table = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
+        table.LoadResults();
+        Assert.That(table.Results.Where(r => r.Label == "T").Select(r => r.FileName).Distinct().Count(), Is.EqualTo(2), "each run is searched against its own");
     }
 
     /// <summary>
