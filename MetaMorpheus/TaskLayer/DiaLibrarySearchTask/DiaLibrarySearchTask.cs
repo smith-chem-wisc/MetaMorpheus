@@ -208,9 +208,9 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// <summary>
     /// A run's passing targets that are also reported (PLAN D4): those whose global q-value passes too.
     /// </summary>
-    public static List<DiaPrecursorMatch> Reported(IEnumerable<DiaPrecursorMatch> runPassing, IReadOnlyDictionary<int, double> globalQValues,
-        double qValueThreshold) =>
-        runPassing.Where(m => globalQValues[m.PrecursorIndex] <= qValueThreshold).ToList();
+    public static List<DiaPrecursorMatch> Reported(IEnumerable<DiaPrecursorMatch> runPassing,
+        IReadOnlyDictionary<(string FullSequence, int Charge), double> globalQValues, double qValueThreshold) =>
+        runPassing.Where(m => globalQValues[(m.FullSequence, m.Charge)] <= qValueThreshold).ToList();
 
     /// <summary>
     /// Each run's passing targets with their quantity (<see cref="DiaPrecursorMatch.Ms2Quantity"/>), from one set of fragments
@@ -295,25 +295,41 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             Number(calibration.ApplyTo(parameters).EffectiveMs1TolerancePpm), Number(parameters.FragmentTolerancePpm));
     }
 
-    /// <summary>The runs searched against one library, under one precursor and peptide FDR: those that share a digestion and,
-    /// for a predicted library, a fragmentation.</summary>
+    /// <summary>The runs searched against one library: those that share a digestion and, for a predicted library, a
+    /// fragmentation.</summary>
     /// <param name="Settings">Those runs' settings: the task's, with their files' own over them.</param>
     /// <param name="Only">Whether every run is searched alike, so nothing written needs to say which runs it is about.</param>
     private sealed record RunGroup(List<(string File, DiaLibrarySearchParameters Parameters)> Runs, CommonParameters Settings, bool Only)
     {
-        public string Protease => Settings.DigestionParams.DigestionAgent.Name;
+        public DigestionAgent Agent => Settings.DigestionParams.DigestionAgent;
+        public string Protease => Agent.Name;
         public string Name => $"{string.Join(", ", Runs.Select(run => Path.GetFileName(run.File)))} ({Protease})";
         public string Label => Only ? "" : Name + ": ";
     }
 
-    /// <summary>The runs, grouped by the library they need, in the order given.</summary>
+    /// <summary>What a group's runs gave, kept until every group with its protease is searched: their q-values are made together.</summary>
+    private sealed record SearchedGroup(CommonParameters Settings, MslLibrary Library, string FirstRun, List<(string FileName, List<DiaPrecursorMatch> Matches, double Ms1ErrorLimitPpm)> Passing,
+        List<(string FileName, List<DiaPrecursorMatch> Matches)> PassingDecoys, DiaPeptideFdr.BestPrecursors Peptides);
+
+    /// <summary>Libraries that are closed together.</summary>
+    private sealed class OpenLibraries : List<MslLibrary>, IDisposable
+    {
+        public void Dispose()
+        {
+            ForEach(library => library.Dispose());
+            Clear();
+        }
+    }
+
+    /// <summary>The runs, grouped by the library they need, in the order given but for groups with one protease, which follow one another.</summary>
     /// <param name="predict">Whether libraries are predicted; a given one is the same whatever the fragmentation.</param>
     private List<RunGroup> GroupRuns(List<string> files, FileSpecificParameters?[] fileSettings, bool predict)
     {
         var groups = files.Select((file, i) => (File: file, Parameters: WithOwnTolerances(Parameters.ToEngineParameters(), fileSettings[i], file),
                 Settings: SetAllFileSpecificCommonParams(CommonParameters, fileSettings[i], file)))
             .GroupBy(run => (run.Settings.DigestionParams, predict ? run.Settings.DissociationType : default)).ToList();
-        return groups.Select(group => new RunGroup(group.Select(run => (run.File, run.Parameters)).ToList(), group.First().Settings, groups.Count == 1)).ToList();
+        return groups.Select(group => new RunGroup(group.Select(run => (run.File, run.Parameters)).ToList(), group.First().Settings, groups.Count == 1))
+            .GroupBy(group => group.Agent).SelectMany(sameProtease => sameProtease).ToList();
     }
 
     /// <summary>A run's engine parameters: its file's own product and precursor mass tolerances, where it sets them, over the task's.</summary>
@@ -391,12 +407,19 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         var librarySummaries = new List<string>();
         // Modified forms that are their unmodified form's signal, among the rows reported: flagged, not removed
         var coElutingLines = new List<string> { DiaCoElutingModifiedForms.Header };
+        // Global q-values are made protease by protease, as FdrAnalysisEngine makes DDA's, over every group that has it
+        var sameProtease = new List<SearchedGroup>();
+        using var openLibraries = new OpenLibraries();
+        var bestScores = new DiaPrecursorFdr.BestScores();
         for (int g = 0; g < groups.Count; g++)
         {
             var group = groups[g];
             Status("Loading library...", taskId);
             string libraryPath = predicted is null ? libraries[0].FilePath : predicted[g].Path;
-            using var library = OpenLibrary(libraryPath);
+            // A given library is the same one for every group
+            if (predicted is not null || openLibraries.Count == 0)
+                openLibraries.Add(OpenLibrary(libraryPath));
+            var library = openLibraries[^1];
             // Refused once here, rather than by every run's calibration in turn
             RefuseWithoutDecoys(library, libraryPath);
             // A given library is searched as it is: say so, since a protein database beside it could be taken to add to it
@@ -408,9 +431,8 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             if (outsideTheLengths > 0)
                 librarySummaries.Add(group.Label + OutsideTheLengths(group.Settings.DigestionParams, outsideTheLengths, library.PrecursorCount));
 
-            // Each run's targets passing its own q-value, kept until every run of its group is in and the global q-values are known
+            // Each run's targets passing its own q-value, kept until the global q-values are known
             var passing = new List<(string FileName, List<DiaPrecursorMatch> Matches, double Ms1ErrorLimitPpm)>();
-            var bestScores = new DiaPrecursorFdr.BestScores();
             var bestPeptides = new DiaPeptideFdr.BestPrecursors();
             // Each run's decoys passing its q-value, kept likewise when WriteDecoys lists them
             var passingDecoys = new List<(string FileName, List<DiaPrecursorMatch> Matches)>();
@@ -458,41 +480,46 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
                 passing.Add((fileName, PassingTargets(results.Matches, qValueThreshold).ToList(), DiaCoElutingModifiedForms.Ms1ErrorLimitPpm(calibration.Ms1Offset)));
                 FinishedDataFile(rawFile, ids);
             }
-            if (passing.Count == 0)
+            // Each passing target's quantity, from one set of fragments chosen over the runs it passed in
+            var quantified = QuantifyAcrossRuns(passing.Select(run => (IReadOnlyList<DiaPrecursorMatch>)run.Matches).ToList(), Parameters.ToEngineParameters());
+            for (int i = 0; i < passing.Count; i++)
+                passing[i] = (passing[i].FileName, quantified[i], passing[i].Ms1ErrorLimitPpm);
+            if (passing.Count > 0)
+                sameProtease.Add(new SearchedGroup(group.Settings, library, firstRun!, passing, passingDecoys, bestPeptides));
+            anySearched |= passing.Count > 0;
+            if (g + 1 < groups.Count && groups[g + 1].Agent.Equals(group.Agent))
                 continue;
-            anySearched = true;
 
             // PLAN D4: a precursor is reported in a run when both its run q-value and its global q-value (best score across the
             // runs, then target-decoy competition) pass. The headline is the distinct precursors reported; with one run the
             // global q-value is the run's, so every run-passing target is reported.
             var global = bestScores.GlobalQValues();
-            // Each passing target's quantity, from one set of fragments chosen over the runs it passed in
-            var quantified = QuantifyAcrossRuns(passing.Select(run => (IReadOnlyList<DiaPrecursorMatch>)run.Matches).ToList(), Parameters.ToEngineParameters());
-            for (int i = 0; i < passing.Count; i++)
-                passing[i] = (passing[i].FileName, quantified[i], passing[i].Ms1ErrorLimitPpm);
-            foreach (var (fileName, matches, ms1ErrorLimitPpm) in passing)
-            {
-                var kept = Reported(matches, global, qValueThreshold);
-                rows.AddRange(kept.Select(m => PrecursorRow(m, fileName, library, global[m.PrecursorIndex], contaminantAccessions)));
-                var keptIndices = kept.Select(m => m.PrecursorIndex).ToHashSet();
-                coElutingLines.AddRange(DiaCoElutingModifiedForms.Find(matches, CommonParameters.ListOfModsFixed, ms1ErrorLimitPpm)
-                    .Where(f => keptIndices.Contains(f.Form.PrecursorIndex)).Select(f => DiaCoElutingModifiedForms.Row(fileName, f, ms1ErrorLimitPpm)));
-                reported.UnionWith(kept.Select(m => (m.FullSequence, m.Charge)));
-                perRun.Add($"{fileName}: {kept.Count} target precursors with q-value <= {threshold}");
-            }
-            if (Parameters.WriteDecoys)
-            {
-                var decoyGlobal = bestScores.GlobalDecoyQValues();
-                decoyRows.AddRange(passingDecoys.SelectMany(run => Reported(run.Matches, decoyGlobal, qValueThreshold)
-                    .Select(m => PrecursorRow(m, run.FileName, library, decoyGlobal[m.PrecursorIndex], contaminantAccessions))));
-            }
-
+            var decoyGlobal = Parameters.WriteDecoys ? bestScores.GlobalDecoyQValues() : [];
             // PLAN D4, "peptide, global": each peptide's best precursor over the runs, then a fresh competition among peptides
-            var peptides = bestPeptides.Assign();
-            passingPeptides.AddRange(peptides.Where(p => (Parameters.WriteDecoys || !p.Peptide.IsDecoy) && p.Peptide.QValue <= qValueThreshold)
-                .Select(p => (p.Peptide, PeptideRow(p.Peptide, p.Precursor, p.Run, library, contaminantAccessions))));
-            if (proteins is not null && Parameters.DoParsimony)
-                peptideSets.Add(PeptideSetOf(peptides, library, group.Settings, firstRun!, mixedDecoys));
+            var peptidesByGroup = DiaPeptideFdr.BestPrecursors.Assign(sameProtease.Select(searched => searched.Peptides).ToList());
+            foreach (var (searchedGroup, peptides) in sameProtease.Zip(peptidesByGroup))
+            {
+                foreach (var (fileName, matches, ms1ErrorLimitPpm) in searchedGroup.Passing)
+                {
+                    var kept = Reported(matches, global, qValueThreshold);
+                    rows.AddRange(kept.Select(m => PrecursorRow(m, fileName, searchedGroup.Library, global[(m.FullSequence, m.Charge)], contaminantAccessions)));
+                    var keptIndices = kept.Select(m => m.PrecursorIndex).ToHashSet();
+                    coElutingLines.AddRange(DiaCoElutingModifiedForms.Find(matches, CommonParameters.ListOfModsFixed, ms1ErrorLimitPpm)
+                        .Where(f => keptIndices.Contains(f.Form.PrecursorIndex)).Select(f => DiaCoElutingModifiedForms.Row(fileName, f, ms1ErrorLimitPpm)));
+                    reported.UnionWith(kept.Select(m => (m.FullSequence, m.Charge)));
+                    perRun.Add($"{fileName}: {kept.Count} target precursors with q-value <= {threshold}");
+                }
+                decoyRows.AddRange(searchedGroup.PassingDecoys.SelectMany(run => Reported(run.Matches, decoyGlobal, qValueThreshold)
+                    .Select(m => PrecursorRow(m, run.FileName, searchedGroup.Library, decoyGlobal[(m.FullSequence, m.Charge)], contaminantAccessions))));
+
+                passingPeptides.AddRange(peptides.Where(p => (Parameters.WriteDecoys || !p.Peptide.IsDecoy) && p.Peptide.QValue <= qValueThreshold)
+                    .Select(p => (p.Peptide, PeptideRow(p.Peptide, p.Precursor, p.Run, searchedGroup.Library, contaminantAccessions))));
+                if (proteins is not null && Parameters.DoParsimony)
+                    peptideSets.Add(PeptideSetOf(peptides, searchedGroup.Library, searchedGroup.Settings, searchedGroup.FirstRun, mixedDecoys));
+            }
+            sameProtease.Clear();
+            openLibraries.Dispose();
+            bestScores = new DiaPrecursorFdr.BestScores();
         }
         if (!anySearched && skipped.Count > 0)
             throw new MetaMorpheusException("No run could be searched. " +
@@ -507,9 +534,10 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         new DiaPrecursorFile(tablePath, rows.Where(r => Listed(r.Label)).Concat(decoyRows).ToList(), contaminantsAssessed).WriteResults(tablePath);
         FinishedWritingFile(tablePath, new List<string> { taskId });
 
-        // A peptide that two groups' libraries hold is listed once, from the group it passes best in
+        // A peptide that two groups' libraries hold is listed once, from the group it passes best in: by q-value, and by score
+        // among the groups of one protease, which share it
         List<DiaPeptideFromTsv> PeptideRows(bool decoys) => passingPeptides.Where(p => p.Peptide.IsDecoy == decoys)
-            .GroupBy(p => p.Peptide.FullSequence).Select(p => p.MinBy(q => q.Peptide.QValue).Row).ToList();
+            .GroupBy(p => p.Peptide.FullSequence).Select(p => p.MinBy(q => (q.Peptide.QValue, -q.Peptide.Score)).Row).ToList();
         var peptideRows = PeptideRows(decoys: false);
         string peptidePath = Path.Combine(OutputFolder, "AllDiaPeptides.tsv");
         new DiaPeptideFile(peptidePath, peptideRows.Where(r => Listed(r.Label)).Concat(PeptideRows(decoys: true)).ToList(), contaminantsAssessed).WriteResults(peptidePath);
@@ -554,10 +582,9 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             MyTaskResults.AddTaskSummaryText(line);
         foreach (var (fileName, reason) in skipped)
             MyTaskResults.AddTaskSummaryText($"{fileName}: skipped. {reason}");
-        // QuantifyAcrossRuns chooses a precursor's fragments within a group
         if (groups.Count > 1)
-            MyTaskResults.AddTaskSummaryText($"The files' own settings differ, so the runs were searched and quantified in {groups.Count} groups: {string.Join("; ", groups.Select(group => group.Name))}. " +
-                "Each group chose its own fragments to quantify, so compare quantities within a group, not between groups.");
+            MyTaskResults.AddTaskSummaryText($"The files' own settings differ, so the runs were searched in {groups.Count} groups: {string.Join("; ", groups.Select(group => group.Name))}. " +
+                "Global q-values were made for each protease, over all of its runs.");
         foreach (string line in librarySummaries)
             MyTaskResults.AddTaskSummaryText(line);
         return MyTaskResults;

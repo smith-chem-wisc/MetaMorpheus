@@ -317,8 +317,8 @@ public class DiaLibrarySearchTaskTests
         table.LoadResults();
         Assert.That(table.Results.Select(r => r.FileName).Distinct(), Is.EquivalentTo(new[] { "runA.mzML", "runB.mzML" }));
         var expected = new[] { ("runA.mzML", byRun[0]), ("runB.mzML", byRun[1]) }
-            .SelectMany(r => r.Item2.Where(m => !m.IsDecoy && m.QValue <= 0.01 && global[m.PrecursorIndex] <= 0.01)
-                .Select(m => (File: r.Item1, m.FullSequence, m.Charge, Run: m.QValue, Global: global[m.PrecursorIndex])))
+            .SelectMany(r => r.Item2.Where(m => !m.IsDecoy && m.QValue <= 0.01 && global[(m.FullSequence, m.Charge)] <= 0.01)
+                .Select(m => (File: r.Item1, m.FullSequence, m.Charge, Run: m.QValue, Global: global[(m.FullSequence, m.Charge)])))
             .ToList();
         Assert.That(table.Results.Select(r => (File: r.FileName, r.FullSequence, Charge: r.PrecursorCharge, Run: r.QValuePrecursorRun, Global: r.QValuePrecursorGlobal)),
             Is.EquivalentTo(expected));
@@ -1051,7 +1051,7 @@ public class DiaLibrarySearchTaskTests
         static EngineLayer.DiaLibrarySearch.DiaPrecursorMatch Match(int index, double q) =>
             new(index, "PEPTIDE" + index, 2, 400, false, new MzLibUtil.Irt(0), new MzLibUtil.RtMinutes(1), new MzLibUtil.Irt(0), 1, [], q);
         var runPassing = new[] { Match(1, 0.001), Match(2, 0.005), Match(3, 0.009) };
-        var global = new Dictionary<int, double> { [1] = 0.002, [2] = 0.03, [3] = 0.01 };
+        var global = new Dictionary<(string, int), double> { [("PEPTIDE1", 2)] = 0.002, [("PEPTIDE2", 2)] = 0.03, [("PEPTIDE3", 2)] = 0.01 };
 
         Assert.That(DiaLibrarySearchTask.Reported(runPassing, global, 0.01), Is.EqualTo(new[] { runPassing[0], runPassing[2] }));
     }

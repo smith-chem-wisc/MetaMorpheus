@@ -65,5 +65,21 @@ public static class DiaPeptideFdr
             DiaPeptideFdr.Assign(_best.Values.Select(b => b.Precursor).ToList())
                 .Select(p => (p, _best[(p.FullSequence, p.IsDecoy)].Precursor, _best[(p.FullSequence, p.IsDecoy)].Run))
                 .ToList();
+
+        /// <summary>
+        /// The peptides of each group of runs, as <see cref="Assign()"/> gives them, with the q-values of one competition over
+        /// every group: the runs of a group share a library, and those of all the groups a protease.
+        /// </summary>
+        public static List<List<(DiaPeptideMatch Peptide, DiaPrecursorMatch Precursor, string Run)>> Assign(IReadOnlyList<BestPrecursors> groups)
+        {
+            if (groups.Count == 1)
+                return [groups[0].Assign()];
+            var together = new BestPrecursors();
+            foreach (var (precursor, run) in groups.SelectMany(group => group._best.Values))
+                together.Add(run, [precursor]);
+            var qValues = together.Assign().ToDictionary(p => (p.Peptide.FullSequence, p.Peptide.IsDecoy), p => p.Peptide.QValue);
+            return groups.Select(group => group.Assign()
+                .Select(p => (p.Peptide with { QValue = qValues[(p.Peptide.FullSequence, p.Peptide.IsDecoy)] }, p.Precursor, p.Run)).ToList()).ToList();
+        }
     }
 }
