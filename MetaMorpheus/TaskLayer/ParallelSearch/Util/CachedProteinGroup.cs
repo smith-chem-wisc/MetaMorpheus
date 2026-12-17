@@ -27,6 +27,7 @@ internal class CachedProteinGroup(ProteinGroup proteinGroup)
             BestPeptideQValue = pg.BestPeptideQValue,
             BestPeptidePEP = pg.BestPeptidePEP,
             BestPeptidePepQValue = pg.BestPeptidePepQValue,
+            BestPeptideEstimatedPEP = pg.BestPeptideEstimatedPEP,
             QValue = pg.QValue,
             CumulativeTarget = pg.CumulativeTarget,
             CumulativeDecoy = pg.CumulativeDecoy,
