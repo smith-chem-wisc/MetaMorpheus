@@ -335,7 +335,8 @@ namespace TaskLayer
                 int minutes = timed.Count(e => e.RtIsCalibrated);
                 if (minutes > 0)
                 {
-                    reason = $"{minutes} of the library's {timed.Count} times are run minutes, which mean nothing outside the run they came from";
+                    reason = $"{minutes} of the library's {timed.Count} times {(minutes == 1 ? "is" : "are")} in run minutes, which mean nothing outside the run they came from. " +
+                        "For the library to take new times, clear them, or replace them with predicted iRT (mzLib's MslPredictedRetentionTimes, ReplaceAll)";
                     return null;
                 }
 
@@ -349,42 +350,34 @@ namespace TaskLayer
                 var pairs = asked.Select((e, i) => (Predicted: predicted[i], Stored: e.RetentionTime))
                     .Where(p => double.IsFinite(p.Predicted)).OrderBy(p => p.Predicted).ToList();
 
-                // The predicted iRT goes in the "minutes" slot, as in mzLib's ChronologerOnIrtScale
-                var anchors = pairs.Select(p => (new RtMinutes(p.Predicted), new Irt(p.Stored))).ToList();
-                var options = new IrtCalibrationOptions(IrtCalibrationKind.Linear, MinimumBinShare: 0);
-                if (pairs.Count < options.MinimumAnchors)
-                {
-                    reason = $"only {pairs.Count} of the library's timed targets have a predicted iRT, and {options.MinimumAnchors} are needed to find the scale its times are on";
-                    return null;
-                }
-                IrtCalibrationModel line, curve;
-                try
-                {
-                    line = IrtCalibration.Fit(anchors, options);
-                    curve = IrtCalibration.Fit(anchors, options with { Kind = IrtCalibrationKind.Lowess });
-                }
-                catch (ArgumentException)
-                {
-                    reason = "the library's times do not rise with the predicted ones, so the scale they are on is not known";
-                    return null;
-                }
-
-                // On the predictor's scale when a straight line stays, within the middle 90% of the targets, as close to the
-                // predicted time as mzLib asks of two times that agree
+                // As many as mzLib asks of a raw file. A curve through fewer can be tens of iRT off.
                 var defaults = new MslRetentionTimeUpdateOptions();
-                double low = pairs[(int)(0.05 * (pairs.Count - 1))].Predicted, high = pairs[(int)(0.95 * (pairs.Count - 1))].Predicted;
-                double OffAt(double irt) => Math.Abs(line.ToIrt(new RtMinutes(irt)).Value - irt);
-                if (Math.Max(OffAt(low), OffAt(high)) <= defaults.AgreementTolerance)
-                    return new MslTimeScale();
+                if (pairs.Count < defaults.MinimumAnchors)
+                {
+                    reason = $"only {pairs.Count} of the library's timed targets have a predicted iRT, and {defaults.MinimumAnchors} are needed to find the scale its times are on";
+                    return null;
+                }
+                // The predicted iRT goes in the "minutes" slot, as in mzLib's ChronologerOnIrtScale
+                IrtCalibrationModel curve = IrtCalibration.Fit(pairs.Select(p => (new RtMinutes(p.Predicted), new Irt(p.Stored))).ToList(),
+                    new IrtCalibrationOptions(MinimumBinShare: 0));
+                double InLibrary(double irt) => curve.ToIrt(new RtMinutes(irt)).Value;
 
-                double lowTime = curve.ToIrt(new RtMinutes(low)).Value, highTime = curve.ToIrt(new RtMinutes(high)).Value;
+                // The same limit as for a raw file: times that scatter more than this about the curve are not on it. Checked
+                // before the scale is taken for Prosit's, as two scales mixed can average out to it.
+                int first = (int)(0.05 * (pairs.Count - 1)), last = (int)(0.95 * (pairs.Count - 1));
+                double low = pairs[first].Predicted, high = pairs[last].Predicted;
+                double lowTime = InLibrary(low), highTime = InLibrary(high);
                 double stretch = (highTime - lowTime) / (high - low);
-                // The same limit as for a raw file: times that scatter more than this about the curve are not on it
                 if (!(curve.ResidualSd <= defaults.MaxResidualSd * stretch))
                 {
                     reason = "the library's times follow no single iRT scale";
                     return null;
                 }
+
+                // On the predictor's scale when the curve stays, all through the middle 90% of the targets, as close to the
+                // predicted time as mzLib asks of two times that agree
+                if (pairs.Skip(first).Take(last - first + 1).All(p => Math.Abs(InLibrary(p.Predicted) - p.Predicted) <= defaults.AgreementTolerance))
+                    return new MslTimeScale();
                 return new MslTimeScale
                 {
                     _fromPredicted = curve,

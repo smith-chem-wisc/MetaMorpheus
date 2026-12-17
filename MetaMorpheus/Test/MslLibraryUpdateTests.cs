@@ -63,7 +63,7 @@ namespace Test
 
         /// <summary>Timed in the library and not identified by the search: what the library's iRT scale is checked with.</summary>
         private static readonly List<(string Sequence, double Irt)> TimedInTheLibrary =
-            SearchPeptides(175).Skip(150).Select((p, i) => (p.Item1, -8 + 5.0 * i)).ToList();
+            SearchPeptides(270).Skip(150).Select((p, i) => (p.Item1, -8.0 + i)).ToList();
 
         /// <summary>A library's time for an iRT on the predictor's scale.</summary>
         private static readonly Dictionary<string, Func<double, double>> Scales = new()
@@ -73,6 +73,8 @@ namespace Test
             ["Biognosys"] = irt => (irt - 24.2) * 100 / 113,
             ["1.25x - 26"] = irt => 1.25 * irt - 26,
             ["bent"] = irt => 20 + 0.35 * (irt + 10) + 0.0015 * (irt + 10) * Math.Abs(irt + 10), // twice as steep at the end
+            ["bowed"] = irt => irt + 20 * (1 - Math.Pow((irt - 52) / 60, 2)) - 40.0 / 3, // a straight line through it is Prosit's scale
+            ["arched"] = irt => irt + 10 * Math.Sin(Math.PI * (irt + 10) / 130), // Prosit's scale at both ends
         };
 
         [SetUp]
@@ -210,6 +212,8 @@ namespace Test
         [TestCase("Biognosys")]
         [TestCase("1.25x - 26")] // and at the late end
         [TestCase("bent")]
+        [TestCase("bowed")]
+        [TestCase("arched")]
         public void ALibraryOnAnotherIrtScale_IsGivenTimesOnThatScale(string scaleName)
         {
             Func<double, double> scale = Scales[scaleName];
@@ -227,9 +231,9 @@ namespace Test
             using var written = MslLibrary.Load(updated);
             var entries = written.GetAllEntries().ToDictionary(e => (e.FullSequence, e.IsDecoy));
 
-            // Within 4 iRT of the right time, in the library's units: the curve is fitted to 26 times that are each up to 5 off
+            // Within 4 iRT of the right time, on the predictor's scale or the library's (the wider, as a scale can be flat): the curve is fitted to 121 times that are each up to 5 off
             void AssertOnTheScale(MslLibraryEntry entry, double irt) => Assert.That(entry.RetentionTime,
-                Is.InRange(scale(irt - 4), scale(irt + 4)), $"{entry.FullSequence}, predicted iRT {irt:F1}");
+                Is.InRange(Math.Min(scale(irt - 4), scale(irt) - 4), Math.Max(scale(irt + 4), scale(irt) + 4)), $"{entry.FullSequence}, predicted iRT {irt:F1}");
             foreach (var (sequence, irt) in Peptides)
             {
                 Assert.That(entries[(sequence, false)].RtStatus, Is.Not.EqualTo(MslFormat.RetentionTimeStatus.None), sequence);
@@ -272,11 +276,12 @@ namespace Test
         }
 
         /// <summary>A library whose times follow no one scale has none to convert to: it keeps its times and is given none.</summary>
-        [TestCase("reversed", "do not rise with the predicted ones")]
+        [TestCase("reversed", "follow no single iRT scale")]
         [TestCase("two scales", "follow no single iRT scale")]
-        [TestCase("minutes", "27 of the library's 27 times are run minutes")]
-        [TestCase("minutes, as converted from .msp", "27 of the library's 27 times are run minutes")] // status None: not measured
-        [TestCase("one in minutes", "1 of the library's 27 times are run minutes")]
+        [TestCase("two scales, Prosit's on average", "follow no single iRT scale")]
+        [TestCase("minutes", "122 of the library's 122 times are in run minutes")]
+        [TestCase("minutes, as converted from .msp", "122 of the library's 122 times are in run minutes")] // status None: not measured
+        [TestCase("one in minutes", "1 of the library's 122 times is in run minutes")]
         public void ALibraryWithNoSingleTimeScale_KeepsItsTimes_AndIsGivenNone(string times, string why)
         {
             int i = 0;
@@ -284,6 +289,7 @@ namespace Test
             {
                 "reversed" => WriteLibrary(irt => 100 - irt),
                 "two scales" => WriteLibrary(irt => (irt + 10) * (i++ % 2 == 0 ? 0.25 : 1)),
+                "two scales, Prosit's on average" => WriteLibrary(irt => irt + (i++ % 2 == 0 ? 25 : -25)),
                 "minutes" => WriteLibrary(minutes: true),
                 "minutes, as converted from .msp" => WriteLibrary(minutes: true, measured: false),
                 _ => WriteLibrary(),
@@ -315,6 +321,7 @@ namespace Test
             }
             Assert.That(_warnings.Single(), Does.Contain(why).And.Contain("keeps the times it had"));
             Assert.That(_warnings.Single(), Does.Not.Contain("can update the library again"));
+            Assert.That(_warnings.Single().Contains("clear them, or replace them with predicted iRT"), Is.EqualTo(why.Contains("minutes")), "what to do about it");
             string summary = task.Parameters.SearchTaskResults.ToString();
             Assert.That(summary, Does.Contain("Retention times not updated: ").And.Contain(why));
             Assert.That(summary, Does.Contain("No predicted times given: the scale of the library's own times is not known"));
@@ -323,8 +330,8 @@ namespace Test
         [Test]
         public void ALibraryWithTooFewTimesToFindItsScale_IsGivenNone()
         {
-            // 18 of the timed targets and the first identified peptide have a prediction; the fit needs 20
-            var task = TaskUpdating(WriteLibrary(timed: 18), sequences => sequences.Select(PredictedIrt).ToArray());
+            // 98 of the timed targets and the first identified peptide have a prediction; the curve needs 100
+            var task = TaskUpdating(WriteLibrary(timed: 98), sequences => sequences.Select(PredictedIrt).ToArray());
 
             task.UpdateSpectralLibrary();
 
@@ -333,7 +340,7 @@ namespace Test
             Assert.That(entries[(NeverMeasured, false)].RetentionTime, Is.NaN);
             Assert.That(entries[(Peptides[5].Sequence, false)].RetentionTime, Is.NaN);
             Assert.That(entries[(KeptElsewhere, false)].RetentionTime, Is.EqualTo(55.5).Within(1e-4));
-            Assert.That(_warnings.Single(), Does.Contain("only 19 of the library's timed targets have a predicted iRT"));
+            Assert.That(_warnings.Single(), Does.Contain("only 99 of the library's timed targets have a predicted iRT, and 100 are needed"));
         }
 
         [Test]
@@ -529,7 +536,7 @@ namespace Test
         /// <param name="scale">The library's time for an iRT on the predictor's scale; the same when null, no time when it gives NaN.</param>
         /// <param name="minutes">The library's times are run minutes.</param>
         /// <param name="measured">False gives every time status None, as in a library converted from .msp.</param>
-        private string WriteLibrary(Func<double, double> scale = null, int timed = 25, bool minutes = false, bool measured = true)
+        private string WriteLibrary(Func<double, double> scale = null, int timed = 120, bool minutes = false, bool measured = true)
         {
             MslLibraryEntry Timed(string sequence, int ions, double irt, MslFormat.RetentionTimeStatus status)
             {
