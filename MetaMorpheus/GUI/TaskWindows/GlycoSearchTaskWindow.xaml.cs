@@ -398,6 +398,17 @@ namespace MetaMorpheusGUI
                 return;
             }
 
+            var listOfModsFixed = new List<(string, string)>();
+            foreach (var heh in FixedModTypeForTreeViewObservableCollection)
+            {
+                listOfModsFixed.AddRange(heh.Children.Where(b => b.Use).Select(b => (b.Parent.DisplayName, b.ModName)));
+            }
+
+            if (!TaskValidator.FixedModCheck(listOfModsFixed))
+            {
+                return;
+            }
+
             DissociationType dissociationType = GlobalVariables.AllSupportedDissociationTypes[DissociationTypeComboBox.SelectedItem.ToString()];
 
             DissociationType childDissociationType = DissociationType.Unknown;
@@ -541,12 +552,6 @@ namespace MetaMorpheusGUI
             foreach (var modTypeForTreeView in VariableModTypeForTreeViewObservableCollection)
             {
                 listOfModsVariable.AddRange(modTypeForTreeView.Children.Where(b => b.Use).Select(b => (b.Parent.DisplayName, b.ModName)));
-            }
-
-            var listOfModsFixed = new List<(string, string)>();
-            foreach (var heh in FixedModTypeForTreeViewObservableCollection)
-            {
-                listOfModsFixed.AddRange(heh.Children.Where(b => b.Use).Select(b => (b.Parent.DisplayName, b.ModName)));
             }
 
             DeconvolutionParameters precursorDeconvolutionParameters = DeconHostViewModel.PrecursorDeconvolutionParameters.Parameters;
