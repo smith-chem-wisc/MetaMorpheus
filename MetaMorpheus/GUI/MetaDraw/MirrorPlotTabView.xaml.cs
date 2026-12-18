@@ -20,21 +20,5 @@ namespace MetaMorpheusGUI
                 }
             };
         }
-
-        private void LeftDataGrid_SelectedCellsChanged(object sender, System.Windows.Controls.SelectedCellsChangedEventArgs e)
-        {
-            if (DataContext is MirrorPlotTabViewModel vm && vm.SelectedLeftPsm != null && vm.SelectedRightPsm != null)
-            {
-                vm.RefreshSequences();
-            }
-        }
-
-        private void RightDataGrid_SelectedCellsChanged(object sender, System.Windows.Controls.SelectedCellsChangedEventArgs e)
-        {
-            if (DataContext is MirrorPlotTabViewModel vm && vm.SelectedLeftPsm != null && vm.SelectedRightPsm != null)
-            {
-                vm.RefreshSequences();
-            }
-        }
     }
 }

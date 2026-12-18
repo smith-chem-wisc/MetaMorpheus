@@ -547,6 +547,8 @@ namespace MetaMorpheusGUI
             // save current selected PSM
             var selectedItem = dataGridScanNums.SelectedItem as SpectrumMatchFromTsv;
             var selectedChimeraGroup = ChimeraAnalysisTabViewModel.SelectedChimeraGroup;
+            var selectedMirrorLeft = MirrorPlotTabViewModel.SelectedLeftPsm;
+            var selectedMirrorRight = MirrorPlotTabViewModel.SelectedRightPsm;
 
             // filter based on new settings
             if (e.FilterChanged)
@@ -554,6 +556,8 @@ namespace MetaMorpheusGUI
                 MetaDrawLogic.FilterPsms();
                 ChimeraAnalysisTabViewModel.ProcessChimeraData(MetaDrawLogic.FilteredListOfPsms.ToList(), MetaDrawLogic.MsDataFiles);
                 MirrorPlotTabViewModel.ProcessMirrorData(MetaDrawLogic.FilteredListOfPsms.ToList(), MetaDrawLogic.MsDataFiles);
+                // Rebuilding the list clears both grid selections; put back any PSM that survived the filter (this also redraws)
+                MirrorPlotTabViewModel.RestoreSelection(selectedMirrorLeft, selectedMirrorRight);
 
                 foreach (var group in BioPolymerTabViewModel.AllGroups)
                 {
@@ -579,7 +583,7 @@ namespace MetaMorpheusGUI
                 ChimeraAnalysisTabViewModel.ChimeraDrawnSequence = new ChimeraDrawnSequence(ChimeraAnalysisTabView.chimeraSequenceCanvas, selectedChimeraGroup, ChimeraAnalysisTabViewModel);
             }
 
-            if (MirrorPlotTabViewModel.SelectedLeftPsm != null && MirrorPlotTabViewModel.SelectedRightPsm != null)
+            if (!e.FilterChanged && MirrorPlotTabViewModel.SelectedLeftPsm != null && MirrorPlotTabViewModel.SelectedRightPsm != null)
             {
                 MirrorPlotTabViewModel.RefreshPlot();
             }

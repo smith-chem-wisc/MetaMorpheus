@@ -37,7 +37,6 @@
                       SelectedItem="{Binding SelectedLeftPsm}"
                       AutoGenerateColumns="False" IsReadOnly="True"
                       SelectionMode="Single" SelectionUnit="FullRow"
-                      SelectedCellsChanged="LeftDataGrid_SelectedCellsChanged"
                       VerticalAlignment="Stretch" Margin="0"
                       CanUserDeleteRows="false" CanUserAddRows="false"
                       ScrollViewer.CanContentScroll="True">
@@ -103,7 +102,6 @@
                       SelectedItem="{Binding SelectedRightPsm}"
                       AutoGenerateColumns="False" IsReadOnly="True"
                       SelectionMode="Single" SelectionUnit="FullRow"
-                      SelectedCellsChanged="RightDataGrid_SelectedCellsChanged"
                       VerticalAlignment="Stretch" Margin="0"
                       CanUserDeleteRows="false" CanUserAddRows="false"
                       ScrollViewer.CanContentScroll="True">

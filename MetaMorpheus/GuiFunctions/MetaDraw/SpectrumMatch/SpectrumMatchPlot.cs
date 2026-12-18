@@ -557,18 +557,23 @@ namespace GuiFunctions
                     -ion.Intensity, ion.Charge, null));
             }
 
-            if (MetaDrawSettings.AnnotateIsotopicEnvelopes && mirrorScan != null)
+            // Annotate against the bottom scan and PSM for the whole call: envelope lookup reads Scan and the PSM's
+            // precursor, and peak colouring and the cross-link prefix read SpectrumMatch.
+            var savedScan = Scan;
+            var savedPsm = SpectrumMatch;
+            try
             {
-                var savedScan = Scan;
-                var savedPsm = SpectrumMatch;
-                Scan = mirrorScan;
-                SpectrumMatch = bottomPsm;
-                PopulateEnvelopesForScanIfNeeded(mirrorScan, mirroredIons);
+                if (mirrorScan != null)
+                    Scan = mirrorScan;
+                if (bottomPsm != null)
+                    SpectrumMatch = bottomPsm;
+                AnnotateMatchedIons(isBetaPeptide, mirroredIons, useLiteralPassedValues: true);
+            }
+            finally
+            {
                 Scan = savedScan;
                 SpectrumMatch = savedPsm;
             }
-
-            AnnotateMatchedIons(isBetaPeptide, mirroredIons, useLiteralPassedValues: true);
         }
 
         /// <summary>

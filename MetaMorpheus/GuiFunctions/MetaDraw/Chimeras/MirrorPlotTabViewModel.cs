@@ -33,7 +33,7 @@ public class MirrorPlotTabViewModel : MetaDrawTabViewModel
         {
             _selectedLeftPsm = value;
             OnPropertyChanged(nameof(SelectedLeftPsm));
-            RebuildMirrorPlot();
+            RefreshPlot();
         }
     }
 
@@ -45,7 +45,7 @@ public class MirrorPlotTabViewModel : MetaDrawTabViewModel
         {
             _selectedRightPsm = value;
             OnPropertyChanged(nameof(SelectedRightPsm));
-            RebuildMirrorPlot();
+            RefreshPlot();
         }
     }
 
@@ -104,8 +104,9 @@ public class MirrorPlotTabViewModel : MetaDrawTabViewModel
         if (!MsDataFiles.TryGetValue(SelectedRightPsm.FileNameWithoutExtension, out var dataFileB))
             return;
 
-        var scanA = dataFileA.GetOneBasedScan(SelectedLeftPsm.Ms2ScanNumber);
-        var scanB = dataFileB.GetOneBasedScan(SelectedRightPsm.Ms2ScanNumber);
+        // Read single scans over the open connection, as the rest of MetaDraw does; GetOneBasedScan would load the whole file.
+        var scanA = dataFileA.GetOneBasedScanFromDynamicConnection(SelectedLeftPsm.Ms2ScanNumber);
+        var scanB = dataFileB.GetOneBasedScanFromDynamicConnection(SelectedRightPsm.Ms2ScanNumber);
 
         if (scanA == null || scanB == null)
             return;
@@ -139,10 +140,48 @@ public class MirrorPlotTabViewModel : MetaDrawTabViewModel
             annotateProperties: true);
     }
 
+    /// <summary>
+    /// Redraws the plot and both sequences for the current selection. The previous drawing is always cleared first,
+    /// so an incomplete selection (e.g. after refiltering drops a selected PSM) never leaves a stale plot to export.
+    /// </summary>
     public void RefreshPlot()
     {
-        RebuildMirrorPlot();
-        RefreshSequences();
+        ClearPlot();
+        if (SelectedLeftPsm == null || SelectedRightPsm == null)
+            return;
+
+        try
+        {
+            RebuildMirrorPlot();
+            RefreshSequences();
+        }
+        catch (Exception ex)
+        {
+            ClearPlot();
+            MessageBoxHelper.Warn("Error drawing mirror plot: " + ex.Message);
+        }
+    }
+
+    public void ClearPlot()
+    {
+        MirrorPlot = null;
+        if (MirrorPlotView != null)
+            MirrorPlotView.Model = null;
+        TopCanvasExport?.Children.Clear();
+        BottomCanvasExport?.Children.Clear();
+    }
+
+    /// <summary>
+    /// Reselects the given PSMs after the PSM list was rebuilt (e.g. by a filter change), keeping each only if it is
+    /// still in the list, then redraws.
+    /// </summary>
+    public void RestoreSelection(SpectrumMatchFromTsv left, SpectrumMatchFromTsv right)
+    {
+        _selectedLeftPsm = left != null && AllFilteredPsms.Contains(left) ? left : null;
+        _selectedRightPsm = right != null && AllFilteredPsms.Contains(right) ? right : null;
+        OnPropertyChanged(nameof(SelectedLeftPsm));
+        OnPropertyChanged(nameof(SelectedRightPsm));
+        RefreshPlot();
     }
 
     public void RefreshSequences()
@@ -183,7 +222,8 @@ public class MirrorPlotTabViewModel : MetaDrawTabViewModel
         Directory.CreateDirectory(directoryPath);
 
         string path = Path.Combine(directoryPath,
-            $"MirrorPlot_Scan{SelectedLeftPsm?.Ms2ScanNumber}_vs_Scan{SelectedRightPsm?.Ms2ScanNumber}.{MetaDrawSettings.ExportType.ToLower()}");
+            $"MirrorPlot_{SelectedLeftPsm?.FileNameWithoutExtension}_Scan{SelectedLeftPsm?.Ms2ScanNumber}" +
+            $"_vs_{SelectedRightPsm?.FileNameWithoutExtension}_Scan{SelectedRightPsm?.Ms2ScanNumber}.{MetaDrawSettings.ExportType.ToLower()}");
 
         using var bitmap = RenderFrameworkElementToBitmap(MirrorPlotExportElement);
         SpectrumMatchPlot.ExportPlot(path, bitmap, bitmap.Width, bitmap.Height);
@@ -283,6 +323,12 @@ public class MirrorPlotTabViewModel : MetaDrawTabViewModel
         var drawingVisual = new DrawingVisual();
         using (var drawingContext = drawingVisual.RenderOpen())
         {
+            // The render target starts transparent, which JPEG and BMP show as black. Use the same background
+            // rule as the other MetaDraw exports: white for formats without alpha, transparent otherwise.
+            var background = MetaDrawLogic.GetDefaultCombineBackgroundColor();
+            var backgroundBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(background.A, background.R, background.G, background.B));
+            drawingContext.DrawRectangle(backgroundBrush, null, new Rect(new Point(0, 0), size));
+
             var visualBrush = new VisualBrush(element);
             drawingContext.DrawRectangle(visualBrush, null, new Rect(new Point(0, 0), size));
         }
