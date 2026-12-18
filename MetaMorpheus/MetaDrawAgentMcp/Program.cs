@@ -27,3 +27,10 @@ builder.Services
 
 await builder.Build().RunAsync();
 return 0;
+
+/// <summary>
+/// Entry point: hands arguments to <see cref="MetaDrawCliApp"/> or hosts the MCP server on stdio. Both are
+/// tested through the classes they call; the host wiring itself only runs as a process.
+/// </summary>
+[System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
+internal partial class Program { }

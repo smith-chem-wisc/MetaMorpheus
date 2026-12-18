@@ -84,6 +84,7 @@ public interface IMetaDrawProcessLauncher
     int Start(string executablePath, IReadOnlyList<string> arguments);
 }
 
+[System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage] // starts the real GUI process; tests use a fake IMetaDrawProcessLauncher
 public sealed class ShellMetaDrawProcessLauncher : IMetaDrawProcessLauncher
 {
     public int Start(string executablePath, IReadOnlyList<string> arguments)
