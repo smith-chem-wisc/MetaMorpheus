@@ -66,7 +66,7 @@ namespace GuiFunctions
             SpectralLibraryPaths = new ObservableCollection<string>();
             FilteredListOfPsms = new ObservableCollection<SpectrumMatchFromTsv>();
             SpectralMatchesGroupedByFile = new Dictionary<string, ObservableCollection<SpectrumMatchFromTsv>>();
-            AllSpectralMatches = new List<SpectrumMatchFromTsv>();
+                AllSpectralMatches = new List<SpectrumMatchFromTsv>();
             MsDataFiles = new Dictionary<string, MsDataFile>();
             PeptideSpectralMatchesView = CollectionViewSource.GetDefaultView(FilteredListOfPsms);
             ThreadLocker = new object();
@@ -96,6 +96,7 @@ namespace GuiFunctions
                 errors.Add("The spectra file could not be found for this PSM: " + sm.FileNameWithoutExtension);
                 return;
             }
+
 
             MsDataScan scan = spectraFile.GetOneBasedScanFromDynamicConnection(sm.Ms2ScanNumber);
 

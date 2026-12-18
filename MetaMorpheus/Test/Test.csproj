@@ -37,6 +37,7 @@
   <ItemGroup>
     <ProjectReference Include="..\CMD\CMD.csproj" />
     <ProjectReference Include="..\EngineLayer\EngineLayer.csproj" />
+    <ProjectReference Include="..\MetaDrawAgentMcp\MetaDrawAgentMcp.csproj" />
     <ProjectReference Include="..\GuiFunctions\GuiFunctions.csproj" />
     <ProjectReference Include="..\TaskLayer\TaskLayer.csproj" />
   </ItemGroup>

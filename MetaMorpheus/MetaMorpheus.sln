@@ -20,6 +20,8 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "GuiFunctions", "GuiFunction
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Test", "Test\Test.csproj", "{7EE028A9-75A2-450F-A9A7-76559ED15419}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "MetaDrawAgentMcp", "MetaDrawAgentMcp\MetaDrawAgentMcp.csproj", "{14042994-454B-4F2C-857A-E5DC6A44373C}"
+EndProject
 Project("{B7DD6F7E-DEF8-4E67-B5B7-07EF123DB6F0}") = "Bootstrapper", "Bootstrapper\Bootstrapper.wixproj", "{E0EA5AC4-24A9-43DC-8FBC-CCEB3B9935B6}"
 EndProject
 Global
@@ -69,6 +71,12 @@ Global
 		{7EE028A9-75A2-450F-A9A7-76559ED15419}.Release|Any CPU.Build.0 = Release|Any CPU
 		{7EE028A9-75A2-450F-A9A7-76559ED15419}.UbuntuMac|Any CPU.ActiveCfg = Release|Any CPU
 		{7EE028A9-75A2-450F-A9A7-76559ED15419}.UbuntuMac|Any CPU.Build.0 = Release|Any CPU
+		{14042994-454B-4F2C-857A-E5DC6A44373C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{14042994-454B-4F2C-857A-E5DC6A44373C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{14042994-454B-4F2C-857A-E5DC6A44373C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{14042994-454B-4F2C-857A-E5DC6A44373C}.Release|Any CPU.Build.0 = Release|Any CPU
+		{14042994-454B-4F2C-857A-E5DC6A44373C}.UbuntuMac|Any CPU.ActiveCfg = Release|Any CPU
+		{14042994-454B-4F2C-857A-E5DC6A44373C}.UbuntuMac|Any CPU.Build.0 = Release|Any CPU
 		{E0EA5AC4-24A9-43DC-8FBC-CCEB3B9935B6}.Debug|Any CPU.ActiveCfg = Debug|x64
 		{E0EA5AC4-24A9-43DC-8FBC-CCEB3B9935B6}.Debug|Any CPU.Build.0 = Debug|x64
 		{E0EA5AC4-24A9-43DC-8FBC-CCEB3B9935B6}.Release|Any CPU.ActiveCfg = Release|x64

@@ -198,7 +198,7 @@ public class MetaDrawDataLoader
 
         await Task.Run(() =>
         {
-            Parallel.ForEach(tsvs,
+                Parallel.ForEach(tsvs,
                 new ParallelOptions { MaxDegreeOfParallelism = maxDeg, CancellationToken = token },
                 rf =>
                 {
@@ -211,7 +211,8 @@ public class MetaDrawDataLoader
                             ParseMatchedFragmentIons = true
                         };
 
-                        var psms = SpectrumMatchTsvReader.ReadTsv(rf, out var warnings, parsingParams);
+                        var canonicalResultPath = Path.GetFullPath(rf);
+                        var psms = SpectrumMatchTsvReader.ReadTsv(canonicalResultPath, out var warnings, parsingParams);
                         foreach (var w in warnings)
                         {
                             errors.Add($"Warning parsing '{rf}': {w}");
@@ -219,6 +220,10 @@ public class MetaDrawDataLoader
 
                         foreach (var p in psms)
                         {
+                            lock (_logic.ThreadLocker)
+                            {
+                            GuiFunctions.MetaDraw.AgentBridge.MetaDrawAgentActions.AssociateSource(_logic, p, canonicalResultPath);
+                            }
                             bool hasMatchingSpectra = spectraNames.Contains(p.FileNameWithoutExtension);
                             if (!requireMatchingSpectra || hasMatchingSpectra)
                             {

@@ -75,7 +75,6 @@ namespace MetaMorpheusGUI
             dataGridScanNums.DataContext = MetaDrawLogic.PeptideSpectralMatchesView;
 
             Title = "MetaDraw: version " + GlobalVariables.MetaMorpheusVersion;
-            base.Closing += this.OnClosing;
 
             ParentChildScanView.Visibility = Visibility.Collapsed;
 
@@ -90,6 +89,8 @@ namespace MetaMorpheusGUI
             {
                 filesToLoad.ForEach(AddFile);
             }
+
+            Loaded += (_, _) => InitializeAgentBridge();
         }
 
         private void Window_Drop(object sender, DragEventArgs e)
@@ -213,18 +214,41 @@ namespace MetaMorpheusGUI
         /// </summary>
         private void dataGridScanNums_SelectedCellsChanged(object sender, SelectedCellsChangedEventArgs e)
         {
-            if (dataGridScanNums.SelectedItem == null || sender == null)
+            if (suppressAgentGridSelectionEvent)
+                return;
+            if (agentRenderedPsm is not null && ReferenceEquals(agentRenderedPsm, dataGridScanNums.SelectedItem))
+            {
+                agentRenderedPsm = null;
+                return;
+            }
+
+            RenderSelectedPsm(sender, interactive: true);
+        }
+
+        private void RenderSelectedPsm(object sender, bool interactive)
+        {
+            if (dataGridScanNums.SelectedItem is not SpectrumMatchFromTsv selectedPsm || sender == null)
             {
                 ClearPresentationArea();
                 return;
             }
 
+            RenderPsm(selectedPsm, sender, interactive);
+        }
+
+        /// <summary>
+        /// Draws one resolved PSM. Agent selections render from the resolved object rather
+        /// than the grid, because a programmatic SelectedItem assignment can be rejected by
+        /// the view while the row is still a valid target.
+        /// </summary>
+        private void RenderPsm(SpectrumMatchFromTsv psm, object sender, bool interactive)
+        {
             var strings = sender.ToString();
 
             MetaDrawLogic.CleanUpCurrentlyDisplayedPlots();
             wholeSequenceCoverageHorizontalScroll.ScrollToLeftEnd();
             plotView.Visibility = Visibility.Visible;
-            SpectrumMatchFromTsv psm = (SpectrumMatchFromTsv)dataGridScanNums.SelectedItem;
+
 
             List<MatchedFragmentIon> oldMatchedIons = null;
             Dictionary<int, List<MatchedFragmentIon>> savedChildIons = null;
@@ -357,6 +381,8 @@ namespace MetaMorpheusGUI
             }
             catch (Exception ex)
             {
+                if (!interactive)
+                    throw;
                 MessageBox.Show("Error drawing spectrum and sequence: " + ex.Message);
             }
 
@@ -377,6 +403,8 @@ namespace MetaMorpheusGUI
 
             if (errors != null && errors.Any())
             {
+                if (!interactive)
+                    throw new InvalidOperationException(errors.First());
                 MessageBox.Show(errors.First());
                 return;
             }
@@ -597,22 +625,7 @@ namespace MetaMorpheusGUI
                 return;
             }
 
-            // load the spectra file
-            ToggleButtonsEnabled(false);
-
-            dataGridScanNums.IsEnabled = false; // prevent clicking a psm before spectra and psms have loaded
-            var dataLoader = new MetaDrawDataLoader(MetaDrawLogic);
-            var errors = await dataLoader.LoadAllAsync(
-                loadSpectra: loadSpectraFiles,
-                loadPsms: true,
-                loadLibraries: true,
-                chimeraTabViewModel: ChimeraAnalysisTabViewModel,
-                bioPolymerTabViewModel: BioPolymerTabViewModel,
-                deconExplorationTabViewModel: DeconExplorationViewModel,
-                fragmentationReanalysisViewModel: FragmentationReanalysisViewModel);
-            dataGridScanNums.IsEnabled = true;
-
-            UpdateProFormaColumnVisibility();
+            var errors = await LoadFilesCoreAsync(loadSpectraFiles);
 
             if (errors.Any())
             {
@@ -620,21 +633,12 @@ namespace MetaMorpheusGUI
                 MessageBox.Show(errorList);
             }
 
-            PsmStatPlotFiles.Clear();
-            foreach (var item in MetaDrawLogic.SpectralMatchesGroupedByFile)
-            {
-                PsmStatPlotFiles.Add(item.Key);
-            }
-
-            bool isRna = MetaDrawLogic.SpectralMatchResultFilePaths.Any(p => p.EndsWith(".osmtsv", StringComparison.OrdinalIgnoreCase));
-            if (isRna)
+            if (MetaDrawLogic.SpectralMatchResultFilePaths.Any(p => p.EndsWith(".osmtsv", StringComparison.OrdinalIgnoreCase)))
             {
                 plotTypes.Remove("Histogram of Hydrophobicity scores");
                 plotTypes.Remove("Predicted RT vs. Observed RT");
                 plotTypes.Remove("Predicted CZE Mobility vs. Observed Migration Time");
             }
-
-            ToggleButtonsEnabled(true);
         }
 
         private void TextBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -1064,7 +1068,7 @@ namespace MetaMorpheusGUI
         /// <param name="e"></param>
         private void wholeSequenceCoverageHorizontalScroll_Scroll(object sender, ScrollChangedEventArgs e)
         {
-            SpectrumMatchFromTsv psm = (SpectrumMatchFromTsv)dataGridScanNums.SelectedItem;
+            SpectrumMatchFromTsv psm = (SpectrumMatchFromTsv)dataGridScanNums.SelectedItem ?? agentRenderedPsm;
             if (AmbiguousSequenceOptionBox.Items.Count > 1 && AmbiguousSequenceOptionBox.SelectedItem != null)
             {
                 psm = (SpectrumMatchFromTsv)AmbiguousSequenceOptionBox.SelectedItem;
@@ -1080,7 +1084,7 @@ namespace MetaMorpheusGUI
                 }
             }
             SetSequenceDrawingPositionSettings();
-            if (MetaDrawLogic.StationarySequence != null && !psm.FullSequence.Contains('|'))
+            if (psm != null && MetaDrawLogic.StationarySequence != null && !psm.FullSequence.Contains('|'))
             {
                 DrawnSequence.DrawStationarySequence(psm, MetaDrawLogic.StationarySequence, 10);
             }
@@ -1430,8 +1434,9 @@ namespace MetaMorpheusGUI
             }
         }
 
-        private void MetaDraw_OnClosing(object sender, CancelEventArgs e)
+        private async void MetaDraw_OnClosing(object sender, CancelEventArgs e)
         {
+            await DisposeAgentBridgeAsync();
             MetaDrawLogic.CleanUpResources();
         }
         
