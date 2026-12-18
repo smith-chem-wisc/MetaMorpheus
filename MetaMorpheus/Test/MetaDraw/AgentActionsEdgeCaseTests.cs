@@ -317,6 +317,82 @@ public class AgentActionsEdgeCaseTests
     }
 
     [Test]
+    public void LoadFile_WithoutAWindow_LoadingTheSameResultTableAgainChangesNothing()
+    {
+        MetaDrawLogic logic = new MetaDrawLogic();
+        using MetaDrawAgentActions actions = new MetaDrawAgentActions(logic, "load-twice");
+
+        AgentActionResult<AgentFileSnapshot> first = actions.LoadFile(ResultPath);
+        int psmCount = logic.AllSpectralMatches.Count;
+        SpectrumMatchFromTsv visible = logic.FilteredListOfPsms.First(candidate =>
+            logic.AllSpectralMatches.Count(other =>
+                other.FileNameWithoutExtension == candidate.FileNameWithoutExtension
+                && other.Ms2ScanNumber == candidate.Ms2ScanNumber
+                && other.FullSequence == candidate.FullSequence
+                && other.PrecursorCharge == candidate.PrecursorCharge) == 1);
+        SelectedPsmIdentity identity = actions.IdentityFor(visible);
+
+        AgentActionResult<AgentFileSnapshot> second = actions.LoadFile(ResultPath);
+
+        Assert.That(first.Status, Is.EqualTo(AgentStatusCode.Ok));
+        Assert.That(second.Status, Is.EqualTo(AgentStatusCode.Ok));
+        Assert.That(second.File.Path, Is.EqualTo(ResultPath));
+        Assert.That(second.File.Kind, Is.EqualTo("result"));
+        Assert.That(second.File.IsQueued, Is.True);
+        Assert.That(second.File.IsLoaded, Is.True);
+        Assert.That(second.File.Error, Is.Null);
+        Assert.That(second.State.LoadedFiles, Is.EqualTo(new[] { ResultPath }));
+        Assert.That(second.State.StateRevision, Is.EqualTo(first.State.StateRevision), "A repeated load is not a change.");
+        Assert.That(logic.AllSpectralMatches, Has.Count.EqualTo(psmCount), "The table's PSMs are not added a second time.");
+        Assert.That(actions.TryDisplayPsm(identity).Status, Is.EqualTo(AgentStatusCode.Ok));
+    }
+
+    [Test]
+    public void LoadFile_ForAnAlreadyLoadedFile_DoesNotAskTheWindowAgain()
+    {
+        int loadCalls = 0;
+        using MetaDrawAgentActions actions = new MetaDrawAgentActions(new MetaDrawLogic(), "load-twice-window",
+            loadFile: _ => { loadCalls++; return AgentStatusCode.Ok; });
+
+        AgentActionResult<AgentFileSnapshot> first = actions.LoadFile(ResultPath);
+        AgentActionResult<AgentFileSnapshot> second = actions.LoadFile(ResultPath);
+
+        Assert.That(first.Status, Is.EqualTo(AgentStatusCode.Ok));
+        Assert.That(second.Status, Is.EqualTo(AgentStatusCode.Ok));
+        Assert.That(second.File.IsLoaded, Is.True);
+        Assert.That(second.State.StateRevision, Is.EqualTo(first.State.StateRevision));
+        Assert.That(loadCalls, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void LoadFile_FailureSnapshots_ReportTheFilesOwnKind()
+    {
+        string missingSpectra = Path.Combine(_directory, "missing.mzML");
+        string notes = Touch("notes.txt");
+        string spectra = Touch("run.mzML");
+        string library = Touch("spectral.msp");
+        using MetaDrawAgentActions actions = new MetaDrawAgentActions(new MetaDrawLogic(), "load-failure-kinds",
+            loadFile: _ => AgentStatusCode.LoadFailed);
+        Assert.That(actions.QueueFile(spectra, "spectra").Status, Is.EqualTo(AgentStatusCode.Ok));
+
+        // Rejected by validation, before the window is asked.
+        AgentActionResult<AgentFileSnapshot> notFound = actions.LoadFile(missingSpectra);
+        AgentActionResult<AgentFileSnapshot> unsupported = actions.LoadFile(notes);
+        Assert.That(notFound.Status, Is.EqualTo(AgentStatusCode.NotFound));
+        Assert.That(notFound.File.Kind, Is.EqualTo("spectra"));
+        Assert.That(unsupported.Status, Is.EqualTo(AgentStatusCode.InvalidInput));
+        Assert.That(unsupported.File.Kind, Is.EqualTo("prose"));
+
+        // Refused by the window: a queued file keeps its queued kind, an unqueued one its inferred kind.
+        AgentActionResult<AgentFileSnapshot> queuedRefusal = actions.LoadFile(spectra);
+        AgentActionResult<AgentFileSnapshot> unqueuedRefusal = actions.LoadFile(library);
+        Assert.That(queuedRefusal.Status, Is.EqualTo(AgentStatusCode.LoadFailed));
+        Assert.That(queuedRefusal.File.Kind, Is.EqualTo("spectra"));
+        Assert.That(unqueuedRefusal.Status, Is.EqualTo(AgentStatusCode.LoadFailed));
+        Assert.That(unqueuedRefusal.File.Kind, Is.EqualTo("library"));
+    }
+
+    [Test]
     public void LoadFile_WithoutAWindow_MarksAQueuedSpectraFileLoadedWithoutReadingIt()
     {
         string spectra = Touch("run.mzML");
@@ -555,6 +631,22 @@ public class AgentActionsEdgeCaseTests
         Assert.That(unloaded.File.IsQueued, Is.False);
         Assert.That(unloaded.File.IsLoaded, Is.False);
         Assert.That(unloaded.State.Files, Is.Empty);
+    }
+
+    [Test]
+    public void UnloadFile_WhenTheWindowDeclines_ReportsTheFilesOwnKind()
+    {
+        string spectra = Touch("run.mzML");
+        using MetaDrawAgentActions actions = new MetaDrawAgentActions(new MetaDrawLogic(), "unload-declined-kind",
+            loadFile: _ => AgentStatusCode.Ok,
+            unloadFile: _ => AgentStatusCode.Internal);
+        Assert.That(actions.QueueFile(spectra, "spectra").Status, Is.EqualTo(AgentStatusCode.Ok));
+        Assert.That(actions.LoadFile(spectra).Status, Is.EqualTo(AgentStatusCode.Ok));
+
+        AgentActionResult<AgentFileSnapshot> declined = actions.UnloadFile(spectra);
+
+        Assert.That(declined.Status, Is.EqualTo(AgentStatusCode.Internal));
+        Assert.That(declined.File.Kind, Is.EqualTo("spectra"));
     }
 
     [Test]

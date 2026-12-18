@@ -78,6 +78,71 @@ public class AgentContractsTests
         Assert.That(versionError.Message, Is.Not.Empty);
     }
 
+    private const string RequiredFilterFields = "Required fields: maxQValue, includeDecoys, includeContaminants, includeAmbiguous.";
+
+    [TestCase("{\"maxQValue\":1}", "includeDecoys, includeContaminants, includeAmbiguous")]
+    [TestCase("{}", "maxQValue, includeDecoys, includeContaminants, includeAmbiguous")]
+    [TestCase("{\"includeDecoys\":true,\"includeContaminants\":true,\"includeAmbiguous\":true}", "maxQValue")]
+    [TestCase("{\"maxQValue\":0.5,\"includeDecoys\":true,\"includeAmbiguous\":true,\"scope\":\"process\"}", "includeContaminants")]
+    public void SetFiltersArguments_ThatOmitARequiredField_AreRejectedInsteadOfDefaulted(string args, string missing)
+    {
+        // The same steps a set_filters request takes: the frame is parsed into a request and its
+        // arguments are then read as a filter snapshot.
+        AgentRequest request = JsonSerializer.Deserialize<AgentRequest>(
+            "{\"version\":1,\"id\":\"request-1\",\"instanceId\":\"instance-a\",\"method\":\"set_filters\",\"args\":" + args + "}");
+
+        JsonException exception = Assert.Throws<JsonException>(() => request.Args.Deserialize<AgentFilterSnapshot>());
+
+        Assert.That(exception.Message, Is.EqualTo($"Filters are missing required field(s): {missing}. {RequiredFilterFields}"));
+    }
+
+    [TestCase("[]")]
+    [TestCase("\"strict\"")]
+    [TestCase("0.01")]
+    public void SetFiltersArguments_ThatAreNotAnObject_AreRejected(string args)
+    {
+        JsonException exception = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<AgentFilterSnapshot>(args));
+
+        Assert.That(exception.Message, Is.EqualTo($"Filters must be a JSON object. {RequiredFilterFields}"));
+    }
+
+    [TestCase("{\"maxQValue\":\"0.01\",\"includeDecoys\":true,\"includeContaminants\":true,\"includeAmbiguous\":true}")]
+    [TestCase("{\"maxQValue\":0.01,\"includeDecoys\":1,\"includeContaminants\":true,\"includeAmbiguous\":true}")]
+    [TestCase("{\"maxQValue\":0.01,\"includeDecoys\":true,\"includeContaminants\":true,\"includeAmbiguous\":null}")]
+    [TestCase("{\"maxQValue\":0.01,\"includeDecoys\":true,\"includeContaminants\":true,\"includeAmbiguous\":true,\"scope\":7}")]
+    public void SetFiltersArguments_WithAValueOfTheWrongType_AreRejected(string args)
+    {
+        JsonException exception = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<AgentFilterSnapshot>(args));
+
+        Assert.That(exception.Message, Does.StartWith("A filter field has the wrong JSON type: "));
+    }
+
+    [Test]
+    public void SetFiltersArguments_WithAllFourFields_ReadAndWriteAsBefore()
+    {
+        AgentFilterSnapshot complete = JsonSerializer.Deserialize<AgentFilterSnapshot>(
+            "{\"maxQValue\":0.25,\"includeDecoys\":true,\"includeContaminants\":false,\"includeAmbiguous\":true}");
+        AgentFilterSnapshot scoped = JsonSerializer.Deserialize<AgentFilterSnapshot>(
+            "{\"scope\":\"window\",\"includeAmbiguous\":false,\"includeContaminants\":true,\"includeDecoys\":false,\"maxQValue\":1,\"extra\":[1,2]}");
+
+        Assert.That(complete.MaxQValue, Is.EqualTo(0.25));
+        Assert.That(complete.IncludeDecoys, Is.True);
+        Assert.That(complete.IncludeContaminants, Is.False);
+        Assert.That(complete.IncludeAmbiguous, Is.True);
+        Assert.That(complete.Scope, Is.EqualTo("process"));
+        Assert.That(scoped.MaxQValue, Is.EqualTo(1));
+        Assert.That(scoped.IncludeDecoys, Is.False);
+        Assert.That(scoped.IncludeContaminants, Is.True);
+        Assert.That(scoped.IncludeAmbiguous, Is.False);
+        Assert.That(scoped.Scope, Is.EqualTo("window"));
+
+        Assert.That(JsonSerializer.Deserialize<AgentFilterSnapshot>("null"), Is.Null);
+        Assert.That(JsonSerializer.Serialize(complete), Is.EqualTo(
+            "{\"maxQValue\":0.25,\"includeDecoys\":true,\"includeContaminants\":false,\"includeAmbiguous\":true,\"scope\":\"process\"}"));
+        Assert.That(JsonSerializer.Serialize(new AgentInstanceSnapshot { Filters = scoped }), Does.Contain(
+            "\"filters\":{\"maxQValue\":1,\"includeDecoys\":false,\"includeContaminants\":true,\"includeAmbiguous\":false,\"scope\":\"window\"}"));
+    }
+
     [Test]
     public void Tabs_ContainOnlyCurrentMetaDrawTabs()
     {

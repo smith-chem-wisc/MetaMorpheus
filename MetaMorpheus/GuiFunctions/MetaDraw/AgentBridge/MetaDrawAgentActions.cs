@@ -134,13 +134,16 @@ public sealed class MetaDrawAgentActions : IDisposable
         var canonical = Canonical(path);
         var kind = queued.TryGetValue(canonical, out var queuedKind) ? queuedKind : InferKind(canonical);
         var validation = ValidateFile(canonical, kind);
-        if (validation != AgentStatusCode.Ok) return FileFailure(validation, canonical, "result");
+        if (validation != AgentStatusCode.Ok) return FileFailure(validation, canonical, kind);
+        // Loading a file twice would add its PSMs twice and make every one of them ambiguous.
+        if (loaded.ContainsKey(canonical))
+            return new() { Status = AgentStatusCode.Ok, File = FileSnapshot(canonical, kind, true, true, null), State = GetState() };
         try
         {
             if (loadFileDelegate != null)
             {
                 var delegated = loadFileDelegate(canonical);
-                if (delegated != AgentStatusCode.Ok) return FileFailure(delegated, canonical, "result");
+                if (delegated != AgentStatusCode.Ok) return FileFailure(delegated, canonical, kind);
             }
             else if (IsResult(canonical))
             {
@@ -208,7 +211,7 @@ public sealed class MetaDrawAgentActions : IDisposable
         if (unloadFileDelegate != null)
         {
             var delegated = unloadFileDelegate(canonical);
-            if (delegated != AgentStatusCode.Ok) return FileFailure(delegated, canonical, "result");
+            if (delegated != AgentStatusCode.Ok) return FileFailure(delegated, canonical, kind);
         }
         loaded.Remove(canonical);
         queued.Remove(canonical);

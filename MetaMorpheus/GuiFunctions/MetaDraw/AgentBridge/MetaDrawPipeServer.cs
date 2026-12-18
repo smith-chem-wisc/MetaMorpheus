@@ -75,6 +75,13 @@ public sealed class CurrentUserNamedPipeServerFactory : INamedPipeServerFactory
 /// Per-window agent gateway. Each instance owns one named pipe and one registry entry; requests
 /// are length-prefixed UTF-8 JSON v1 frames handled asynchronously on the thread pool. The
 /// injected dispatch handler is the seam where the owning window marshals work to its Dispatcher.
+/// <para>
+/// If the server can no longer open a listener for the next client (the pipe factory fails), it
+/// stops advertising itself: <see cref="IsRunning"/> becomes false and the registry entry is
+/// removed, because no new client could connect. Sessions that are already connected keep
+/// working. <see cref="StopAsync"/> still ends them and releases everything, after which
+/// <see cref="StartAsync"/> can be called again.
+/// </para>
 /// </summary>
 public sealed class MetaDrawPipeServer : IAsyncDisposable
 {
@@ -94,6 +101,7 @@ public sealed class MetaDrawPipeServer : IAsyncDisposable
     private Task _acceptLoop;
     private Task _disposeTask;
     private bool _running;
+    private bool _accepting;
     private bool _disposed;
     private long _sessionSequence;
 
@@ -160,7 +168,7 @@ public sealed class MetaDrawPipeServer : IAsyncDisposable
         get
         {
             lock (_lifecycleSync)
-                return _running;
+                return _running && _accepting;
         }
     }
 
@@ -191,6 +199,7 @@ public sealed class MetaDrawPipeServer : IAsyncDisposable
 
             _serverCancellation = serverCancellation;
             _running = true;
+            _accepting = true;
             _acceptLoop = AcceptLoopAsync(initialPipe, serverCancellation.Token);
             return Task.CompletedTask;
         }
@@ -252,13 +261,31 @@ public sealed class MetaDrawPipeServer : IAsyncDisposable
 
     private async Task AcceptLoopAsync(NamedPipeServerStream initialPipe, CancellationToken cancellationToken)
     {
+        // The listener that is waiting for a client, or null while there is none. A pipe whose
+        // client has connected belongs to its session and is never disposed from here.
         NamedPipeServerStream pipe = initialPipe;
         try
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                await pipe.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await pipe.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (IOException)
+                {
+                    // A client that connected and left before the wait began breaks only this
+                    // listener. Open the replacement first so the pipe name never disappears.
+                    NamedPipeServerStream replacement = _pipeFactory.Create(PipeName, NamedPipeServerStream.MaxAllowedServerInstances);
+                    pipe.Dispose();
+                    pipe = replacement;
+                    continue;
+                }
+
                 TrackSession(pipe, cancellationToken);
+                // Cleared before the factory runs: if it throws, the cleanup below must not
+                // close the pipe that now belongs to the session.
+                pipe = null;
                 pipe = _pipeFactory.Create(PipeName, NamedPipeServerStream.MaxAllowedServerInstances);
             }
         }
@@ -273,7 +300,27 @@ public sealed class MetaDrawPipeServer : IAsyncDisposable
         }
         finally
         {
-            pipe.Dispose();
+            pipe?.Dispose();
+            StopAdvertisingUnlessStopped(cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Runs when an accept loop ends. Unless <see cref="StopAsync"/> ended it, the loop could not
+    /// keep a listener open, so the server stops reporting that it is running and removes its
+    /// registry entry instead of advertising a window that no client can reach.
+    /// </summary>
+    private void StopAdvertisingUnlessStopped(CancellationToken acceptLoopToken)
+    {
+        lock (_lifecycleSync)
+        {
+            // StopAsync clears _serverCancellation before it cancels, so anything other than this
+            // loop's own token means a stop, or a stop and a restart, already took over.
+            if (_serverCancellation == null || _serverCancellation.Token != acceptLoopToken)
+                return;
+
+            _accepting = false;
+            UnregisterEntry();
         }
     }
 
@@ -620,17 +667,10 @@ public sealed class MetaDrawPipeServer : IAsyncDisposable
         {
             await task.WaitAsync(ShutdownGracePeriod).ConfigureAwait(false);
         }
-        catch (TimeoutException)
+        catch (Exception)
         {
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (IOException)
-        {
-        }
-        catch (ObjectDisposedException)
-        {
+            // Shutdown only waits here. A loop or session that timed out or already failed, with
+            // whatever exception, must not stop the rest of the cleanup.
         }
     }
 

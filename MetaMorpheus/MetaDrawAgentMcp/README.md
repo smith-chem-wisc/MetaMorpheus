@@ -25,12 +25,14 @@ metadraw list --json
 metadraw show "C:\data\AllPSMs.psmtsv" --scan 42 --sequence "PEPTIDE" --charge 2 --json
 metadraw show "C:\data\AllPSMs.psmtsv" --scan 42 --sequence "PEPTIDE" --charge 2 --spectra "D:\raw\sample.mzML" --new-window --json
 metadraw state --instance <id> --json
-metadraw call select_tab --instance <id> --args '{"tab":"DeconvolutionExploration"}' --json
+metadraw call select_tab --instance <id> --args '{\"tab\":\"DeconvolutionExploration\"}' --json
 ```
+
+The `\"` in `--args` is for Windows PowerShell 5.1, which strips unescaped inner double quotes before the program sees them. From bash, write the JSON plainly inside single quotes: `--args '{"tab":"DeconvolutionExploration"}'`.
 
 `show` resolves the spectra name from the result row (File Name or File Name Only, Scan Number or MS2 Scan Number, Full Sequence, Precursor Charge). It looks for a matching spectra file beside the result table; use `--spectra` when it is elsewhere. Use `--file-name` if the result table cannot supply the name. `show` reuses the sole running window, starts a new one when none is available or `--new-window` is supplied, and asks for `--instance` when several are open. Files already loaded are not reloaded. `call` accepts the existing bridge method and JSON arguments for advanced operations (`add_files`, `load_files`, `unload_files`, `try_display_psm`, `select_tab`, `select_decon_scan`, `select_chimera_group`, `get_filters`, `set_filters`). `unload_files` removes in-memory state only; it never deletes source data. Filters are process-global for windows in the same MetaMorpheus process.
 
-The CLI prints JSON with `--json` and exits with 0 on success; errors have nonzero codes (2 invalid input, 3 not found, 4 ambiguous, 5 filtered out, 6 stale instance, 7 load failure, 8 timeout, 9 internal). One window is started per new GUI process; closing its last window ends that process.
+The CLI prints JSON with `--json` and exits with 0 on success; errors have nonzero codes (2 invalid input, 3 not found, 4 ambiguous, 5 filtered out, 6 stale instance, 7 load failure, 8 timeout, 9 internal, 10 unsupported, 11 cancelled). One window is started per new GUI process; closing its last window ends that process.
 
 ## Optional OpenCode MCP integration
 

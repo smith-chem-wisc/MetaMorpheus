@@ -541,7 +541,9 @@ public sealed class MetaDrawTools
 
         payload["affectedInstanceIds"] = affectedIds;
         payload["affectedInstancesComplete"] = affectedComplete;
-        return CreateSuccess(instanceId, payload);
+
+        // The affected list always names the target; echo that spelling so one window has one id in the payload.
+        return CreateSuccess(affectedIds.First(id => InstanceIdsEqual(id, instanceId)), payload);
     }
 
     private async Task<(string[] Ids, bool Complete)> DiscoverAffectedInstancesAsync(
@@ -773,6 +775,10 @@ public sealed class MetaDrawTools
         string message,
         Dictionary<string, object> extra = null)
     {
+        // An error result never reports success, even if the endpoint sent a failure coded Ok.
+        if (code == AgentPipeErrorCode.Ok)
+            code = AgentPipeErrorCode.Internal;
+
         Dictionary<string, object> payload = extra ?? new Dictionary<string, object>();
         payload["status"] = code.ToString();
         payload["message"] = string.IsNullOrWhiteSpace(message) ? code.ToString() : message;
@@ -923,21 +929,27 @@ public sealed class MetaDrawTools
 
     private static int? ReadInt32(JsonElement element, string propertyName)
     {
-        return TryGetProperty(element, propertyName, out JsonElement value) && value.TryGetInt32(out int parsed)
+        return TryGetProperty(element, propertyName, out JsonElement value)
+            && value.ValueKind == JsonValueKind.Number
+            && value.TryGetInt32(out int parsed)
             ? parsed
             : null;
     }
 
     private static long? ReadInt64(JsonElement element, string propertyName)
     {
-        return TryGetProperty(element, propertyName, out JsonElement value) && value.TryGetInt64(out long parsed)
+        return TryGetProperty(element, propertyName, out JsonElement value)
+            && value.ValueKind == JsonValueKind.Number
+            && value.TryGetInt64(out long parsed)
             ? parsed
             : null;
     }
 
     private static double? ReadDouble(JsonElement element, string propertyName)
     {
-        return TryGetProperty(element, propertyName, out JsonElement value) && value.TryGetDouble(out double parsed)
+        return TryGetProperty(element, propertyName, out JsonElement value)
+            && value.ValueKind == JsonValueKind.Number
+            && value.TryGetDouble(out double parsed)
             ? parsed
             : null;
     }

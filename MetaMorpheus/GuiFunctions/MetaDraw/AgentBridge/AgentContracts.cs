@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -156,6 +157,7 @@ public sealed class SelectedPsmIdentity
     public int PrecursorCharge { get; set; }
 }
 
+[JsonConverter(typeof(AgentFilterSnapshotJsonConverter))]
 public sealed class AgentFilterSnapshot
 {
     [JsonPropertyName("maxQValue")]
@@ -168,6 +170,58 @@ public sealed class AgentFilterSnapshot
     public bool IncludeAmbiguous { get; set; }
     [JsonPropertyName("scope")]
     public string Scope { get; set; } = "process";
+}
+
+/// <summary>
+/// Reads and writes <see cref="AgentFilterSnapshot"/> with the same JSON shape as before. Setting
+/// filters replaces all four values at once, so a JSON object that leaves one out is rejected
+/// here; read with the defaults it would silently turn that filter off (or set the q-value to 0).
+/// </summary>
+internal sealed class AgentFilterSnapshotJsonConverter : JsonConverter<AgentFilterSnapshot>
+{
+    private static readonly string[] RequiredFields = { "maxQValue", "includeDecoys", "includeContaminants", "includeAmbiguous" };
+
+    public override AgentFilterSnapshot Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        using JsonDocument document = JsonDocument.ParseValue(ref reader);
+        JsonElement filters = document.RootElement;
+        string required = $"Required fields: {string.Join(", ", RequiredFields)}.";
+        if (filters.ValueKind != JsonValueKind.Object)
+            throw new JsonException($"Filters must be a JSON object. {required}");
+
+        string[] missing = RequiredFields.Where(field => !filters.TryGetProperty(field, out _)).ToArray();
+        if (missing.Length > 0)
+            throw new JsonException($"Filters are missing required field(s): {string.Join(", ", missing)}. {required}");
+
+        try
+        {
+            AgentFilterSnapshot snapshot = new AgentFilterSnapshot
+            {
+                MaxQValue = filters.GetProperty("maxQValue").GetDouble(),
+                IncludeDecoys = filters.GetProperty("includeDecoys").GetBoolean(),
+                IncludeContaminants = filters.GetProperty("includeContaminants").GetBoolean(),
+                IncludeAmbiguous = filters.GetProperty("includeAmbiguous").GetBoolean()
+            };
+            if (filters.TryGetProperty("scope", out JsonElement scope))
+                snapshot.Scope = scope.GetString();
+            return snapshot;
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new JsonException($"A filter field has the wrong JSON type: {exception.Message}", exception);
+        }
+    }
+
+    public override void Write(Utf8JsonWriter writer, AgentFilterSnapshot value, JsonSerializerOptions options)
+    {
+        writer.WriteStartObject();
+        writer.WriteNumber("maxQValue", value.MaxQValue);
+        writer.WriteBoolean("includeDecoys", value.IncludeDecoys);
+        writer.WriteBoolean("includeContaminants", value.IncludeContaminants);
+        writer.WriteBoolean("includeAmbiguous", value.IncludeAmbiguous);
+        writer.WriteString("scope", value.Scope);
+        writer.WriteEndObject();
+    }
 }
 
 public sealed class AgentInstanceSnapshot

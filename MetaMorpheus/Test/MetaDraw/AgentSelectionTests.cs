@@ -162,13 +162,26 @@ public class AgentSelectionTests
     public void TryDisplayPsm_ReturnsFilteredOutWhenMatchingRowIsHidden()
     {
         var logic = new MetaDrawLogic();
-        var psm = ReadVisiblePsm(ResultPath);
+        var psm = SpectrumMatchTsvReader.ReadTsv(ResultPath, out _).First(match => match.DecoyContamTarget == "T" && match.QValue > 0.01);
         logic.AllSpectralMatches.Add(psm);
         MetaDrawAgentActions.AssociateSource(logic, psm, ResultPath);
         using var actions = new MetaDrawAgentActions(logic, "filtered-instance");
-        actions.SetFilters(new AgentFilterSnapshot { MaxQValue = -1 });
+        var identity = actions.IdentityFor(psm);
 
-        Assert.That(actions.TryDisplayPsm(actions.IdentityFor(psm)).Status, Is.EqualTo(AgentStatusCode.FilteredOut));
+        // With every filter open the row is shown, so only the q-value cut below can hide it.
+        var open = actions.SetFilters(new AgentFilterSnapshot { MaxQValue = 1, IncludeDecoys = true, IncludeContaminants = true, IncludeAmbiguous = true });
+        Assert.That(open.Status, Is.EqualTo(AgentStatusCode.Ok));
+        Assert.That(actions.TryDisplayPsm(identity).Status, Is.EqualTo(AgentStatusCode.Ok));
+
+        var strict = actions.SetFilters(new AgentFilterSnapshot { MaxQValue = 0.01, IncludeDecoys = true, IncludeContaminants = true, IncludeAmbiguous = true });
+        Assert.That(strict.Status, Is.EqualTo(AgentStatusCode.Ok));
+        Assert.That(logic.AllSpectralMatches, Does.Contain(psm));
+        Assert.That(logic.FilteredListOfPsms, Does.Not.Contain(psm));
+
+        var hidden = actions.TryDisplayPsm(identity);
+        Assert.That(hidden.Status, Is.EqualTo(AgentStatusCode.FilteredOut));
+        Assert.That(hidden.Message, Is.EqualTo("The matching PSM is filtered out."));
+        Assert.That(actions.GetState().Selected.ScanNumber, Is.EqualTo(identity.ScanNumber), "The earlier selection is kept.");
     }
 
     [Test]

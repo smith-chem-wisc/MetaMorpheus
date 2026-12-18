@@ -451,6 +451,29 @@ public class AgentPipeClientEdgeCaseTests
         }
     }
 
+    [TestCase("title")]
+    [TestCase("instanceId")]
+    [TestCase("pipeName")]
+    [TestCase("processId")]
+    [TestCase("processStartTimeUtc")]
+    public async Task RegistryEntry_WithALoneSurrogateEscapeIsSkippedAndTheOtherWindowsAreStillListed(string property)
+    {
+        // "\uD800" is valid JSON text, so the file parses, but the string cannot be decoded.
+        const string placeholder = "@@lone-surrogate@@";
+        WriteRegistryFile("instance-a", EntryJson(entry => entry[property] = placeholder)
+            .Replace(placeholder, "\\uD800", StringComparison.Ordinal));
+        WriteEntry("instance-b");
+        var connector = FakeConnector.Returning(Endpoint());
+        MetaDrawPipeClient client = CreateClient(connector);
+
+        IReadOnlyList<AgentInstanceEndpoint> instances = await client.ListInstancesAsync();
+        AgentPipeReply reply = await client.SendAsync("instance-a", "get_state", default);
+
+        Assert.That(instances.Select(instance => instance.InstanceId), Is.EqualTo(new[] { "instance-b" }));
+        AssertError(reply, AgentPipeErrorCode.StaleInstance, "No live MetaDraw instance with id 'instance-a' is registered.");
+        Assert.That(connector.PipeNames, Is.EqualTo(new[] { "pipe-instance-b" }), "the undecodable entry is never contacted");
+    }
+
     [Test]
     public async Task RegistryDirectory_ThatMayNotBeListedYieldsNoInstances()
     {

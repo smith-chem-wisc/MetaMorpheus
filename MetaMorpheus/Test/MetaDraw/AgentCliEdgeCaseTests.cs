@@ -57,6 +57,10 @@ public class AgentCliEdgeCaseTests
     [TestCase("--help")]
     [TestCase("help")]
     [TestCase("--help", "list")]
+    [TestCase("HELP")]
+    [TestCase("Help")]
+    [TestCase("--HELP")]
+    [TestCase("--Help", "list")]
     public async Task Help_PrintsUsageWithoutContactingMetaDraw(params string[] args)
     {
         _client.Add("instance-a");
@@ -531,6 +535,29 @@ public class AgentCliEdgeCaseTests
         Assert.That(code, Is.EqualTo(9));
         Assert.That(document.RootElement.GetProperty("status").GetString(), Is.EqualTo("Internal"));
         Assert.That(document.RootElement.GetProperty("message").GetString(), Is.Empty);
+    }
+
+    [Test]
+    public async Task FailureCarryingTheOkCodeIsReportedAsInternalAndNeverExitsZero()
+    {
+        _client.Add("instance-a");
+        _client.Handler = (_, _) => Error(AgentPipeErrorCode.Ok, "The window contradicted itself.");
+
+        (int code, string output, string error) = await Run("state");
+
+        Assert.That(code, Is.EqualTo(9));
+        Assert.That(error.Trim(), Is.EqualTo("Internal: The window contradicted itself."));
+        Assert.That(output, Is.Empty);
+
+        (code, output, error) = await Run("state", "--json");
+
+        using JsonDocument document = JsonDocument.Parse(output);
+        Assert.That(code, Is.EqualTo(9));
+        Assert.That(error, Is.Empty);
+        Assert.That(document.RootElement.GetProperty("ok").GetBoolean(), Is.False);
+        Assert.That(document.RootElement.GetProperty("status").GetString(), Is.EqualTo("Internal"));
+        Assert.That(document.RootElement.GetProperty("message").GetString(), Is.EqualTo("The window contradicted itself."));
+        Assert.That(document.RootElement.GetProperty("result").ValueKind, Is.EqualTo(JsonValueKind.Null));
     }
 
     [TestCase(AgentPipeErrorCode.InvalidInput, 2)]

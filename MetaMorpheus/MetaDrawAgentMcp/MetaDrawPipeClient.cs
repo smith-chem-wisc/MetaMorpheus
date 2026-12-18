@@ -636,6 +636,11 @@ public sealed class MetaDrawPipeClient : IMetaDrawAgentClient
         {
             return null;
         }
+        catch (InvalidOperationException)
+        {
+            // A string that parses as JSON but cannot be decoded, such as a lone surrogate escape.
+            return null;
+        }
     }
 
     private async Task<AgentPipeReply> ExchangeAsync(

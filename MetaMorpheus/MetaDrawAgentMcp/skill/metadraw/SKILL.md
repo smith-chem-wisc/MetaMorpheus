@@ -128,7 +128,8 @@ When `show` returns exit code 5 (`FilteredOut`), the PSM exists but a filter hid
 1. Run `get_filters` and compare with the row: `QValue` and `QValue Notch` must both be at or below `maxQValue`;
    a `D` row needs `includeDecoys`; a `C` row needs `includeContaminants`.
 2. Change only the setting that hides it. **Send all four fields**, copying the other three from `get_filters`:
-   any field left out of `set_filters` is reset to `false`, which would silently hide, for example, contaminants.
+   `set_filters` rejects a call that leaves one out (exit 2). Builds from before that check instead reset the
+   missing field to `false`, which would silently hide, for example, contaminants.
 3. Run `show` again.
 4. Tell the user which filter you changed, from what to what, and why (for example "this PSM has q = 0.62, above
    the 0.5 limit"). A PSM hidden by a q-value filter is a low-confidence identification, and they should know

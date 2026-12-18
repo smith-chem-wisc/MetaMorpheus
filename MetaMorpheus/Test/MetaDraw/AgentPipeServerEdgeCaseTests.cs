@@ -322,9 +322,59 @@ public class AgentPipeServerEdgeCaseTests
         Assert.That(registry.Unregistered, Has.Count.EqualTo(1));
     }
 
+    [Test]
+    public async Task AcceptLoop_WhenAClientLeavesBeforeItIsAccepted_KeepsAcceptingLaterClients()
+    {
+        // A client that connects and hangs up before the server starts waiting on a listener makes
+        // that wait fail. Only the one listener is lost: the server must replace it and go on.
+        CurrentUserNamedPipeServerFactory production = new CurrentUserNamedPipeServerFactory();
+        int created = 0;
+        HookedPipeFactory factory = new HookedPipeFactory
+        {
+            CreatePipe = (pipeName, maxServerInstances) =>
+            {
+                NamedPipeServerStream pipe = production.Create(pipeName, maxServerInstances);
+                if (Interlocked.Increment(ref created) == 1)
+                {
+                    using NamedPipeClientStream early = new NamedPipeClientStream(
+                        ".",
+                        pipeName,
+                        PipeDirection.InOut,
+                        PipeOptions.Asynchronous);
+                    early.Connect(5000);
+                }
+
+                return pipe;
+            }
+        };
+        MetaDrawInstanceRegistry registry = CreateRegistry();
+        MetaDrawPipeServer server = new MetaDrawPipeServer(
+            (_, _) => Task.FromResult(CreateOkReply()),
+            registry,
+            factory);
+
+        await server.StartAsync();
+
+        try
+        {
+            Assert.That(server.IsRunning, Is.True);
+            Assert.That(registry.TryRead(server.InstanceId, out _), Is.True);
+
+            using NamedPipeClientStream client = await ConnectAsync(server.PipeName);
+            Assert.That((await HandshakeAsync(client, server.InstanceId)).Ok, Is.True);
+            Assert.That(factory.IsClosed(0), Is.True, "The listener the early client broke is closed, not leaked.");
+            Assert.That(server.IsRunning, Is.True);
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
     [TestCase(typeof(IOException))]
     [TestCase(typeof(ObjectDisposedException))]
-    public async Task AcceptLoop_WhenTheNextListenerCannotBeCreated_StopsListeningWithoutFaultingShutdown(Type failureType)
+    [TestCase(typeof(UnauthorizedAccessException))]
+    public async Task AcceptLoop_WhenTheNextListenerCannotBeCreated_KeepsTheAcceptedSessionAndStopsAdvertising(Type failureType)
     {
         HookedPipeFactory factory = new HookedPipeFactory();
         factory.BeforeCreate = index =>
@@ -345,16 +395,116 @@ public class AgentPipeServerEdgeCaseTests
             using (NamedPipeClientStream first = await ConnectAsync(server.PipeName))
             {
                 await WaitUntilAsync(() => factory.CreateCalls >= 2, "the accept loop to ask for the next listener");
+
+                // The client that was accepted just before the failure keeps its session.
+                Assert.That((await HandshakeAsync(first, server.InstanceId)).Ok, Is.True);
+                Assert.That((await RoundTripAsync(first, server, "after-failure", "get_state")).Ok, Is.True);
+                Assert.That(factory.IsClosed(0), Is.False);
+
+                // No later client can connect, so the server no longer says it is reachable.
+                await WaitUntilAsync(() => !server.IsRunning, "the server to stop reporting that it is running");
+                Assert.That(registry.TryRead(server.InstanceId, out _), Is.False);
                 AssertNoListener(server.PipeName);
+
+                // A stop still ends the surviving session and completes.
+                Assert.DoesNotThrowAsync(async () => await server.StopAsync().WaitAsync(Patience));
+                Assert.That(await SessionEndedAsync(first), Is.True);
             }
 
-            Assert.DoesNotThrowAsync(async () => await server.StopAsync().WaitAsync(Patience));
             Assert.That(server.IsRunning, Is.False);
             Assert.That(registry.TryRead(server.InstanceId, out _), Is.False);
             Assert.That(factory.IsClosed(0), Is.True);
         }
         finally
         {
+            await server.DisposeAsync();
+        }
+    }
+
+    [Test]
+    public async Task StopAsync_AfterTheAcceptLoopFaulted_CompletesItsCleanupAndTheServerCanRestart()
+    {
+        HookedPipeFactory factory = new HookedPipeFactory();
+        factory.BeforeCreate = index =>
+        {
+            if (index == 1)
+                throw new UnauthorizedAccessException("access to the pipe is denied");
+        };
+        MetaDrawInstanceRegistry registry = CreateRegistry();
+        MetaDrawPipeServer server = new MetaDrawPipeServer(
+            (_, _) => Task.FromResult(CreateOkReply()),
+            registry,
+            factory);
+
+        await server.StartAsync();
+
+        try
+        {
+            using NamedPipeClientStream client = await ConnectAsync(server.PipeName);
+            await WaitUntilAsync(() => factory.CreateCalls >= 2, "the accept loop to fail to open its next listener");
+
+            Assert.DoesNotThrowAsync(async () => await server.StopAsync().WaitAsync(Patience));
+
+            Assert.That(server.IsRunning, Is.False);
+            Assert.That(registry.ReadAll(), Is.Empty);
+            Assert.That(await SessionEndedAsync(client), Is.True);
+            Assert.That(factory.IsClosed(0), Is.True);
+
+            // The stop released everything, so the same server can be started again.
+            await server.StartAsync();
+            Assert.That(server.IsRunning, Is.True);
+            Assert.That(registry.TryRead(server.InstanceId, out _), Is.True);
+            using NamedPipeClientStream second = await ConnectAsync(server.PipeName);
+            Assert.That((await HandshakeAsync(second, server.InstanceId)).Ok, Is.True);
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
+    [Test]
+    public async Task AcceptLoop_ThatEndsAfterAStopAndRestart_LeavesTheNewRegistrationAlone()
+    {
+        // The first accept loop is held inside the factory while the server is stopped and started
+        // again. When that old loop finally ends it must not withdraw the restarted server.
+        using ManualResetEventSlim oldLoopIsCreating = new ManualResetEventSlim();
+        using ManualResetEventSlim releaseOldLoop = new ManualResetEventSlim();
+        HookedPipeFactory factory = new HookedPipeFactory();
+        factory.BeforeCreate = index =>
+        {
+            if (index == 1)
+            {
+                oldLoopIsCreating.Set();
+                releaseOldLoop.Wait(Patience);
+            }
+        };
+        MetaDrawInstanceRegistry registry = CreateRegistry();
+        MetaDrawPipeServer server = new MetaDrawPipeServer(
+            (_, _) => Task.FromResult(CreateOkReply()),
+            registry,
+            factory);
+
+        await server.StartAsync();
+
+        try
+        {
+            using NamedPipeClientStream first = await ConnectAsync(server.PipeName);
+            Assert.That(oldLoopIsCreating.Wait(Patience), Is.True);
+
+            Task stop = server.StopAsync();
+            await server.StartAsync();
+            releaseOldLoop.Set();
+            await stop.WaitAsync(Patience);
+
+            Assert.That(server.IsRunning, Is.True);
+            Assert.That(registry.TryRead(server.InstanceId, out _), Is.True);
+            using NamedPipeClientStream second = await ConnectAsync(server.PipeName);
+            Assert.That((await HandshakeAsync(second, server.InstanceId)).Ok, Is.True);
+        }
+        finally
+        {
+            releaseOldLoop.Set();
             await server.DisposeAsync();
         }
     }

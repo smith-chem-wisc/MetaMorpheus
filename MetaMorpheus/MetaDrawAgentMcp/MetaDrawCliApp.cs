@@ -28,7 +28,8 @@ public sealed class MetaDrawCliApp(
 
     public async Task<int> ExecuteAsync(string[] args, CancellationToken cancellationToken = default)
     {
-        if (args.Length == 0 || args[0] is "--help" or "help")
+        if (args.Length == 0 || string.Equals(args[0], "--help", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(args[0], "help", StringComparison.OrdinalIgnoreCase))
         {
             _output.WriteLine("metadraw list | state [--instance ID] | call METHOD [--args JSON] [--instance ID] | show RESULT.psmtsv --scan N --sequence FULL_SEQUENCE --charge Z [--spectra PATH] [--file-name NAME] [--instance ID | --new-window] [--json]");
             return 0;
@@ -129,6 +130,7 @@ public sealed class MetaDrawCliApp(
     private int Report(string instanceId, AgentPipeReply reply, bool json, string success = null)
     {
         AgentPipeErrorCode status = reply.Ok ? AgentPipeErrorCode.Ok : reply.Error?.Code ?? AgentPipeErrorCode.Internal;
+        if (!reply.Ok && status == AgentPipeErrorCode.Ok) status = AgentPipeErrorCode.Internal; // a failed reply never reports success
         if (json)
             _output.WriteLine(JsonSerializer.Serialize(new
             {

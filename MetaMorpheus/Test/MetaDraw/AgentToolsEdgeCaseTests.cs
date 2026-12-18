@@ -218,10 +218,13 @@ public class AgentToolsEdgeCaseTests
         AssertStateError("no-status", "Internal", "The endpoint returned an error without a status.");
         AssertStateError("blank-message", "Timeout", "The state snapshot is unavailable.");
         AssertStateError("not-an-object", "Internal", "The state snapshot is unavailable.");
-        AssertStateError("malformed", "Internal", null);
+        // A number of the wrong JSON type is reported as unknown; the rest of the snapshot stays readable.
+        JsonElement malformed = byId["malformed"];
+        Assert.That(malformed.TryGetProperty("stateError", out _), Is.False);
+        Assert.That(malformed.GetProperty("state").GetProperty("stateRevision").GetInt64(), Is.EqualTo(4));
         Assert.That(
-            byId["malformed"].GetProperty("stateError").GetProperty("message").GetString(),
-            Is.Not.Empty);
+            malformed.GetProperty("state").GetProperty("selected").GetProperty("scanNumber").ValueKind,
+            Is.EqualTo(JsonValueKind.Null));
 
         JsonElement healthy = byId["healthy"];
         Assert.That(healthy.TryGetProperty("stateError", out _), Is.False);
@@ -384,6 +387,87 @@ public class AgentToolsEdgeCaseTests
         Assert.That(root.GetProperty("state").GetProperty("filters").GetProperty("scope").GetString(), Is.EqualTo("process"));
     }
 
+    private static readonly string[] NonNumericJsonValues = { "\"7\"", "null", "true", "{}", "[7]" };
+
+    /// <summary>A reply in which every number the tools read has the given JSON value instead.</summary>
+    private static AgentPipeReply ReplyWithNumbersReplacedBy(string value, string resultFilePath)
+    {
+        return OkJson(
+            "{\"stateRevision\":" + value + ",\"processId\":" + value + ","
+            + "\"state\":{\"stateRevision\":" + value + "},"
+            + "\"filter\":{\"maxQValue\":" + value + ",\"scope\":\"process\"},"
+            + "\"filters\":{\"maxQValue\":" + value + ",\"scope\":\"process\"},"
+            + "\"selected\":{\"resultFilePath\":" + JsonSerializer.Serialize(resultFilePath) + ","
+            + "\"scanNumber\":" + value + ",\"precursorCharge\":" + value + "},"
+            + "\"value\":[]}");
+    }
+
+    private static IEnumerable<TestCaseData> ToolsThatReadNumbersFromAReply()
+    {
+        static TestCaseData Case(string name, Func<MetaDrawTools, string, Task<CallToolResult>> invoke)
+        {
+            return new TestCaseData(invoke).SetArgDisplayNames(name);
+        }
+
+        yield return Case("get_state", (tools, path) => tools.GetStateAsync(InstanceA, CancellationToken.None));
+        yield return Case("add_files", (tools, path) => tools.AddFilesAsync(InstanceA, new[] { path }, CancellationToken.None));
+        yield return Case("load_files", (tools, path) => tools.LoadFilesAsync(InstanceA, new[] { path }, CancellationToken.None));
+        yield return Case("unload_files", (tools, path) => tools.UnloadFilesAsync(InstanceA, new[] { path }, CancellationToken.None));
+        yield return Case("try_display_psm", (tools, path) => tools.TryDisplayPsmAsync(InstanceA, path, "input", 1, "PEPTIDE", 2, CancellationToken.None));
+        yield return Case("select_tab", (tools, path) => tools.SelectTabAsync(InstanceA, "PsmAnnotation", CancellationToken.None));
+        yield return Case("select_decon_scan", (tools, path) => tools.SelectDeconScanAsync(InstanceA, path, 1, CancellationToken.None));
+        yield return Case("select_chimera_group", (tools, path) => tools.SelectChimeraGroupAsync(InstanceA, path, 1, 2, CancellationToken.None));
+        yield return Case("get_filters", (tools, path) => tools.GetFiltersAsync(InstanceA, CancellationToken.None));
+        yield return Case("set_filters", (tools, path) => tools.SetFiltersAsync(InstanceA, 0.01, false, false, true, CancellationToken.None));
+    }
+
+    [TestCaseSource(nameof(ToolsThatReadNumbersFromAReply))]
+    public async Task EveryTool_TreatsANumberOfTheWrongJsonTypeAsUnknownInsteadOfThrowing(
+        Func<MetaDrawTools, string, Task<CallToolResult>> invoke)
+    {
+        string path = NewFile("input.psmtsv");
+        foreach (string value in NonNumericJsonValues)
+        {
+            var client = new RecordingClient
+            {
+                Instances = new[] { Endpoint(InstanceA, 42, "Window") },
+                Send = (instanceId, method, args) => ReplyWithNumbersReplacedBy(value, path)
+            };
+
+            CallToolResult result = await invoke(new MetaDrawTools(client), path);
+
+            JsonElement root = Structured(result);
+            Assert.That(Status(root), Is.EqualTo("Ok"), value);
+            Assert.That(result.IsError, Is.Not.True, value);
+            Assert.That(root.TryGetProperty("stateRevision", out _), Is.False, value);
+            Assert.That(client.Calls, Is.Not.Empty, value);
+        }
+    }
+
+    [TestCaseSource(nameof(NonNumericJsonValues))]
+    public async Task GetState_ReportsUnknownForNumbersOfTheWrongJsonType(string value)
+    {
+        string results = NewFile("AllPSMs.psmtsv");
+        var client = new RecordingClient
+        {
+            Instances = new[] { Endpoint(InstanceA, 42, "Window") },
+            Send = (instanceId, method, args) => ReplyWithNumbersReplacedBy(value, results)
+        };
+
+        CallToolResult result = await new MetaDrawTools(client).GetStateAsync(InstanceA, CancellationToken.None);
+
+        JsonElement root = Structured(result);
+        Assert.That(Status(root), Is.EqualTo("Ok"));
+        Assert.That(root.TryGetProperty("stateRevision", out _), Is.False);
+        JsonElement state = root.GetProperty("state");
+        Assert.That(state.TryGetProperty("stateRevision", out _), Is.False);
+        Assert.That(state.GetProperty("selected").GetProperty("resultFilePath").GetString(), Is.EqualTo(results));
+        Assert.That(state.GetProperty("selected").GetProperty("scanNumber").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        Assert.That(state.GetProperty("selected").GetProperty("precursorCharge").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        Assert.That(state.GetProperty("filters").GetProperty("maxQValue").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        Assert.That(state.GetProperty("filters").GetProperty("scope").GetString(), Is.EqualTo("process"));
+    }
+
     private static IEnumerable<TestCaseData> UnusableStateReplies()
     {
         yield return new TestCaseData((Func<AgentPipeReply>)(() => new AgentPipeReply { Ok = true }), "Internal", NoStateObject)
@@ -400,6 +484,8 @@ public class AgentToolsEdgeCaseTests
             .SetArgDisplayNames("failed reply with an empty message");
         yield return new TestCaseData((Func<AgentPipeReply>)(() => Fail(AgentPipeErrorCode.Timeout, "The window did not answer.")), "Timeout", "The window did not answer.")
             .SetArgDisplayNames("failed reply with a message");
+        yield return new TestCaseData((Func<AgentPipeReply>)(() => Fail(AgentPipeErrorCode.Ok, "The window contradicted itself.")), "Internal", "The window contradicted itself.")
+            .SetArgDisplayNames("failed reply coded Ok");
     }
 
     [TestCaseSource(nameof(UnusableStateReplies))]
@@ -1275,6 +1361,58 @@ public class AgentToolsEdgeCaseTests
         Assert.That(AffectedIds(root), Is.EqualTo(new[] { registered, "sibling" }));
         Assert.That(root.GetProperty("affectedInstancesComplete").GetBoolean(), Is.True);
         Assert.That(client.Calls.Select(call => call.InstanceId), Is.All.EqualTo(requested));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task SetFilters_SpellsTheTargetOneWayInInstanceIdAndAffectedInstanceIds(bool targetIsRegistered)
+    {
+        Guid guid = Guid.NewGuid();
+        string requested = "{" + guid.ToString("D").ToUpperInvariant() + "}";
+        string registered = guid.ToString("D");
+        var client = new RecordingClient
+        {
+            Instances = targetIsRegistered
+                ? new[] { Endpoint("sibling", 100), Endpoint(registered, 100) }
+                : new[] { Endpoint("sibling", 100) },
+            Send = FilterThenState(Ok(State(processId: 100)))
+        };
+
+        JsonElement root = Structured(await new MetaDrawTools(client).SetFiltersAsync(
+            requested, 0.01, false, false, true, CancellationToken.None));
+
+        // The registry's spelling is used when the window is registered, the caller's otherwise.
+        string expected = targetIsRegistered ? registered : requested;
+        Assert.That(Status(root), Is.EqualTo("Ok"));
+        Assert.That(root.GetProperty("instanceId").GetString(), Is.EqualTo(expected));
+        Assert.That(AffectedIds(root), Is.EquivalentTo(new[] { expected, "sibling" }));
+        Assert.That(client.Calls.Select(call => call.InstanceId), Is.All.EqualTo(requested));
+    }
+
+    [TestCaseSource(nameof(NonNumericJsonValues))]
+    public async Task SetFilters_WhenTheStateProcessIdIsNotANumber_UsesTheRegistryProcessOfTheTarget(string value)
+    {
+        var client = new RecordingClient
+        {
+            Instances = new[]
+            {
+                Endpoint("other-process", 200),
+                Endpoint(InstanceA, 100),
+                Endpoint("same-process", 100)
+            },
+            Send = (instanceId, method, args) => ReplyWithNumbersReplacedBy(value, @"C:\data\AllPSMs.psmtsv")
+        };
+
+        CallToolResult result = await new MetaDrawTools(client).SetFiltersAsync(
+            InstanceA, 0.01, false, false, true, CancellationToken.None);
+
+        JsonElement root = Structured(result);
+        Assert.That(Status(root), Is.EqualTo("Ok"));
+        Assert.That(result.IsError, Is.Not.True);
+        Assert.That(root.GetProperty("filter").GetProperty("maxQValue").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        Assert.That(root.TryGetProperty("stateRevision", out _), Is.False);
+        Assert.That(AffectedIds(root), Is.EqualTo(new[] { InstanceA, "same-process" }));
+        Assert.That(root.GetProperty("affectedInstancesComplete").GetBoolean(), Is.True);
     }
 
     #endregion
