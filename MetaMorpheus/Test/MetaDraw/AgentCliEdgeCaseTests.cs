@@ -312,6 +312,43 @@ public class AgentCliEdgeCaseTests
         Assert.That(_client.Sent[^1].Method, Is.EqualTo(failingMethod));
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Show_PassesOnWhatTheWindowSaidAboutASuccessfulLoad(bool json)
+    {
+        const string notice = "122 PSMs from YeastB were not loaded because this spectra file was not found";
+        _client.Add("instance-a");
+        string result = WriteShowInputs();
+        _client.Handler = (method, _) => new AgentPipeReply
+        {
+            Ok = true,
+            Error = AgentPipeError.Ok(), // what a real window sends with a success
+            Result = method switch
+            {
+                "load_files" => JsonSerializer.SerializeToElement(new { status = "Ok", message = notice }),
+                "add_files" => JsonSerializer.SerializeToElement(new { status = "Ok", message = (string)null }),
+                _ => JsonSerializer.SerializeToElement(new { status = "Ok" })
+            }
+        };
+
+        (int code, string output, string error) = await Run(json ? ShowArgs(result, "--json") : ShowArgs(result));
+
+        Assert.That(code, Is.EqualTo(0), error);
+        if (json)
+        {
+            using JsonDocument document = JsonDocument.Parse(output);
+            Assert.That(document.RootElement.GetProperty("ok").GetBoolean(), Is.True);
+            Assert.That(document.RootElement.GetProperty("message").GetString(), Is.EqualTo(notice));
+        }
+        else
+        {
+            string[] lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            Assert.That(lines, Has.Length.EqualTo(2));
+            Assert.That(lines[0], Does.StartWith("Displayed "));
+            Assert.That(lines[1], Is.EqualTo(notice));
+        }
+    }
+
     #endregion
 
     #region Window selection

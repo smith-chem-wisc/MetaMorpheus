@@ -92,16 +92,22 @@ public sealed class MetaDrawCliApp(
 
             if (verb == "show")
             {
+                // What the window had to say about a load that succeeded, such as PSMs it skipped
+                // because their spectra file was not given.
+                string notices = null;
                 foreach (string method in new[] { "add_files", "load_files" })
                 {
                     AgentPipeReply step = await _client.SendAsync(target.InstanceId, method,
                         JsonSerializer.SerializeToElement(new { paths }), cancellationToken);
                     if (!step.Ok) return Report(target.InstanceId, step, options.Json);
+                    if (step.Result.ValueKind == JsonValueKind.Object && step.Result.TryGetProperty("message", out JsonElement message)
+                        && message.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(message.GetString()))
+                        notices = message.GetString();
                 }
 
                 AgentPipeReply displayed = await _client.SendAsync(target.InstanceId, "try_display_psm",
                     JsonSerializer.SerializeToElement(new { resultFilePath = paths[^1], fileName, scanNumber = scan, fullSequence = sequence, precursorCharge = charge }), cancellationToken);
-                return Report(target.InstanceId, displayed, options.Json, $"Displayed {fileName} scan {scan} in {target.InstanceId}");
+                return Report(target.InstanceId, displayed, options.Json, $"Displayed {fileName} scan {scan} in {target.InstanceId}", notices);
             }
 
             if (verb == "state")
@@ -127,7 +133,7 @@ public sealed class MetaDrawCliApp(
         "select_decon_scan", "select_chimera_group", "get_filters", "set_filters"
     };
 
-    private int Report(string instanceId, AgentPipeReply reply, bool json, string success = null)
+    private int Report(string instanceId, AgentPipeReply reply, bool json, string success = null, string notices = null)
     {
         AgentPipeErrorCode status = reply.Ok ? AgentPipeErrorCode.Ok : reply.Error?.Code ?? AgentPipeErrorCode.Internal;
         if (!reply.Ok && status == AgentPipeErrorCode.Ok) status = AgentPipeErrorCode.Internal; // a failed reply never reports success
@@ -135,10 +141,14 @@ public sealed class MetaDrawCliApp(
             _output.WriteLine(JsonSerializer.Serialize(new
             {
                 instanceId, ok = reply.Ok, status = status.ToString(),
-                message = reply.Error?.Message ?? "",
+                message = (reply.Ok ? notices : null) ?? reply.Error?.Message ?? "",
                 result = reply.Ok && reply.Result.ValueKind != JsonValueKind.Undefined ? (object)reply.Result : null
             }));
-        else if (reply.Ok) _output.WriteLine(success ?? $"Ok: {instanceId} {reply.Result}");
+        else if (reply.Ok)
+        {
+            _output.WriteLine(success ?? $"Ok: {instanceId} {reply.Result}");
+            if (notices != null) _output.WriteLine(notices);
+        }
         else _error.WriteLine($"{status}: {reply.Error?.Message}");
         return ExitCode(status);
     }

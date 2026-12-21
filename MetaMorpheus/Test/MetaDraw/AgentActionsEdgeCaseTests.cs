@@ -487,7 +487,7 @@ public class AgentActionsEdgeCaseTests
         string vanishing = Touch("vanishing.mzML");
         int loadCalls = 0;
         using MetaDrawAgentActions actions = new MetaDrawAgentActions(new MetaDrawLogic(), "load-batch-invalid",
-            loadFiles: (_, _) => { loadCalls++; return Task.FromResult(AgentStatusCode.Ok); });
+            loadFiles: (_, _) => { loadCalls++; return Task.FromResult<AgentLoadResult>(AgentStatusCode.Ok); });
 
         AgentActionResult<AgentFileSnapshot[]> none = await actions.LoadFilesAsync(null);
         AgentActionResult<AgentFileSnapshot[]> empty = await actions.LoadFilesAsync(Array.Empty<string>());
@@ -548,7 +548,7 @@ public class AgentActionsEdgeCaseTests
             {
                 batches.Add(paths.ToArray());
                 tokens.Add(token);
-                return Task.FromResult(AgentStatusCode.Ok);
+                return Task.FromResult<AgentLoadResult>(AgentStatusCode.Ok);
             });
         Assert.That(actions.QueueFile(first, "spectra").Status, Is.EqualTo(AgentStatusCode.Ok));
         Assert.That(actions.QueueFile(second, "spectra").Status, Is.EqualTo(AgentStatusCode.Ok));
@@ -570,7 +570,7 @@ public class AgentActionsEdgeCaseTests
     public async Task LoadFilesAsync_WhenTheWindowFails_LoadsNothingAndReportsWhy()
     {
         string spectra = Touch("run.mzML");
-        Func<Task<AgentStatusCode>> behaviour = () => Task.FromResult(AgentStatusCode.LoadFailed);
+        Func<Task<AgentLoadResult>> behaviour = () => Task.FromResult<AgentLoadResult>(AgentStatusCode.LoadFailed);
         using MetaDrawAgentActions actions = new MetaDrawAgentActions(new MetaDrawLogic(), "load-batch-failure",
             loadFiles: (_, _) => behaviour());
         Assert.That(actions.QueueFile(spectra, "spectra").Status, Is.EqualTo(AgentStatusCode.Ok));
@@ -596,7 +596,7 @@ public class AgentActionsEdgeCaseTests
         Assert.That(actions.GetState().QueuedFiles, Is.EqualTo(new[] { spectra }));
         Assert.That(actions.GetState().StateRevision, Is.EqualTo(before));
 
-        behaviour = () => Task.FromResult(AgentStatusCode.Ok);
+        behaviour = () => Task.FromResult<AgentLoadResult>(AgentStatusCode.Ok);
         Assert.That((await actions.LoadFilesAsync(new[] { spectra })).Status, Is.EqualTo(AgentStatusCode.Ok));
         Assert.That(actions.GetState().LoadedFiles, Is.EqualTo(new[] { spectra }));
     }
@@ -660,7 +660,7 @@ public class AgentActionsEdgeCaseTests
             unloadFiles: (paths, _) =>
             {
                 batches.Add(paths.ToArray());
-                return Task.FromResult(unloadStatus);
+                return Task.FromResult<AgentLoadResult>(unloadStatus);
             });
         Assert.That(actions.QueueFile(spectra, "spectra").Status, Is.EqualTo(AgentStatusCode.Ok));
 

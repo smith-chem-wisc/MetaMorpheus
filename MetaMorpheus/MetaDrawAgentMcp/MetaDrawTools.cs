@@ -673,6 +673,7 @@ public sealed class MetaDrawTools
             ["includeDecoys"] = ReadBool(filters, "includeDecoys"),
             ["includeContaminants"] = ReadBool(filters, "includeContaminants"),
             ["includeAmbiguous"] = ReadBool(filters, "includeAmbiguous"),
+            ["ambiguityFilter"] = ReadString(filters, "ambiguityFilter"),
             ["scope"] = ReadString(filters, "scope")
         };
     }

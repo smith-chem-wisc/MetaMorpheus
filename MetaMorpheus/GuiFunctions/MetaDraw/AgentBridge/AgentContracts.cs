@@ -166,8 +166,15 @@ public sealed class AgentFilterSnapshot
     public bool IncludeDecoys { get; set; }
     [JsonPropertyName("includeContaminants")]
     public bool IncludeContaminants { get; set; }
+    /// <summary>True when MetaDraw's ambiguity filter is "No Filter", so PSMs of every ambiguity level are shown.</summary>
     [JsonPropertyName("includeAmbiguous")]
     public bool IncludeAmbiguous { get; set; }
+    /// <summary>
+    /// The ambiguity level MetaDraw is filtering to ("No Filter", "1", "2A" ...). Reported by
+    /// get_filters; set_filters takes <see cref="IncludeAmbiguous"/> and ignores this.
+    /// </summary>
+    [JsonPropertyName("ambiguityFilter")]
+    public string AmbiguityFilter { get; set; }
     [JsonPropertyName("scope")]
     public string Scope { get; set; } = "process";
 }
@@ -204,6 +211,8 @@ internal sealed class AgentFilterSnapshotJsonConverter : JsonConverter<AgentFilt
             };
             if (filters.TryGetProperty("scope", out JsonElement scope))
                 snapshot.Scope = scope.GetString();
+            if (filters.TryGetProperty("ambiguityFilter", out JsonElement ambiguityFilter))
+                snapshot.AmbiguityFilter = ambiguityFilter.GetString();
             return snapshot;
         }
         catch (InvalidOperationException exception)
@@ -219,6 +228,8 @@ internal sealed class AgentFilterSnapshotJsonConverter : JsonConverter<AgentFilt
         writer.WriteBoolean("includeDecoys", value.IncludeDecoys);
         writer.WriteBoolean("includeContaminants", value.IncludeContaminants);
         writer.WriteBoolean("includeAmbiguous", value.IncludeAmbiguous);
+        if (value.AmbiguityFilter != null)
+            writer.WriteString("ambiguityFilter", value.AmbiguityFilter);
         writer.WriteString("scope", value.Scope);
         writer.WriteEndObject();
     }

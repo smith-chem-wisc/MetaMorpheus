@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using GuiFunctions;
@@ -22,31 +21,27 @@ public sealed class AgentActionResult<T>
     public AgentInstanceSnapshot State { get; init; }
 }
 
+/// <summary>
+/// What a window reports after it loaded or unloaded files: a status, and any notices worth passing
+/// to the caller (for example PSMs that were skipped because their spectra file is not loaded).
+/// </summary>
+public readonly record struct AgentLoadResult(AgentStatusCode Status, string Message = null)
+{
+    public static implicit operator AgentLoadResult(AgentStatusCode status) => new(status);
+}
+
 public sealed class MetaDrawAgentActions : IDisposable
 {
-    private sealed class Provenance
-    {
-        public Dictionary<SpectrumMatchFromTsv, string> Paths { get; } = new(ReferencePsmComparer.Instance);
-    }
-
-    private sealed class ReferencePsmComparer : IEqualityComparer<SpectrumMatchFromTsv>
-    {
-        public static ReferencePsmComparer Instance { get; } = new();
-        public bool Equals(SpectrumMatchFromTsv x, SpectrumMatchFromTsv y) => ReferenceEquals(x, y);
-        public int GetHashCode(SpectrumMatchFromTsv obj) => RuntimeHelpers.GetHashCode(obj);
-    }
-
-    private static readonly ConditionalWeakTable<MetaDrawLogic, Provenance> ProvenanceByLogic = new();
+    private const string NoAmbiguityFilter = "No Filter";
     private static readonly object ProcessLock = new();
     private static readonly List<MetaDrawAgentActions> Instances = new();
-    private static AgentFilterSnapshot processFilters = SnapshotFilters();
     private readonly MetaDrawLogic logic;
     private readonly Action<SpectrumMatchFromTsv, AgentTabId> render;
     private readonly Func<string, AgentStatusCode> loadFileDelegate;
     private readonly Func<string, AgentStatusCode> unloadFileDelegate;
     private readonly Action<string, string> queueFileDelegate;
-    private readonly Func<IReadOnlyList<string>, CancellationToken, Task<AgentStatusCode>> loadFilesDelegate;
-    private readonly Func<IReadOnlyList<string>, CancellationToken, Task<AgentStatusCode>> unloadFilesDelegate;
+    private readonly Func<IReadOnlyList<string>, CancellationToken, Task<AgentLoadResult>> loadFilesDelegate;
+    private readonly Func<IReadOnlyList<string>, CancellationToken, Task<AgentLoadResult>> unloadFilesDelegate;
     private readonly Func<AgentTabId, bool> selectTabDelegate;
     private readonly Func<string, int, bool> selectDeconScanDelegate;
     private readonly Func<string, int, int, bool> selectChimeraGroupDelegate;
@@ -63,15 +58,48 @@ public sealed class MetaDrawAgentActions : IDisposable
     public string InstanceId { get; }
 
     public static void AssociateSource(MetaDrawLogic logic, SpectrumMatchFromTsv psm, string sourcePath) =>
-        ProvenanceByLogic.GetOrCreateValue(logic).Paths[psm] = sourcePath;
+        logic.SpectralMatchSourcePaths[psm] = sourcePath;
+
+    /// <summary>
+    /// Decides whether a load succeeded by looking at what is loaded now, not at whether the loader
+    /// had anything to say. The loader also returns notices, such as PSMs it skipped because their
+    /// spectra file was not given; those are passed on as the message and do not make the load fail.
+    /// </summary>
+    public static AgentLoadResult EvaluateLoad(MetaDrawLogic logic, IEnumerable<string> requestedPaths, IEnumerable<string> loaderMessages)
+    {
+        if (logic == null) throw new ArgumentNullException(nameof(logic));
+        string[] notices = loaderMessages?.Where(message => !string.IsNullOrWhiteSpace(message)).ToArray() ?? Array.Empty<string>();
+        string[] notLoaded;
+        lock (logic.ThreadLocker)
+            notLoaded = (requestedPaths ?? Array.Empty<string>()).Select(Canonical).Where(path => !IsLoaded(logic, path, notices)).ToArray();
+
+        string message = notices.Length == 0 ? null : string.Join(Environment.NewLine, notices);
+        if (notLoaded.Length == 0)
+            return new AgentLoadResult(AgentStatusCode.Ok, message);
+
+        string failure = $"Not loaded: {string.Join(", ", notLoaded)}.";
+        return new AgentLoadResult(AgentStatusCode.LoadFailed, message == null ? failure : failure + Environment.NewLine + message);
+    }
+
+    private static bool IsLoaded(MetaDrawLogic logic, string path, string[] notices) => InferKind(path) switch
+    {
+        "result" => logic.SpectralMatchSourcePaths.Values.Any(source => PathComparer.Equals(source, path)),
+        "spectra" => logic.MsDataFiles.Keys.Contains(SpectraKey(path), StringComparer.OrdinalIgnoreCase),
+        // Libraries are read as one set; the loader names the problem only in its message.
+        "library" => logic.SpectralLibrary != null && !notices.Any(notice => notice.Contains("spectral library", StringComparison.OrdinalIgnoreCase)),
+        _ => true
+    };
+
+    // The key MetaDrawDataLoader files a spectra file under: its name without the (possibly compound) extension.
+    private static string SpectraKey(string path) => Path.GetFileName(path.Replace(GlobalVariables.GetFileExtension(path), string.Empty));
 
     public MetaDrawAgentActions(MetaDrawLogic logic, string instanceId, Action<SpectrumMatchFromTsv, AgentTabId> render = null,
         Func<string, AgentStatusCode> loadFile = null, Func<string, AgentStatusCode> unloadFile = null,
         Func<AgentTabId, bool> selectTab = null, Func<string, int, bool> selectDeconScan = null,
         Func<string, int, int, bool> selectChimeraGroup = null, Action refresh = null,
         Action<string, string> queueFiles = null,
-        Func<IReadOnlyList<string>, CancellationToken, Task<AgentStatusCode>> loadFiles = null,
-        Func<IReadOnlyList<string>, CancellationToken, Task<AgentStatusCode>> unloadFiles = null)
+        Func<IReadOnlyList<string>, CancellationToken, Task<AgentLoadResult>> loadFiles = null,
+        Func<IReadOnlyList<string>, CancellationToken, Task<AgentLoadResult>> unloadFiles = null)
     {
         this.logic = logic ?? throw new ArgumentNullException(nameof(logic));
         InstanceId = instanceId ?? throw new ArgumentNullException(nameof(instanceId));
@@ -90,7 +118,7 @@ public sealed class MetaDrawAgentActions : IDisposable
 
     public SelectedPsmIdentity IdentityFor(SpectrumMatchFromTsv psm) => new()
     {
-        ResultFilePath = ProvenanceByLogic.GetOrCreateValue(logic).Paths[psm], FileName = psm.FileNameWithoutExtension,
+        ResultFilePath = logic.SpectralMatchSourcePaths[psm], FileName = psm.FileNameWithoutExtension,
         ScanNumber = psm.Ms2ScanNumber, FullSequence = psm.FullSequence, PrecursorCharge = psm.PrecursorCharge
     };
 
@@ -185,15 +213,15 @@ public sealed class MetaDrawAgentActions : IDisposable
 
         try
         {
-            AgentStatusCode status = loadFilesDelegate is null
+            AgentLoadResult outcome = loadFilesDelegate is null
                 ? AgentStatusCode.Ok
                 : await loadFilesDelegate(pending, cancellationToken).ConfigureAwait(false);
-            if (status != AgentStatusCode.Ok)
-                return BatchFailure(status, "One or more files could not be loaded.", canonicals);
+            if (outcome.Status != AgentStatusCode.Ok)
+                return BatchFailure(outcome.Status, outcome.Message ?? "One or more files could not be loaded.", canonicals);
             foreach (var path in canonicals)
                 loaded[path] = queued[path];
             revision++;
-            return new() { Status = AgentStatusCode.Ok, Value = canonicals.Select(path => FileSnapshot(path, queued[path], true, true, null)).ToArray(), State = GetState() };
+            return new() { Status = AgentStatusCode.Ok, Message = outcome.Message, Value = canonicals.Select(path => FileSnapshot(path, queued[path], true, true, null)).ToArray(), State = GetState() };
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception exception)
@@ -215,9 +243,7 @@ public sealed class MetaDrawAgentActions : IDisposable
         }
         loaded.Remove(canonical);
         queued.Remove(canonical);
-        var paths = ProvenanceByLogic.GetOrCreateValue(logic).Paths;
-        var remove = paths.Where(p => PathComparer.Equals(p.Value, canonical)).Select(p => p.Key).ToList();
-        foreach (var psm in remove) { paths.Remove(psm); logic.AllSpectralMatches.Remove(psm); }
+        RemoveProvenance(canonical);
         logic.FilterPsms();
         return ChangedFile(canonical, kind, false, false);
     }
@@ -229,11 +255,13 @@ public sealed class MetaDrawAgentActions : IDisposable
             return new() { Status = AgentStatusCode.InvalidInput, Message = "At least one file is required." };
         if (canonicals.Any(path => !queued.ContainsKey(path) && !loaded.ContainsKey(path)))
             return BatchFailure(AgentStatusCode.NotFound, "One or more files were not queued or loaded.", canonicals);
+        string notices = null;
         if (unloadFilesDelegate is not null)
         {
-            var status = await unloadFilesDelegate(canonicals, cancellationToken).ConfigureAwait(false);
-            if (status != AgentStatusCode.Ok)
-                return BatchFailure(status, "One or more files could not be unloaded.", canonicals);
+            AgentLoadResult outcome = await unloadFilesDelegate(canonicals, cancellationToken).ConfigureAwait(false);
+            if (outcome.Status != AgentStatusCode.Ok)
+                return BatchFailure(outcome.Status, outcome.Message ?? "One or more files could not be unloaded.", canonicals);
+            notices = outcome.Message;
         }
         foreach (var path in canonicals)
         {
@@ -243,14 +271,14 @@ public sealed class MetaDrawAgentActions : IDisposable
         }
         logic.FilterPsms();
         revision++;
-        return new() { Status = AgentStatusCode.Ok, Value = canonicals.Select(path => FileSnapshot(path, InferKind(path), false, false, null)).ToArray(), State = GetState() };
+        return new() { Status = AgentStatusCode.Ok, Message = notices, Value = canonicals.Select(path => FileSnapshot(path, InferKind(path), false, false, null)).ToArray(), State = GetState() };
     }
 
     public AgentActionResult<SelectedPsmIdentity> TryDisplayPsm(SelectedPsmIdentity identity)
     {
         if (identity == null) return Failure(AgentStatusCode.InvalidInput, "Selection is required.");
         var source = Canonical(identity.ResultFilePath);
-        var paths = ProvenanceByLogic.GetOrCreateValue(logic).Paths;
+        var paths = logic.SpectralMatchSourcePaths;
         var candidates = logic.AllSpectralMatches.Where(psm => paths.TryGetValue(psm, out var psmSource) && PathComparer.Equals(psmSource, source)
             && string.Equals(psm.FileNameWithoutExtension, identity.FileName, StringComparison.OrdinalIgnoreCase)
             && psm.Ms2ScanNumber == identity.ScanNumber && psm.FullSequence == identity.FullSequence && psm.PrecursorCharge == identity.PrecursorCharge).ToList();
@@ -280,11 +308,15 @@ public sealed class MetaDrawAgentActions : IDisposable
         MetaDrawAgentActions[] instances;
         lock (ProcessLock)
         {
-            processFilters = new AgentFilterSnapshot { MaxQValue = filters.MaxQValue, IncludeDecoys = filters.IncludeDecoys, IncludeContaminants = filters.IncludeContaminants, IncludeAmbiguous = filters.IncludeAmbiguous, Scope = "process" };
-            MetaDrawSettings.QValueFilter = processFilters.MaxQValue;
-            MetaDrawSettings.ShowDecoys = processFilters.IncludeDecoys;
-            MetaDrawSettings.ShowContaminants = processFilters.IncludeContaminants;
-            MetaDrawSettings.AmbiguityFilter = processFilters.IncludeAmbiguous ? "No Filter" : "1";
+            MetaDrawSettings.QValueFilter = filters.MaxQValue;
+            MetaDrawSettings.ShowDecoys = filters.IncludeDecoys;
+            MetaDrawSettings.ShowContaminants = filters.IncludeContaminants;
+            // MetaDraw's ambiguity filter is a level ("No Filter", "1", "2A" ...), which a bool cannot
+            // hold. Change it only when the caller asks for the other state, so sending back what
+            // get_filters reported never replaces a level the user chose in the settings window.
+            bool includesAmbiguous = MetaDrawSettings.AmbiguityFilter == NoAmbiguityFilter;
+            if (filters.IncludeAmbiguous != includesAmbiguous)
+                MetaDrawSettings.AmbiguityFilter = filters.IncludeAmbiguous ? NoAmbiguityFilter : "1";
             instances = Instances.ToArray();
             foreach (var instance in instances)
                 instance.revision++;
@@ -300,10 +332,10 @@ public sealed class MetaDrawAgentActions : IDisposable
             else
                 instance.refresh();
         }
-        return new AgentActionResult<AgentFilterSnapshot> { Status = AgentStatusCode.Ok, Filter = Clone(processFilters) };
+        return new AgentActionResult<AgentFilterSnapshot> { Status = AgentStatusCode.Ok, Filter = SnapshotFilters() };
     }
 
-    public AgentActionResult<AgentFilterSnapshot> GetFilters() => new() { Status = AgentStatusCode.Ok, Filter = Clone(processFilters), State = GetState() };
+    public AgentActionResult<AgentFilterSnapshot> GetFilters() => new() { Status = AgentStatusCode.Ok, Filter = SnapshotFilters(), State = GetState() };
 
     public AgentActionResult<AgentTabId> SelectTab(AgentTabId tab)
     {
@@ -340,7 +372,7 @@ public sealed class MetaDrawAgentActions : IDisposable
         QueuedFiles = queued.Keys.ToArray(),
         LoadedFiles = loaded.Keys.ToArray(),
         Files = queued.Keys.Union(loaded.Keys, PathComparer).Select(path => FileSnapshot(path, queued.TryGetValue(path, out var kind) ? kind : loaded[path], queued.ContainsKey(path), loaded.ContainsKey(path), null)).ToArray(),
-        Filters = Clone(processFilters),
+        Filters = SnapshotFilters(),
         Selected = selected,
         ActiveTab = activeTab,
         StateRevision = revision
@@ -373,18 +405,23 @@ public sealed class MetaDrawAgentActions : IDisposable
     private static bool IsResult(string path) => path.EndsWith(".psmtsv", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".osmtsv", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".tsv", StringComparison.OrdinalIgnoreCase);
     private static string Canonical(string path) => Path.GetFullPath(path);
     private static string NormalizeKind(string kind, string path) => string.IsNullOrWhiteSpace(kind) || kind.Equals("auto", StringComparison.OrdinalIgnoreCase) ? InferKind(path) : kind.ToLowerInvariant();
-    private static string InferKind(string path) => IsResult(path) ? "result" : new[] { ".msp", ".msl" }.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase) ? "library" : Path.GetExtension(path).Equals(".txt", StringComparison.OrdinalIgnoreCase) ? "prose" : "spectra";
+    /// <summary>The kind of file a path names, judged by its extension: result, library, prose or spectra.</summary>
+    public static string InferKind(string path) => IsResult(path) ? "result" : new[] { ".msp", ".msl" }.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase) ? "library" : Path.GetExtension(path).Equals(".txt", StringComparison.OrdinalIgnoreCase) ? "prose" : "spectra";
     private void RemoveProvenance(string path)
     {
-        var paths = ProvenanceByLogic.GetOrCreateValue(logic).Paths;
+        var paths = logic.SpectralMatchSourcePaths;
         foreach (var psm in paths.Where(p => PathComparer.Equals(p.Value, path)).Select(p => p.Key).ToList())
         {
             paths.Remove(psm);
             logic.AllSpectralMatches.Remove(psm);
         }
     }
-    private static AgentFilterSnapshot SnapshotFilters() => new() { MaxQValue = MetaDrawSettings.QValueFilter, IncludeDecoys = MetaDrawSettings.ShowDecoys, IncludeContaminants = MetaDrawSettings.ShowContaminants, Scope = "process" };
-    private static AgentFilterSnapshot Clone(AgentFilterSnapshot f) => new() { MaxQValue = f.MaxQValue, IncludeDecoys = f.IncludeDecoys, IncludeContaminants = f.IncludeContaminants, IncludeAmbiguous = f.IncludeAmbiguous, Scope = "process" };
+    // Read from MetaDrawSettings every time: the settings window changes these too.
+    private static AgentFilterSnapshot SnapshotFilters() => new()
+    {
+        MaxQValue = MetaDrawSettings.QValueFilter, IncludeDecoys = MetaDrawSettings.ShowDecoys, IncludeContaminants = MetaDrawSettings.ShowContaminants,
+        IncludeAmbiguous = MetaDrawSettings.AmbiguityFilter == NoAmbiguityFilter, AmbiguityFilter = MetaDrawSettings.AmbiguityFilter, Scope = "process"
+    };
     private static AgentActionResult<T> Failure<T>(AgentStatusCode status, string message) => new() { Status = status, Message = message };
     private AgentActionResult<SelectedPsmIdentity> Failure(AgentStatusCode status, string message) => Failure<SelectedPsmIdentity>(status, message);
 }

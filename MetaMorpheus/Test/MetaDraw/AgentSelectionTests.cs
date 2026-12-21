@@ -270,8 +270,8 @@ public class AgentSelectionTests
             var unloaded = 0;
             using var actions = new MetaDrawAgentActions(new MetaDrawLogic(), "batch-files",
                 queueFiles: (_, _) => queued++,
-                loadFiles: (_, _) => { loaded++; return Task.FromResult(AgentStatusCode.Ok); },
-                unloadFiles: (_, _) => { unloaded++; return Task.FromResult(AgentStatusCode.Ok); });
+                loadFiles: (_, _) => { loaded++; return Task.FromResult<AgentLoadResult>(AgentStatusCode.Ok); },
+                unloadFiles: (_, _) => { unloaded++; return Task.FromResult<AgentLoadResult>(AgentStatusCode.Ok); });
 
             Assert.That(actions.QueueFile(spectra, "spectra").Status, Is.EqualTo(AgentStatusCode.Ok));
             Assert.That(actions.QueueFile(spectra, "spectra").Status, Is.EqualTo(AgentStatusCode.Ok));

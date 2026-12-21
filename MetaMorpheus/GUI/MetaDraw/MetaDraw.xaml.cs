@@ -216,7 +216,7 @@ namespace MetaMorpheusGUI
         {
             if (suppressAgentGridSelectionEvent)
                 return;
-            if (agentRenderedPsm is not null && ReferenceEquals(agentRenderedPsm, dataGridScanNums.SelectedItem))
+            if (sender is DataGrid && agentRenderedPsm is not null && ReferenceEquals(agentRenderedPsm, dataGridScanNums.SelectedItem))
             {
                 agentRenderedPsm = null;
                 return;
@@ -556,11 +556,6 @@ namespace MetaMorpheusGUI
         }
 
         #endregion
-
-        private void OnClosing(object sender, CancelEventArgs e)
-        {
-            MetaDrawLogic.CleanUpResources();
-        }
 
         /// <summary>
         /// Will be fired by settings button control if settings change. 

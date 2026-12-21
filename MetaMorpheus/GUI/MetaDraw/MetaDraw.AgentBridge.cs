@@ -28,6 +28,21 @@ public partial class MetaDraw
         if (agentPipeServer != null)
             return;
 
+        // The bridge is an optional extra. Whatever stops it from starting (a profile folder that
+        // cannot be written, a pipe that cannot be created) must not take the window down with it,
+        // and from MainWindow that would be the whole application.
+        try
+        {
+            StartAgentBridge();
+        }
+        catch (Exception exception)
+        {
+            ReleaseFailedAgentBridge(exception);
+        }
+    }
+
+    private void StartAgentBridge()
+    {
         agentActions = new MetaDrawAgentActions(
             MetaDrawLogic,
             Guid.NewGuid().ToString("D"),
@@ -46,7 +61,19 @@ public partial class MetaDraw
             DispatchAgentRequestAsync,
             instanceId: agentActions.InstanceId,
             title: Title);
-        _ = agentPipeServer.StartAsync();
+        if (!agentPipeServer.TryStart(out Exception failure))
+            ReleaseFailedAgentBridge(failure);
+    }
+
+    private void ReleaseFailedAgentBridge(Exception failure)
+    {
+        System.Diagnostics.Trace.TraceWarning($"MetaDraw is running without its agent bridge: {failure.Message}");
+        MetaDrawPipeServer server = agentPipeServer;
+        agentPipeServer = null;
+        agentActions?.Dispose();
+        agentActions = null;
+        if (server is not null)
+            _ = server.DisposeAsync();
     }
 
     private async Task DisposeAgentBridgeAsync()
@@ -192,7 +219,7 @@ public partial class MetaDraw
         var paths = RequestedPaths(request);
         if (paths.Length == 0)
             return new() { Status = AgentStatusCode.InvalidInput, Message = "At least one path is required." };
-        return agentActions.QueueFiles(paths.Select(path => (path, InferKind(path))));
+        return agentActions.QueueFiles(paths.Select(path => (path, MetaDrawAgentActions.InferKind(path))));
     }
 
     private async Task<AgentActionResult<AgentFileSnapshot[]>> LoadAgentFilesAsync(string[] paths, CancellationToken cancellationToken)
@@ -201,7 +228,7 @@ public partial class MetaDraw
         {
             if (agentActions.GetState().Files.All(file => !string.Equals(file.Path, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)))
             {
-                var queued = agentActions.QueueFile(path, InferKind(path));
+                var queued = agentActions.QueueFile(path, MetaDrawAgentActions.InferKind(path));
                 if (queued.Status != AgentStatusCode.Ok)
                     return new() { Status = queued.Status, Message = queued.Message, Value = new[] { queued.File }, State = queued.State };
             }
@@ -209,14 +236,18 @@ public partial class MetaDraw
         return await agentActions.LoadFilesAsync(paths, cancellationToken);
     }
 
-    private async Task<AgentStatusCode> LoadQueuedFilesForAgent(IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    private async Task<AgentLoadResult> LoadQueuedFilesForAgent(IReadOnlyList<string> paths, CancellationToken cancellationToken)
     {
-        var errors = await LoadFilesCoreAsync(true);
-        return errors.Count == 0 ? AgentStatusCode.Ok : AgentStatusCode.LoadFailed;
+        // The loader reads every queued file again and replaces what was loaded. Its messages
+        // include notices (PSMs skipped for want of their spectra file), so success is decided
+        // by whether the requested files are loaded now.
+        var messages = await LoadFilesCoreAsync(true);
+        return MetaDrawAgentActions.EvaluateLoad(MetaDrawLogic, paths, messages);
     }
 
-    private async Task<AgentStatusCode> UnloadFilesForAgent(IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    private async Task<AgentLoadResult> UnloadFilesForAgent(IReadOnlyList<string> paths, CancellationToken cancellationToken)
     {
+        List<string> messages = new();
         var remainingSpectra = MetaDrawLogic.SpectraFilePaths.Where(path => !paths.Contains(Path.GetFullPath(path), StringComparer.OrdinalIgnoreCase)).ToArray();
         var remainingResults = MetaDrawLogic.SpectralMatchResultFilePaths.Where(path => !paths.Contains(Path.GetFullPath(path), StringComparer.OrdinalIgnoreCase)).ToArray();
         var remainingLibraries = MetaDrawLogic.SpectralLibraryPaths.Where(path => !paths.Contains(Path.GetFullPath(path), StringComparer.OrdinalIgnoreCase)).ToArray();
@@ -226,17 +257,15 @@ public partial class MetaDraw
         MetaDrawLogic.CleanUpCurrentlyDisplayedPlots();
         ClearPresentationArea();
         if (remainingSpectra.Length + remainingResults.Length + remainingLibraries.Length > 0)
-        {
-            var errors = await LoadFilesCoreAsync(true);
-            if (errors.Count > 0)
-                return AgentStatusCode.LoadFailed;
-        }
+            messages = await LoadFilesCoreAsync(true);
         if (dataGridScanNums.SelectedItem is SpectrumMatchFromTsv selected && !MetaDrawLogic.FilteredListOfPsms.Contains(selected))
         {
             dataGridScanNums.SelectedIndex = -1;
             ClearPresentationArea();
         }
-        return AgentStatusCode.Ok;
+        // The files are gone from the window either way; what the reload of the rest had to say
+        // (PSMs that lost their spectra file, for example) goes back as the message.
+        return MetaDrawAgentActions.EvaluateLoad(MetaDrawLogic, Array.Empty<string>(), messages);
     }
 
     private static AgentActionResult<object> AsObject<T>(AgentActionResult<T> result) => new()
@@ -270,7 +299,6 @@ public partial class MetaDraw
             return new[] { path.GetString() };
         return Array.Empty<string>();
     }
-    private static string InferKind(string path) => path.EndsWith(".psmtsv", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".tsv", StringComparison.OrdinalIgnoreCase) ? "result" : path.EndsWith(".msp", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".msl", StringComparison.OrdinalIgnoreCase) ? "library" : path.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ? "prose" : "spectra";
 
     private AgentStatusCode UnloadResultFileForAgent(string path)
     {
@@ -292,10 +320,11 @@ public partial class MetaDraw
             // must render even when the grid cannot adopt it as SelectedItem.
             try
             {
-                int index = MetaDrawLogic.FilteredListOfPsms.IndexOf(psm);
-                if (index >= 0)
+                // By item, not by position: the grid shows a view the user can sort or search,
+                // so a position in the filtered list is not a row in the grid.
+                if (MetaDrawLogic.FilteredListOfPsms.Contains(psm))
                 {
-                    dataGridScanNums.SelectedIndex = index;
+                    dataGridScanNums.SelectedItem = psm;
                     dataGridScanNums.ScrollIntoView(psm);
                 }
             }
@@ -304,7 +333,10 @@ public partial class MetaDraw
             }
 
             // The interactive renderer can show modal errors; a pipe caller cannot dismiss them.
-            RenderPsm(psm, new object(), interactive: false);
+            // The window is the sender on purpose: RenderPsm reads a plain object as "an option was
+            // picked in the ambiguous-sequence dropdown" and would draw whatever that dropdown still
+            // holds from an earlier PSM. With any other sender an ambiguous PSM gets its own options.
+            RenderPsm(psm, this, interactive: false);
         }
         catch
         {

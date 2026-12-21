@@ -259,6 +259,27 @@ public sealed class MetaDrawPipeServer : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Starts the server and reports a failure instead of throwing it. The bridge is an optional
+    /// extra: a window that cannot open its pipe or write its registry entry (a read-only or full
+    /// profile folder, for example) must still open and work without it.
+    /// </summary>
+    public bool TryStart(out Exception failure)
+    {
+        try
+        {
+            // StartAsync does its work before it returns; the task it returns is already complete.
+            StartAsync().GetAwaiter().GetResult();
+            failure = null;
+            return true;
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+            return false;
+        }
+    }
+
     private async Task AcceptLoopAsync(NamedPipeServerStream initialPipe, CancellationToken cancellationToken)
     {
         // The listener that is waiting for a client, or null while there is none. A pipe whose

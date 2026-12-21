@@ -68,7 +68,9 @@ searched file is often a calibrated copy in an earlier task folder (`...-calib.m
 from the original raw file name fails. If the listed path no longer exists (data moved), ask the user.
 
 Pass exactly one spectra file: the one for this PSM. Loading every file of a large experiment is slow and is not
-needed to display one spectrum.
+needed to display one spectrum. When the search covered several spectra files, `show` still succeeds and its
+`message` says how many PSMs of the other files were skipped ("... were not loaded because this spectra file
+was not found"). That is expected; those PSMs cannot be shown until their spectra file is loaded too.
 
 ### Run it
 
@@ -126,10 +128,14 @@ Filters decide which PSMs MetaDraw will display, and they belong to the MetaDraw
 When `show` returns exit code 5 (`FilteredOut`), the PSM exists but a filter hides it:
 
 1. Run `get_filters` and compare with the row: `QValue` and `QValue Notch` must both be at or below `maxQValue`;
-   a `D` row needs `includeDecoys`; a `C` row needs `includeContaminants`.
+   a `D` row needs `includeDecoys`; a `C` row needs `includeContaminants`. `ambiguityFilter` is the ambiguity
+   level MetaDraw shows ("No Filter", "1", "2A" ...): unless it is "No Filter" or equals the row's
+   `Ambiguity Level`, the row needs `includeAmbiguous: true`.
 2. Change only the setting that hides it. **Send all four fields**, copying the other three from `get_filters`:
    `set_filters` rejects a call that leaves one out (exit 2). Builds from before that check instead reset the
-   missing field to `false`, which would silently hide, for example, contaminants.
+   missing field to `false`, which would silently hide, for example, contaminants. Do not send
+   `ambiguityFilter`; it is reported only. `includeAmbiguous: true` sets the level to "No Filter", and `false`
+   keeps whatever level is already set (or sets "1" if there was none).
 3. Run `show` again.
 4. Tell the user which filter you changed, from what to what, and why (for example "this PSM has q = 0.62, above
    the 0.5 limit"). A PSM hidden by a q-value filter is a low-confidence identification, and they should know
