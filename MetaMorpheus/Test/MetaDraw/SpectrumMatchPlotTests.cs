@@ -487,6 +487,7 @@ namespace Test.MetaDraw
             string originalAccession = otherPsm.Accession;
             double? originalOneOverK0 = otherPsm.OneOverK0;
             string originalMonoMass = otherPsm.MonoisotopicMassString;
+            double? originalSpectralAngle = otherPsm.SpectralAngle;
             bool originalRnaMode = GuiGlobalParamsViewModel.Instance.IsRnaMode;
             var originalDescription = MetaDrawSettings.SpectrumDescription.ToDictionary(p => p.Key, p => p.Value);
 
@@ -495,6 +496,7 @@ namespace Test.MetaDraw
                 SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.Accession), "P1");
                 SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.OneOverK0), (double?)0.95);
                 SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.MonoisotopicMassString), "N/A");
+                SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.SpectralAngle), (double?)0.87);
                 foreach (var key in MetaDrawSettings.SpectrumDescription.Keys.ToList())
                     MetaDrawSettings.SpectrumDescription[key] = true;
                 GuiGlobalParamsViewModel.Instance.IsRnaMode = true;
@@ -514,6 +516,13 @@ namespace Test.MetaDraw
                 Assert.That(bottomDescription, Does.Contain("1/K₀: 0.95"));
                 Assert.That(bottomDescription, Does.Contain("Accession: P1\r\n"));
                 Assert.That(bottomDescription, Does.Contain("Theoretical Mass: N/A"));
+                Assert.That(bottomDescription, Does.Contain("Original Spectral Angle: 0.87"));
+
+                // The bottom description is the same text the top one shows for that PSM
+                var topPlotView = new OxyPlot.Wpf.PlotView();
+                _ = new PeptideSpectrumMatchPlot(topPlotView, otherPsm, scanB, otherPsm.MatchedIons);
+                string topDescription = topPlotView.Model.Annotations.OfType<PlotTextAnnotation>().Single().Text;
+                Assert.That(bottomDescription, Is.EqualTo(topDescription));
             }
             finally
             {
@@ -523,11 +532,12 @@ namespace Test.MetaDraw
                 SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.Accession), originalAccession);
                 SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.OneOverK0), originalOneOverK0);
                 SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.MonoisotopicMassString), originalMonoMass);
+                SetSpectrumMatchProperty(otherPsm, nameof(SpectrumMatchFromTsv.SpectralAngle), originalSpectralAngle);
             }
         }
 
         [Test]
-        public void PeptideSpectrumMatchPlot_UnmatchedMirrorIons_AreAnnotated()
+        public void PeptideSpectrumMatchPlot_UnmatchedLibraryIons_AreAnnotated()
         {
             var scan = metadrawLogic.MsDataFiles[psm.FileNameWithoutExtension].GetOneBasedScanFromDynamicConnection(psm.Ms2ScanNumber);
 
@@ -535,9 +545,9 @@ namespace Test.MetaDraw
             _ = new PeptideSpectrumMatchPlot(baselinePlotView, psm, scan, psm.MatchedIons);
             int baselineSeriesCount = baselinePlotView.Model.Series.Count;
 
-            // Mirror ions with no counterpart among the PSM's matched ions leave both intensity sums at zero,
-            // which exercises the zero-sum guard when scaling the mirrored ions.
-            var unmatchedMirrorIons = psm.MatchedIons
+            // Library ions with no counterpart among the PSM's matched ions leave both intensity sums at zero,
+            // which exercises the zero-sum guard when scaling the mirrored library ions.
+            var unmatchedLibraryIons = psm.MatchedIons
                 .Select(p =>
                 {
                     var product = p.NeutralTheoreticalProduct;
@@ -549,12 +559,13 @@ namespace Test.MetaDraw
 
             var mirrorPlotView = new OxyPlot.Wpf.PlotView();
             Assert.DoesNotThrow(() =>
-                _ = new PeptideSpectrumMatchPlot(mirrorPlotView, psm, scan, psm.MatchedIons, mirrorIons: unmatchedMirrorIons));
+                _ = new PeptideSpectrumMatchPlot(mirrorPlotView, psm, scan, psm.MatchedIons, annotateProperties: false,
+                    librarySpectrum: CreateLibrarySpectrum(unmatchedLibraryIons)));
             Assert.That(mirrorPlotView.Model.Series.Count, Is.GreaterThan(baselineSeriesCount));
         }
 
         [Test]
-        public void PeptideSpectrumMatchPlot_ZeroIntensityMirrorIons_DoNotCollapseAxis()
+        public void PeptideSpectrumMatchPlot_ZeroIntensityLibraryIons_DoNotCollapseAxis()
         {
             var scan = metadrawLogic.MsDataFiles[psm.FileNameWithoutExtension].GetOneBasedScanFromDynamicConnection(psm.Ms2ScanNumber);
             var zeroIntensityIons = psm.MatchedIons
@@ -563,7 +574,8 @@ namespace Test.MetaDraw
 
             var mirrorPlotView = new OxyPlot.Wpf.PlotView();
             Assert.DoesNotThrow(() =>
-                _ = new PeptideSpectrumMatchPlot(mirrorPlotView, psm, scan, psm.MatchedIons, mirrorIons: zeroIntensityIons));
+                _ = new PeptideSpectrumMatchPlot(mirrorPlotView, psm, scan, psm.MatchedIons, annotateProperties: false,
+                    librarySpectrum: CreateLibrarySpectrum(zeroIntensityIons)));
 
             // The mirror axis falls back to the experimental spectrum's tallest peak
             double expectedMin = -scan.MassSpectrum.YArray.Max() * 1.2;
@@ -571,11 +583,15 @@ namespace Test.MetaDraw
             Assert.That(yAxis.AbsoluteMinimum, Is.EqualTo(expectedMin * 2).Within(1e-6));
             Assert.That(yAxis.AbsoluteMaximum, Is.EqualTo(-expectedMin * 2).Within(1e-6));
 
-            // An empty mirror ion list takes the same fallback
+            // An empty library ion list takes the same fallback
             var emptyMirrorPlotView = new OxyPlot.Wpf.PlotView();
             Assert.DoesNotThrow(() =>
-                _ = new PeptideSpectrumMatchPlot(emptyMirrorPlotView, psm, scan, psm.MatchedIons, mirrorIons: new List<MatchedFragmentIon>()));
+                _ = new PeptideSpectrumMatchPlot(emptyMirrorPlotView, psm, scan, psm.MatchedIons, annotateProperties: false,
+                    librarySpectrum: CreateLibrarySpectrum(new List<MatchedFragmentIon>())));
         }
+
+        private Omics.SpectrumMatch.LibrarySpectrum CreateLibrarySpectrum(List<MatchedFragmentIon> ions) =>
+            new(psm.FullSequence, psm.PrecursorMz, psm.PrecursorCharge, ions, psm.RetentionTime);
 
         private GuiFunctions.MetaDraw.MirrorPlotTabViewModel CreateMirrorTabWithCanvases(List<SpectrumMatchFromTsv> psms)
         {

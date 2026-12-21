@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -607,159 +607,22 @@ namespace GuiFunctions
 
         protected void AnnotateProperties(LibrarySpectrum librarySpectrum = null)
         {
-            StringBuilder text = new StringBuilder();
-            if (MetaDrawSettings.SpectrumDescription["Precursor Charge: "])
-            {
-                text.Append("Precursor Charge: ");
-                text.Append(SpectrumMatch.PrecursorCharge);
-                text.Append("\r\n");
-            }
-
-            if (MetaDrawSettings.SpectrumDescription["Precursor Mass: "])
-            {
-                text.Append("Precursor Mass: ");
-                text.Append(SpectrumMatch.PrecursorMass.ToString("F3"));
-                text.Append("\r\n");
-            }
-
-            if (MetaDrawSettings.SpectrumDescription["Theoretical Mass: "])
-            {
-                text.Append("Theoretical Mass: ");
-                text.Append(
-                    double.TryParse(SpectrumMatch.MonoisotopicMassString, NumberStyles.Any, CultureInfo.InvariantCulture,
-                        out var monoMass)
-                        ? monoMass.ToString("F3")
-                        : SpectrumMatch.MonoisotopicMassString);
-                text.Append("\r\n");
-            }
-
-            if (MetaDrawSettings.SpectrumDescription["Protein Accession: "])
-            {
-                text.Append("Accession: ");
-                if (SpectrumMatch.Accession.Length > 10)
-                {
-                    text.Append("\r\n   " + SpectrumMatch.Accession);
-                }
-                else
-                    text.Append(SpectrumMatch.Accession);
-
-                text.Append("\r\n");
-            }
-
-            if (SpectrumMatch.Name != null && MetaDrawSettings.SpectrumDescription["Protein: "])
-            {
-                if (GuiGlobalParamsViewModel.Instance.IsRnaMode)
-                    text.Append("Transcript: ");
-                else
-                    text.Append("Protein: ");
-
-                text.Append(SpectrumMatch.Name);
-                text.Append("\r\n");
-            }
-
-            if (MetaDrawSettings.SpectrumDescription["Retention Time: "])
-            {
-                text.Append("Retention Time: ");
-                text.Append(SpectrumMatch.RetentionTime);
-                text.Append("\r\n");
-            }
-
-            if (SpectrumMatch.OneOverK0 != null && MetaDrawSettings.SpectrumDescription["1/K\u2080: "])
-            {
-                text.Append("1/K\u2080: ");
-                text.Append(SpectrumMatch.OneOverK0);
-                text.Append("\r\n");
-            }
-
-            if (MetaDrawSettings.SpectrumDescription["Decoy/Contaminant/Target: "])
-            {
-                text.Append("Decoy/Contaminant/Target: ");
-                text.Append(SpectrumMatch.DecoyContamTarget);
-                text.Append("\r\n");
-            }
-
-            if (MetaDrawSettings.SpectrumDescription["Sequence Length: "])
-            {
-                text.Append("Sequence Length: ");
-                text.Append(SpectrumMatch.BaseSeq.Length.ToString("F3").Split('.')[0]);
-                text.Append("\r\n");
-            }
-
-            if (MetaDrawSettings.SpectrumDescription["Ambiguity Level: "])
-            {
-                text.Append("Ambiguity Level: ");
-                text.Append(SpectrumMatch.AmbiguityLevel);
-                text.Append("\r\n");
-            }
-
-            if (MetaDrawSettings.SpectrumDescription["Spectral Angle: "])
-            {
-                if (SpectrumMatch.SpectralAngle != null)
-                {
-                    text.Append("Original Spectral Angle: ");
-                    text.Append(SpectrumMatch.SpectralAngle.ToString() + "\r\n");
-                }
-
-                if (librarySpectrum != null)
-                {
-                    text.Append("Displayed Spectral Angle: ");
-                    text.Append(librarySpectrum.CalculateSpectralAngleOnTheFly(this.MatchedFragmentIons) + "\r\n");
-                }
-            }
-
-            if (MetaDrawSettings.SpectrumDescription["Score: "])
-            {
-                text.Append("Score: ");
-                text.Append(SpectrumMatch.Score.ToString("F3"));
-                text.Append("\r\n");
-            }
-
-            if (MetaDrawSettings.SpectrumDescription["Q-Value: "])
-            {
-                text.Append("Q-Value: ");
-                text.Append(SpectrumMatch.QValue.ToString("E2"));
-                text.Append("\r\n");
-            }
-
-            if (MetaDrawSettings.SpectrumDescription["PEP: "])
-            {
-                text.Append("PEP: ");
-                text.Append(SpectrumMatch.PEP.ToString("F3"));
-                text.Append("\r\n");
-            }
-
-            if (MetaDrawSettings.SpectrumDescription["PEP Q-Value: "])
-            {
-                text.Append("PEP Q-Value: ");
-                text.Append(SpectrumMatch.PEP_QValue.ToString("F3"));
-                text.Append("\r\n");
-            }
-
-            double fontSize = MetaDrawSettings.SpectrumDescriptionFontSize;
-            string annotationText = text.ToString();
-            double averageCharWidth = 0.48; // Magic number determined by trial and error
-            int maxLineLength = Math.Min(annotationText.Split('\n').Max(line => line.Length), MaxCharactersPerDescriptionLine);
-            double estimatedWidth = fontSize * averageCharWidth * maxLineLength;
-
-            // Set X offset to negative estimated width minus a small margin
-            double xOffset = -estimatedWidth - 10 - (fontSize / 3);
-
-            var annotation = new PlotTextAnnotation()
-            {
-                Text = text.ToString(),
-                XPosition = PlotTextAnnotation.RelativeToX.Right,
-                YPosition = PlotTextAnnotation.RelativeToY.Top,
-                FontWeight = 450,
-                X = xOffset,
-                Font = "Arial",
-                FontSize = MetaDrawSettings.SpectrumDescriptionFontSize,
-                TextColor = OxyColors.Black, 
-            };
-
-            Model.Annotations.Add(annotation);
+            AddPropertiesAnnotation(BuildPropertiesText(SpectrumMatch, librarySpectrum), placeAtBottom: false);
         }
 
+        /// <summary>
+        /// Adds the description of the mirror plot's bottom PSM to the lower right of the plot.
+        /// </summary>
         internal void AnnotatePropertiesBottom(SpectrumMatchFromTsv psm)
+        {
+            AddPropertiesAnnotation(BuildPropertiesText(psm), placeAtBottom: true);
+        }
+
+        /// <summary>
+        /// Builds the spectrum description text for a PSM from the description fields enabled in <see cref="MetaDrawSettings.SpectrumDescription"/>.
+        /// The displayed spectral angle is only computed when a library spectrum is given, against this plot's matched ions.
+        /// </summary>
+        private string BuildPropertiesText(SpectrumMatchFromTsv psm, LibrarySpectrum librarySpectrum = null)
         {
             StringBuilder text = new StringBuilder();
             if (MetaDrawSettings.SpectrumDescription["Precursor Charge: "])
@@ -846,6 +709,21 @@ namespace GuiFunctions
                 text.Append("\r\n");
             }
 
+            if (MetaDrawSettings.SpectrumDescription["Spectral Angle: "])
+            {
+                if (psm.SpectralAngle != null)
+                {
+                    text.Append("Original Spectral Angle: ");
+                    text.Append(psm.SpectralAngle.ToString() + "\r\n");
+                }
+
+                if (librarySpectrum != null)
+                {
+                    text.Append("Displayed Spectral Angle: ");
+                    text.Append(librarySpectrum.CalculateSpectralAngleOnTheFly(this.MatchedFragmentIons) + "\r\n");
+                }
+            }
+
             if (MetaDrawSettings.SpectrumDescription["Score: "])
             {
                 text.Append("Score: ");
@@ -874,30 +752,38 @@ namespace GuiFunctions
                 text.Append("\r\n");
             }
 
+            return text.ToString();
+        }
+
+        private void AddPropertiesAnnotation(string annotationText, bool placeAtBottom)
+        {
             double fontSize = MetaDrawSettings.SpectrumDescriptionFontSize;
-            string annotationText = text.ToString();
-            double averageCharWidth = 0.48;
+            double averageCharWidth = 0.48; // Magic number determined by trial and error
             int maxLineLength = Math.Min(annotationText.Split('\n').Max(line => line.Length), MaxCharactersPerDescriptionLine);
             double estimatedWidth = fontSize * averageCharWidth * maxLineLength;
-            double xOffset = -estimatedWidth - 10 - (fontSize / 3);
 
-            double lineSpacing = 1.2;
-            double lineHeight = fontSize * lineSpacing;
-            int lineCount = annotationText.Split('\n').Length;
-            double textHeight = lineCount * lineHeight;
+            // Set X offset to negative estimated width minus a small margin
+            double xOffset = -estimatedWidth - 10 - (fontSize / 3);
 
             var annotation = new PlotTextAnnotation()
             {
-                Text = text.ToString(),
+                Text = annotationText,
                 XPosition = PlotTextAnnotation.RelativeToX.Right,
-                YPosition = PlotTextAnnotation.RelativeToY.Bottom,
+                YPosition = placeAtBottom ? PlotTextAnnotation.RelativeToY.Bottom : PlotTextAnnotation.RelativeToY.Top,
                 FontWeight = 450,
                 X = xOffset,
-                Y = -(textHeight + 15),
                 Font = "Arial",
-                FontSize = MetaDrawSettings.SpectrumDescriptionFontSize,
+                FontSize = fontSize,
                 TextColor = OxyColors.Black,
             };
+
+            if (placeAtBottom)
+            {
+                // Lift the text block above the bottom edge by its own estimated height
+                double lineHeight = fontSize * 1.2;
+                int lineCount = annotationText.Split('\n').Length;
+                annotation.Y = -(lineCount * lineHeight + 15);
+            }
 
             Model.Annotations.Add(annotation);
         }

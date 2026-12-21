@@ -1,4 +1,4 @@
-#nullable enable
+﻿#nullable enable
 using EngineLayer;
 using Omics.Fragmentation;
 using Readers.SpectralLibrary;
