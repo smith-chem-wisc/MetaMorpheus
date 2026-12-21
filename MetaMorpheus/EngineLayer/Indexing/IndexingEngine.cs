@@ -127,6 +127,10 @@ namespace EngineLayer.Indexing
 
             sb.AppendLine("maximumFragmentSize" + (int)Math.Round(MaxFragmentSize));
 
+            // RunSpecific puts equal-mass peptides in database order. A cache written before it did holds them in an order
+            // set by the thread count that built it, so this line keeps such a cache from being read back as a match.
+            sb.AppendLine("Equal-mass peptides: database order");
+
             sb.Append("Localizeable mods: " + BioPolymerList.Select(b => b.OneBasedPossibleLocalizedModifications.Count).Sum());
             return sb.ToString();
         }
@@ -372,22 +376,22 @@ namespace EngineLayer.Indexing
 
             int maxThreadsPerFile = CommonParameters.MaxThreadsToUsePerFile;
             int[] threads = Enumerable.Range(0, maxThreadsPerFile).ToArray();
-            // Each thread's peptides land in its own slot and are concatenated in thread order, so the
-            // peptide index does not depend on which thread finishes first. Appending under a lock made
-            // the order vary run to run, which changed how equal-mass peptides were ordered by the sort
-            // below and so changed reported Delta Scores between otherwise identical runs.
-            var peptidesPerThread = new List<IBioPolymerWithSetMods>[maxThreadsPerFile];
+            // Each protein's peptides land in that protein's own slot and are concatenated in database order,
+            // so the peptide index is the same for every thread count and does not depend on which thread
+            // finishes first. The sort below orders equal-mass peptides by the order it is given them, and
+            // equal masses are common (a reversed decoy has its target's exact mass). Concatenating per thread
+            // gave each thread count its own order of ties: reported Delta Scores changed with the thread
+            // count, and a crosslink or glyco search whose two rounds built the index with different thread
+            // counts stopped. One thread already digested in database order, so its index is unchanged.
+            var peptidesPerProtein = new List<IBioPolymerWithSetMods>[BioPolymerList.Count];
             Parallel.ForEach(threads, (i) =>
             {
-                int threadIndex = i;
-                List<IBioPolymerWithSetMods> localPeptides = new List<IBioPolymerWithSetMods>();
-
                 for (; i < BioPolymerList.Count; i += maxThreadsPerFile)
                 {
                     // Stop loop if canceled
                     if (GlobalVariables.StopLoops) { return; }
 
-                    localPeptides.AddRange(BioPolymerList[i].Digest(CommonParameters.DigestionParams, FixedModifications, VariableModifications, SilacLabels, TurnoverLabels));
+                    peptidesPerProtein[i] = BioPolymerList[i].Digest(CommonParameters.DigestionParams, FixedModifications, VariableModifications, SilacLabels, TurnoverLabels).ToList();
 
                     progress++;
                     var percentProgress = (int)((progress / BioPolymerList.Count) * 100);
@@ -398,17 +402,12 @@ namespace EngineLayer.Indexing
                         ReportProgress(new ProgressEventArgs(percentProgress, "Digesting proteins...", NestedIds));
                     }
                 }
-
-                // left null on cancellation, matching the previous behaviour of discarding partial results
-                peptidesPerThread[threadIndex] = localPeptides;
             });
 
-            foreach (var threadPeptides in peptidesPerThread)
+            // a protein not reached before a cancellation has no peptides
+            foreach (var proteinPeptides in peptidesPerProtein.Where(p => p != null))
             {
-                if (threadPeptides != null)
-                {
-                    peptides.AddRange(threadPeptides);
-                }
+                peptides.AddRange(proteinPeptides);
             }
 
             // sort peptides by mass
@@ -632,11 +631,12 @@ namespace EngineLayer.Indexing
         /// <summary>
         /// A value that changes when the peptide index holds different peptides or the same peptides in a different
         /// order, for checking that two copies of one partition's index agree before peptide ids are carried from
-        /// one to the other. Order matters because it is not fixed by the settings alone:
-        /// <see cref="SortByMonoisotopicMass"/> breaks mass ties by digestion order, and digestion order depends on
-        /// MaxThreadsToUsePerFile, which is not part of the cache key. Each peptide is identified by its full
-        /// sequence, parent accession and start residue, so a shared peptide whose two proteins swap places is
-        /// caught too. Only for comparison within one process: string hashes are randomized per process.
+        /// one to the other. Order matters because a peptide id is a position in it. <see cref="SortByMonoisotopicMass"/>
+        /// breaks mass ties by digestion order, which is database order for every thread count, so two builds from the
+        /// same settings agree; this catches a copy that differs anyway, such as a cache changed on disk. Each peptide
+        /// is identified by its full sequence, parent accession and start residue, so a shared peptide whose two
+        /// proteins swap places is caught too. Only for comparison within one process: string hashes are randomized
+        /// per process.
         /// </summary>
         public static int PeptideOrderFingerprint(IReadOnlyList<IBioPolymerWithSetMods> peptides)
         {
