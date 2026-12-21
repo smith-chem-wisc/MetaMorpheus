@@ -379,9 +379,9 @@ namespace EngineLayer.Indexing
             // so the peptide index is the same for every thread count and does not depend on which thread
             // finishes first. The sort below orders equal-mass peptides by the order it is given them, and
             // equal masses are common (a reversed decoy has its target's exact mass). Concatenating per thread
-            // gave each thread count its own order of ties: reported Delta Scores changed with the thread
-            // count, and a crosslink or glyco search whose two rounds built the index with different thread
-            // counts stopped. One thread already digested in database order, so its index is unchanged.
+            // gave each thread count its own index, so a crosslink or glyco search whose two rounds built the
+            // index with different thread counts stopped. One thread already digested in database order, so its
+            // index is unchanged.
             var peptidesPerProtein = new List<IBioPolymerWithSetMods>[BioPolymerList.Count];
             Parallel.ForEach(threads, (i) =>
             {
