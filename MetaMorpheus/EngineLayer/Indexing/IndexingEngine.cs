@@ -87,6 +87,9 @@ namespace EngineLayer.Indexing
                 : DescribeSilacLabel(TurnoverLabels.Value.StartLabel) + ">" + DescribeSilacLabel(TurnoverLabels.Value.EndLabel)));
             sb.AppendLine("Dissociation Type: " + CommonParameters.DissociationType);
             sb.AppendLine("Contaminant Handling: " + TcAmbiguity);
+            // RunSpecific puts equal-mass peptides in database order. A cache written before it did holds them in an order
+            // set by the thread count that built it, so this line keeps such a cache from being read back as a match.
+            sb.AppendLine("Equal-mass peptides: database order");
 
             sb.AppendLine("protease: " + CommonParameters.DigestionParams.DigestionAgent);
             if (CommonParameters.DigestionParams is DigestionParams digestionParams)
@@ -126,10 +129,6 @@ namespace EngineLayer.Indexing
                 sb.AppendLine("threePrimeTerminus: " + CommonParameters.ThreePrimeTerminus.Formula);
 
             sb.AppendLine("maximumFragmentSize" + (int)Math.Round(MaxFragmentSize));
-
-            // RunSpecific puts equal-mass peptides in database order. A cache written before it did holds them in an order
-            // set by the thread count that built it, so this line keeps such a cache from being read back as a match.
-            sb.AppendLine("Equal-mass peptides: database order");
 
             sb.Append("Localizeable mods: " + BioPolymerList.Select(b => b.OneBasedPossibleLocalizedModifications.Count).Sum());
             return sb.ToString();
