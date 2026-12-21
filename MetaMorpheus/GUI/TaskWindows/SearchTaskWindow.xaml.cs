@@ -17,6 +17,8 @@ using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -381,6 +383,8 @@ namespace MetaMorpheusGUI
             SpectralLibraryFormatComboBox.SelectedValue = task.SearchParameters.SpectralLibraryFormat;
             SpectralLibraryRetentionTimeComboBox.SelectedValue = task.SearchParameters.SpectralLibraryRetentionTime;
             UpdateSpectralLibraryCheckBox.IsChecked = task.SearchParameters.UpdateSpectralLibrary;
+            UsePredictedSpectraCheckBox.IsChecked = task.SearchParameters.UsePredictedSpectraForSpectralAngle;
+            ShowPredictionWeightsState();
             CompressIndividualResultsCheckBox.IsChecked = task.SearchParameters.CompressIndividualFiles;
             IncludeMotifInModNamesCheckBox.IsChecked = task.SearchParameters.IncludeModMotifInMzid;
             WriteTargetDecoyFastaCheckBox.IsChecked = task.SearchParameters.WriteTargetDecoyFasta;
@@ -742,6 +746,7 @@ namespace MetaMorpheusGUI
             TheTask.SearchParameters.SpectralLibraryFormat = (SpectralLibraryFormat)SpectralLibraryFormatComboBox.SelectedValue;
             TheTask.SearchParameters.SpectralLibraryRetentionTime = (SpectralLibraryRetentionTime)SpectralLibraryRetentionTimeComboBox.SelectedValue;
             TheTask.SearchParameters.UpdateSpectralLibrary = UpdateSpectralLibraryCheckBox.IsChecked.Value;
+            TheTask.SearchParameters.UsePredictedSpectraForSpectralAngle = UsePredictedSpectraCheckBox.IsChecked.Value;
             TheTask.SearchParameters.CompressIndividualFiles = CompressIndividualResultsCheckBox.IsChecked.Value;
             TheTask.SearchParameters.IncludeModMotifInMzid = IncludeMotifInModNamesCheckBox.IsChecked.Value;
             TheTask.SearchParameters.WriteDigestionProductCountFile = WriteDigestCountCheckBox.IsChecked.Value;
@@ -1435,6 +1440,58 @@ namespace MetaMorpheusGUI
             var prefix = GuiGlobalParamsViewModel.Instance.IsRnaMode ? "Rna" : "";
             Toml.WriteFile(TheTask, Path.Combine(GlobalVariables.DataDir, "DefaultParameters", $"{prefix}SearchTaskDefault.toml"), MetaMorpheusTask.tomlConfig);
         }
+        /// <summary>
+        /// Says whether the weights the local model needs are on this computer, and offers the button only when they
+        /// are not. Called when the window opens and after a download, so the line is never stale.
+        /// </summary>
+        private void ShowPredictionWeightsState()
+        {
+            bool ready = LocalModelWeights.Check(out _) == LocalModelWeights.State.Ready;
+            PredictionWeightsStatusTextBlock.Text = ready
+                ? "Model weights are on this computer; angles are predicted here, with nothing sent anywhere."
+                : "Model weights are not on this computer. Without them the angles come from Koina over the internet.";
+            DownloadPredictionWeightsButton.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        /// <summary>
+        /// Fetches the weights on a background task, reporting into the line beside the button. Deliberately not a
+        /// separate progress window: the status line is where the user is already looking, and there is no second
+        /// window whose own closing rules could leave it on screen if the download fails.
+        /// </summary>
+        private void DownloadPredictionWeightsButton_Click(object sender, RoutedEventArgs e)
+        {
+            DownloadPredictionWeightsButton.IsEnabled = false;
+            PredictionWeightsStatusTextBlock.Text = "Downloading the model weights...";
+
+            long reportedMegabytes = -1;
+            Task.Run(() => LocalModelWeights.Download((received, total) =>
+            {
+                // Once per megabyte: the download reports every 80 kB, and marshalling each one would be 180 hops
+                // across to the UI thread for a line that cannot show the difference.
+                long megabytes = received / 1_000_000;
+                if (megabytes == reportedMegabytes)
+                {
+                    return;
+                }
+
+                reportedMegabytes = megabytes;
+                Dispatcher.Invoke(() => PredictionWeightsStatusTextBlock.Text =
+                    $"Downloading the model weights... {megabytes} of {total / 1_000_000} MB");
+            })).ContinueWith(task =>
+            {
+                DownloadPredictionWeightsButton.IsEnabled = true;
+                ShowPredictionWeightsState();
+
+                if (task.Exception != null)
+                {
+                    // Said in the window as well as in a box, so the reason is still there after the box is dismissed.
+                    string message = task.Exception.GetBaseException().Message;
+                    PredictionWeightsStatusTextBlock.Text = "The model weights could not be downloaded. " + message;
+                    MessageBox.Show(message, "The model weights could not be downloaded",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+            }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.FromCurrentSynchronizationContext());
+        }
     }
 
     public class DataContextForSearchTaskWindow : INotifyPropertyChanged
@@ -1491,5 +1548,7 @@ namespace MetaMorpheusGUI
         {
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
         }
+
+
     }
 }

@@ -702,6 +702,26 @@
                                     </ComboBox>
                                 </StackPanel>
                                 <CheckBox x:Name="UpdateSpectralLibraryCheckBox" Content="Update spectral library" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}" />
+                                <CheckBox x:Name="UsePredictedSpectraCheckBox" Content="Fill missing spectral angles with predicted spectra" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
+                                    <CheckBox.ToolTip>
+                                        <TextBlock>
+                                            Gives every match a spectral angle, which PEP uses as a feature: a library spectrum where one exists, otherwise a spectrum predicted on this computer.
+                                            <LineBreak/>
+                                            <LineBreak/>
+                                            Off by default, and turning it on changes q-values. Peptide searches with HCD or CID fragmentation only; anything else is skipped with a note in the results.
+                                            <LineBreak/>
+                                            <LineBreak/>
+                                            It needs a 14 MB file of model weights, downloaded once and kept for every later version of MetaMorpheus. Without it the angles come from Koina over the internet instead.
+                                        </TextBlock>
+                                    </CheckBox.ToolTip>
+                                </CheckBox>
+                                <StackPanel Orientation="Horizontal" Margin="20,0,0,0" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}"
+                                            IsEnabled="{Binding IsChecked, ElementName=UsePredictedSpectraCheckBox}">
+                                    <TextBlock x:Name="PredictionWeightsStatusTextBlock" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="420" />
+                                    <Button x:Name="DownloadPredictionWeightsButton" Content="Download weights" Margin="10,0,0,0" Padding="6,1"
+                                            Click="DownloadPredictionWeightsButton_Click"
+                                            ToolTip="Fetches the model weights from Zenodo (about 14 MB) and checks them against the published file. They are kept per user, so this is done once." />
+                                </StackPanel>
                                 <CheckBox x:Name="CompressIndividualResultsCheckBox" Content="Compress individual file results" IsEnabled="{Binding IsChecked, ElementName=WriteIndividualResultsCheckBox}"/>
                                 <CheckBox x:Name="WriteTargetDecoyFastaCheckBox" Content="Write target-decoy FASTA file">
                                     <CheckBox.ToolTip>

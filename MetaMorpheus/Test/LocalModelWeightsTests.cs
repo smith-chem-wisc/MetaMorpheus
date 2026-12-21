@@ -1,4 +1,4 @@
-using EngineLayer;
+﻿using EngineLayer;
 using NUnit.Framework;
 using System;
 using System.IO;
@@ -71,6 +71,21 @@ namespace Test
 
             Assert.That(state, Is.EqualTo(LocalModelWeights.State.WrongContent));
             Assert.That(problem, Does.Contain("SHA-256"));
+        }
+
+        /// <summary>
+        /// Zenodo answers 403 to a request that names no client, and HttpClient sends none of its own, so every
+        /// request from here has to say what it is. Found by running the window: the download failed on a live
+        /// machine while every offline test passed.
+        /// </summary>
+        [Test]
+        public static void EveryRequest_NamesThisProgram()
+        {
+            using var client = new HttpClient();
+
+            LocalModelWeights.Identify(client);
+
+            Assert.That(client.DefaultRequestHeaders.UserAgent.ToString(), Does.StartWith("MetaMorpheus/"));
         }
 
         [Test]

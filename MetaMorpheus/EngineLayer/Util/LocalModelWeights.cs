@@ -46,6 +46,12 @@ namespace EngineLayer
         /// <summary>The Zenodo record of <see cref="VersionDoi"/>. Its "all versions" DOI is not an API record.</summary>
         private const string RecordId = "25064622";
 
+        /// <summary>
+        /// Zenodo answers 403 to a request that names no client, and HttpClient sends no User-Agent of its own, so
+        /// every request from here says what it is. A program name and version only: nothing about the person running it.
+        /// </summary>
+        private const string UserAgent = "MetaMorpheus";
+
         private const long ExpectedBytes = 14_446_878;
         private const string ExpectedSha256 = "b9ef2cd74d1aa24d9fd159ae9fe7ac8eb89a4db472c6f122b3a8e68d2a025a44";
 
@@ -122,6 +128,7 @@ namespace EngineLayer
         public static string Download(Action<long, long> report = null, CancellationToken cancellationToken = default)
         {
             using var client = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+            Identify(client);
             return Download(client, report, cancellationToken);
         }
 
@@ -198,6 +205,7 @@ namespace EngineLayer
             try
             {
                 using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+                Identify(client);
                 using var response = client.Send(
                     new HttpRequestMessage(HttpMethod.Get, $"https://zenodo.org/api/records/{RecordId}/versions/latest"),
                     cancellationToken);
@@ -222,6 +230,16 @@ namespace EngineLayer
             catch
             {
                 return null; // offline, blocked, or Zenodo changed shape: not something a search reports
+            }
+        }
+
+        /// <summary>Names this program to Zenodo; see <see cref="UserAgent"/>.</summary>
+        internal static void Identify(HttpClient client)
+        {
+            if (!client.DefaultRequestHeaders.Contains("User-Agent"))
+            {
+                client.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent + "/"
+                    + (typeof(LocalModelWeights).Assembly.GetName().Version?.ToString() ?? "0"));
             }
         }
 
