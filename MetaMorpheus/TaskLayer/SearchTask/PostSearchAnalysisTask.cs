@@ -34,6 +34,7 @@ using MassSpectrometry.MzSpectra;
 using PredictionClients.Koina.AbstractClasses;
 using PredictionClients.Koina.Client;
 using PredictionClients.Koina.SupportedModels.FragmentIntensityModels;
+using PredictionClients.LocalModels;
 using PredictionClients.Koina.Util;
 using Readers.SpectralLibrary;
 using ProteinGroup = FlashLFQ.ProteinGroup;
@@ -391,7 +392,7 @@ namespace TaskLayer
             List<LibrarySpectrum> predictedSpectra;
             try
             {
-                predictedSpectra = (SpectrumPredictor ?? PredictWithProsit)(needsPrediction.Values.ToList());
+                predictedSpectra = (SpectrumPredictor ?? ChoosePredictor())(needsPrediction.Values.ToList());
             }
             catch (Exception e)
             {
@@ -430,6 +431,49 @@ namespace TaskLayer
             _predictionReport.Model = model.ModelName;
             model.Predict(inputs);
             return LibrarySpectraFrom(model);
+        }
+
+        /// <summary>
+        /// The same prediction from the weights on this computer, with no request to anyone: Prosit 2025 40PTM as the
+        /// Smith lab fine-tuned it (<see cref="LocalModelWeights.VersionDoi"/>). Preferred over
+        /// <see cref="PredictWithProsit"/> when the weights are there, because it predicts the modified and
+        /// isobarically labelled peptides Prosit 2020 refuses, and because its answers -- and so the q-values that
+        /// depend on them -- do not vary with whether a web service replied.
+        /// </summary>
+        private List<LibrarySpectrum> PredictLocally(List<FragmentIntensityPredictionInput> inputs)
+        {
+            var model = new Prosit2026MetaMorpheusPTM(LocalModelWeights.FilePath)
+            {
+                ModHandlingMode = Omics.SequenceConversion.SequenceConversionHandlingMode.ReturnNull,
+                FragmentIonMappingMode = FragmentIonMappingMode.MapToInputFullSequence,
+            };
+            _predictionReport.Model = model.ModelName;
+            model.Predict(inputs);
+            return LibrarySpectraFrom(model);
+        }
+
+        /// <summary>
+        /// Which prediction the search will use: the local weights when they are present and are the ones this build
+        /// is pinned to, otherwise Koina. Said in results.txt either way, since the two give different angles.
+        /// </summary>
+        private Func<List<FragmentIntensityPredictionInput>, List<LibrarySpectrum>> ChoosePredictor()
+        {
+            var state = LocalModelWeights.Check(out string problem);
+            if (state == LocalModelWeights.State.Ready)
+            {
+                string newer = LocalModelWeights.NewerVersionOnZenodo();
+                if (newer != null)
+                {
+                    Warn($"A newer version of the prediction weights is published ({newer}); this build is pinned to "
+                        + $"https://doi.org/{LocalModelWeights.VersionDoi} and will keep using it.");
+                }
+                return PredictLocally;
+            }
+
+            Warn($"Predicted spectral angles will come from Koina rather than the local model. {problem}");
+            Parameters.SearchTaskResults.AddTaskSummaryText(
+                $"The local prediction weights were not used: {problem}");
+            return PredictWithProsit;
         }
 
         /// <summary>
