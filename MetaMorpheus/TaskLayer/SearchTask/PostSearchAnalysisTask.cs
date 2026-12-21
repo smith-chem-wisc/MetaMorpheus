@@ -470,7 +470,9 @@ namespace TaskLayer
                 return PredictLocally;
             }
 
-            Warn($"Predicted spectral angles will come from Koina rather than the local model. {problem}");
+            string fetch = " Run MetaMorpheus once with --downloadPredictionWeights to fetch them; they are kept per user, "
+                + "so every later version finds them.";
+            Warn($"Predicted spectral angles will come from Koina rather than the local model. {problem}{fetch}");
             Parameters.SearchTaskResults.AddTaskSummaryText(
                 $"The local prediction weights were not used: {problem}");
             return PredictWithProsit;

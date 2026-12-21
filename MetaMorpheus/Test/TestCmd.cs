@@ -42,6 +42,7 @@ namespace Test
         public static void PerTestTearDown()
         {
             GlobalVariables.GlobalSettings = GlobalSettingsBeforeTest;
+            LocalModelWeights.FolderForTests = null;
 
             if (Directory.Exists(ScratchDataDirectory))
             {
@@ -2279,6 +2280,57 @@ namespace Test
             Assert.That(Program.Main(args), Is.EqualTo(5), "the design just written is not overwritten");
 
             Assert.That(Program.Main(new[] { "--sdrfSinglePlex", "only" }), Is.EqualTo(2));
+        }
+
+        #endregion
+
+        #region --downloadPredictionWeights
+
+        /// <summary>
+        /// Without the flag this must do nothing: like the licence above it sits on the path of every command line
+        /// invocation, and it must not reach the network or stop a run.
+        /// </summary>
+        [Test]
+        public static void TestFetchPredictionWeightsIsANoOpWithoutTheFlag()
+        {
+            LocalModelWeights.FolderForTests = ScratchDataDirectory;
+            var settings = new CommandLineSettings { DownloadPredictionWeights = false };
+            var output = new StringWriter();
+
+            bool nothingToRun = Program.FetchPredictionWeights(settings, output);
+
+            Assert.That(nothingToRun, Is.False, "a run without the flag must not be stopped");
+            Assert.That(output.ToString(), Is.Empty);
+            Assert.That(Directory.GetFiles(ScratchDataDirectory), Is.Empty);
+        }
+
+        /// <summary>
+        /// The flag is a setup step on its own, so the settings validation must not hold it to the requirements of a
+        /// run - exactly as --acceptThermoLicence is not.
+        /// </summary>
+        [Test]
+        public static void TestDownloadPredictionWeightsOnItsOwnIsNotHeldToARunsRequirements()
+        {
+            var settings = new CommandLineSettings { DownloadPredictionWeights = true };
+
+            Assert.DoesNotThrow(() => settings.ValidateCommandLineSettings());
+        }
+
+        /// <summary>
+        /// Given with a read-only audit it is work, and the audit says so rather than silently dropping it.
+        /// </summary>
+        [Test]
+        public static void TestDownloadPredictionWeightsCannotBeGivenWithAnAudit()
+        {
+            var settings = new CommandLineSettings
+            {
+                DownloadPredictionWeights = true,
+                AuditSdrf = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\gapdh.fasta")
+            };
+
+            var thrown = Assert.Throws<MetaMorpheusException>(() => settings.ValidateCommandLineSettings());
+
+            Assert.That(thrown.Message, Does.Contain("--downloadPredictionWeights"));
         }
 
         #endregion
