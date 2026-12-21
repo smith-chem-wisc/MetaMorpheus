@@ -82,6 +82,8 @@ namespace Test.MetaDraw
             MetaDrawSettings.DrawMatchedIons = true;
             MetaDrawSettings.DisplayInternalIons = true;
             MetaDrawSettings.DisplayInternalIonAnnotations = true;
+            MetaDrawSettings.MinMzToPlot = 0;
+            MetaDrawSettings.MaxMzToPlot = 4000;
         }
 
         [TearDown]
@@ -710,6 +712,35 @@ namespace Test.MetaDraw
 
             Assert.That(peaksFromElsewhere, Is.Empty,
                 "Bottom ion envelopes must be looked up in the bottom scan, not filled in from the top scan.");
+        }
+
+        [Test]
+        public void MirrorPlot_BottomSpectrumRespectsMzLimits()
+        {
+            var scan = metadrawLogic.MsDataFiles[psm.FileNameWithoutExtension]
+                .GetOneBasedScanFromDynamicConnection(psm.Ms2ScanNumber);
+            var mzs = scan.MassSpectrum.XArray;
+
+            // Keep only the middle third of the scan's peaks
+            double minMz = mzs[mzs.Length / 3];
+            double maxMz = mzs[2 * mzs.Length / 3];
+            MetaDrawSettings.MinMzToPlot = minMz;
+            MetaDrawSettings.MaxMzToPlot = maxMz;
+            int peaksInRange = mzs.Count(mz => mz >= minMz && mz <= maxMz);
+            Assert.That(peaksInRange, Is.LessThan(mzs.Length));
+
+            // Same scan top and bottom: the two raw spectra should match
+            var mirrorPlotView = new OxyPlot.Wpf.PlotView();
+            _ = new MirrorSpectrumMatchPlot(mirrorPlotView, psm, scan, psm.MatchedIons, psm, scan, psm.MatchedIons);
+
+            var invertedSeries = mirrorPlotView.Model.Series
+                .OfType<OxyPlot.Series.LineSeries>()
+                .Single(s => s.Points.Count > 2 && s.Points.Any(p => p.Y < 0));
+            var bottomPeakMzs = invertedSeries.Points.Where(p => p.Y < 0).Select(p => p.X).ToList();
+
+            Assert.That(bottomPeakMzs, Has.Count.EqualTo(peaksInRange));
+            Assert.That(bottomPeakMzs.All(mz => mz >= minMz && mz <= maxMz), Is.True,
+                "Bottom raw spectrum must use the same m/z limits as the top spectrum.");
         }
 
         [Test]

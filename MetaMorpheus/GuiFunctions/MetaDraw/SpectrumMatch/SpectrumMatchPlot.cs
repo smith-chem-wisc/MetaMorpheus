@@ -525,6 +525,9 @@ namespace GuiFunctions
             for (int i = 0; i < xArray.Length; i++)
             {
                 double mz = xArray[i];
+                // Same m/z limits DrawSpectrum applies to the top spectrum
+                if (mz < MetaDrawSettings.MinMzToPlot || mz > MetaDrawSettings.MaxMzToPlot)
+                    continue;
                 double intensity = -yArray[i];
                 invertedSeries.Points.Add(new DataPoint(mz - 0.0001, 0));
                 invertedSeries.Points.Add(new DataPoint(mz, intensity));
