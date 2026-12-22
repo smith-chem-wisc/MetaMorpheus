@@ -44,8 +44,8 @@ namespace TaskLayer;
 /// says so.</item>
 /// <item>It takes one library; two or more are refused, as is a library with no decoys.</item>
 /// <item>Each run is searched with its own settings, the toml beside it, over the task's. Runs digested or fragmented
-/// differently are each searched against a library predicted for them, with their own precursor and peptide FDR, as DDA's is
-/// per protease; protein groups are inferred once, from every run.</item>
+/// differently are each searched against a library predicted for them. The global precursor and peptide q-values are made once per
+/// protease, over all of its runs, as in DDA; protein groups are inferred once, from every run.</item>
 /// </list>
 /// </summary>
 public class DiaLibrarySearchTask : MetaMorpheusTask

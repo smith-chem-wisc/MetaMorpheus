@@ -17,7 +17,7 @@ namespace EngineLayer.DiaLibrarySearch;
 
 /// <summary>Protein groups inferred from one DIA run's peptides, and the spectral matches they were inferred from.</summary>
 /// <param name="ProteinGroups">MetaMorpheus's scored protein groups, with its protein q-values, best first.</param>
-/// <param name="SpectralMatches">One per mapped peptide, in the order of the peptides given.</param>
+/// <param name="SpectralMatches">One per mapped peptide and protease, in the order of the peptides given.</param>
 /// <param name="UnmappedPeptides">Peptides no protein of their own kind (target or decoy) yields; not used as evidence.</param>
 /// <param name="UnmappedTargets">
 /// The targets among <paramref name="UnmappedPeptides"/>. Decoys can map by the library's accessions where their targets
@@ -155,6 +155,10 @@ public static class DiaProteinInference
                     .OfType<string>().ToHashSet());
             matches.AddRange(BuildSpectralMatches(set, index, decoys, shift, ref unmapped, ref unmappedTargets));
         }
+        // A peptide that several sets of one protease hold is one match, its best, as it is when those runs share a set; parsimony
+        // weighs another protease's apart
+        matches = matches.GroupBy(m => (m.FullSequence, m.IsDecoy, m.BestMatchingBioPolymersWithSetMods.First().SpecificBioPolymer.DigestionParams.DigestionAgent))
+            .Select(peptide => peptide.MaxBy(m => m.Score)!).ToList();
         if (placement is not null)
         {
             return InferFromLibrary(placement, matches, commonParameters, unmapped, unmappedTargets);
