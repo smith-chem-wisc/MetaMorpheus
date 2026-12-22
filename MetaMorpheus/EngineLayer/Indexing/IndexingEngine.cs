@@ -403,10 +403,15 @@ namespace EngineLayer.Indexing
                 }
             });
 
-            // a protein not reached before a cancellation has no peptides
-            foreach (var proteinPeptides in peptidesPerProtein.Where(p => p != null))
+            // After a cancellation the index is left empty, not built from the proteins digested before it: an index of part of the
+            // database is of use to no one, and the sort and the fragment index below are the costly part. The task does not cache
+            // it either (GenerateIndexes). Without a cancellation, every protein has its slot.
+            if (!GlobalVariables.StopLoops)
             {
-                peptides.AddRange(proteinPeptides);
+                foreach (var proteinPeptides in peptidesPerProtein)
+                {
+                    peptides.AddRange(proteinPeptides);
+                }
             }
 
             // sort peptides by mass

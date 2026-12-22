@@ -64,6 +64,49 @@ namespace Test
         }
 
         /// <summary>
+        /// An index built after a cancellation is not cached. It holds none of the database (or, before, the part digested before
+        /// the cancellation), and a cache folder for it would match these settings, so every later run would read it back as the
+        /// whole database. Round two of a crosslink search, which keeps its index beside round one's, builds it without a cache.
+        /// </summary>
+        [Test]
+        public static void AnIndexBuiltAfterACancellationIsNotCached([Values(false, true)] bool writeCacheInBackground)
+        {
+            var (folder, databases, proteins) = NewDatabaseFolder();
+            try
+            {
+                List<IBioPolymerWithSetMods> peptides = null;
+                FragmentIndex fragments = null, secondFragments = null;
+                List<int>[] precursors = null;
+                var task = new IndexProbeTask();
+                GlobalVariables.StopLoops = true;
+                try
+                {
+                    task.GenerateIndexes(MakeEngine(proteins, databases, false), databases, ref peptides, ref fragments, ref precursors, proteins,
+                        "cancelled", writeCacheInBackground);
+                    task.GenerateSecondIndexes(MakeEngine(proteins, databases, false), MakeEngine(proteins, databases, false), databases,
+                        ref secondFragments, proteins, "cancelled");
+                }
+                finally
+                {
+                    GlobalVariables.StopLoops = false;
+                }
+
+                Assert.That(peptides, Is.Empty);
+                Assert.That(secondFragments, Is.Not.Null);
+                Assert.That(Directory.GetDirectories(Path.Combine(folder, "DatabaseIndex")), Is.Empty, "no cache folder");
+
+                List<IBioPolymerWithSetMods> uncancelled = null;
+                new IndexProbeTask().GenerateIndexes(MakeEngine(proteins, databases, false), databases, ref uncancelled, ref fragments, ref precursors,
+                    proteins, "uncancelled");
+                Assert.That(uncancelled, Is.Not.Empty, "the next run builds the whole index");
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
+        }
+
+        /// <summary>
         /// The same database indexed twice, once writing on the calling thread and once in the background: every cache file is
         /// byte for byte the same, for a fragment-only index and for one with a precursor index.
         /// </summary>

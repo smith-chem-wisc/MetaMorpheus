@@ -2427,6 +2427,14 @@ namespace TaskLayer
                 fragmentIndex = indexResults.FragmentIndex;
                 precursorIndex = indexResults.PrecursorIndex;
 
+                // An index built after a cancellation holds none of the database. Cached, it would match these settings, and every
+                // later run would read it back as the whole database and search nothing. The folder holds only the params so far.
+                if (GlobalVariables.StopLoops)
+                {
+                    Directory.Delete(output_folderForIndices, true);
+                    return;
+                }
+
                 // the write may outlive this call, and a ref parameter cannot be captured
                 List<IBioPolymerWithSetMods> peptidesToWrite = peptideIndex;
                 FragmentIndex fragmentsToWrite = fragmentIndex;
@@ -2671,6 +2679,12 @@ namespace TaskLayer
             FinishWritingIndexCache();
 
             string pathToFolderWithIndices = GetExistingFolderWithIndices(indexEngine, dbFilenameList);
+            // after a cancellation the first index was not cached, so there is no folder to keep this one beside
+            if (pathToFolderWithIndices == null)
+            {
+                secondFragmentIndex = ((IndexingResults)secondIndexEngine.Run()).FragmentIndex;
+                return;
+            }
             if (!File.Exists(Path.Combine(pathToFolderWithIndices, SecondFragmentIndexFileName))) //if no indexes exist
             {
                 Status("Writing params...", new List<string> { taskId });
