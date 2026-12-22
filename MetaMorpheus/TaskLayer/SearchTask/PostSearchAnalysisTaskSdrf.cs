@@ -229,12 +229,13 @@ namespace TaskLayer
                                      BuildAssay(rawFilePath, common, tmtFile.TechnicalReplicate, tmtFile.Fraction),
                                      isobaricSourceNames))
                         {
-                            string channel = ChannelOf(tagType.Value, row.Sample.Label?.Name);
+                            string label = row.Sample.Label?.Name;
+                            string channel = ChannelOf(tagType.Value, label);
                             if (inputSdrf is null)
                                 yield return row;
                             else if (channel is not null && emptyWithoutRow.Contains(channel))
                             {
-                                emptyChannelsWritten.Add($"{row.Sample.Label.Name} (plex {tmtFile.Plex})");
+                                emptyChannelsWritten.Add($"{label} (plex {tmtFile.Plex})");
                                 string name = EmptyChannelSourceName(inputSdrf, row.Sample.SourceName,
                                     isobaricSourceNames.Values, emptyChannelNames);
                                 yield return row with
