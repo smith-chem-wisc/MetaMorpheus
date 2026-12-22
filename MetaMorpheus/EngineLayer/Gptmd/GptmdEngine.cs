@@ -567,6 +567,8 @@ namespace EngineLayer.Gptmd
                 // to suggest that it is at a postion other than that in the database. could be presence of frag for unmodified or presence of frag with modified at alternative location.
                 if (psm.MatchesCandidateMass(peptideMass + (double)Mod.MonoisotopicMass, precursorTolerance, commonParameters))
                     yield return Mod;
+                // Motifs are compared by reference, so this is reached only when the peptide already carries this very modification: a variable
+                // one that is also in the GPTMD list. The precursor then matches the peptide as it is, and this is what gets its site written.
                 foreach (var modOnPsm in peptideWithSetModifications.AllModsOneIsNterminus.Values.Where(b => b.ValidModification == true))
                     if (modOnPsm.Target.Equals(Mod.Target))
                     {
