@@ -1159,7 +1159,7 @@
                                                              ToolTip="Deep-learning retention time predictor. More accurate but noticeably slower." Grid.ColumnSpan="2" />
                                                 <RadioButton x:Name="ChronologerPtmRadioButton" Grid.Column="2" HorizontalAlignment="Center"
                                                              GroupName="RTPredictorType" Content="Chronologer PTM"
-                                                             ToolTip="Chronologer fine-tuned on modified peptides, with tokens for modifications the published weights drop (deamidation, carbamylation, hydroxylation, citrullination, TMTpro)." />
+                                                             ToolTip="Chronologer fine-tuned on modified peptides, with tokens for modifications the published weights drop (deamidation, carbamylation, hydroxylation, citrullination, TMTpro). PEP calibrates its retention times per file with each peptide's sensitivity to the gradient (its steepness)." />
                                                 <RadioButton x:Name="SSRCalcRadioButton" Grid.Column="3" HorizontalAlignment="Center"
                                                              GroupName="RTPredictorType" Content="SSRCalc"
                                                              ToolTip="Classic hydrophobicity-based retention time calculator. Much faster, slightly less accurate." />
