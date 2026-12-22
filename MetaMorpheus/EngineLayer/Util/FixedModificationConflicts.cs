@@ -39,8 +39,12 @@ namespace EngineLayer
                         continue;
                     }
 
+                    // a still later one that fits only some of these places is used there instead, as its own message says
+                    var takenByLaterOnes = rivals.Skip(j + 1).Select(later => SharedMotif(motif, later.Target.Motif)).Where(place => place != null).Distinct().ToList();
+                    string exceptAt = takenByLaterOnes.Count > 0 ? ", except at " + string.Join(" and ", takenByLaterOnes) : "";
+
                     messages.Add(mod.LocationRestriction == "Anywhere."
-                        ? $"Fixed modification {Name(mod)} will not be applied to {motif}. {Name(winner)} will be used there instead, because a residue can carry only one fixed modification. Remove the one your sample does not have or, if a residue carries both, replace them with one custom modification of their combined mass."
+                        ? $"Fixed modification {Name(mod)} will not be applied to {motif}. {Name(winner)} will be used there instead{exceptAt}, because a residue can carry only one fixed modification. Remove the one your sample does not have or, if a residue carries both, replace them with one custom modification of their combined mass."
                         // which one is used depends on whether the peptide is at the end of its protein, so neither is named as the one
                         : $"Fixed modifications {Name(mod)} and {Name(winner)} fit the same terminus ({mod.LocationRestriction.TrimEnd('.')}). Only one of them will be applied, because a terminus can carry only one fixed modification. Remove the one your sample does not have or, if a terminus carries both, replace them with one custom modification of their combined mass.");
                 }
