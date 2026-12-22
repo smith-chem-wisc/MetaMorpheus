@@ -43,6 +43,8 @@ namespace Test
         {
             GlobalVariables.GlobalSettings = GlobalSettingsBeforeTest;
             LocalModelWeights.FolderForTests = null;
+            LocalModelWeights.PublishedForTests = null;
+            LocalModelWeights.HandlerForTests = null;
 
             if (Directory.Exists(ScratchDataDirectory))
             {
@@ -2305,6 +2307,62 @@ namespace Test
         }
 
         /// <summary>
+        /// Through the real entry point: the flag on its own fetches the weights and succeeds, and given again it
+        /// finds them and asks Zenodo for nothing.
+        /// </summary>
+        [Test]
+        [NonParallelizable]
+        public static void TestDownloadPredictionWeightsFetchesOnceThroughMain()
+        {
+            LocalModelWeights.FolderForTests = ScratchDataDirectory;
+            var zenodo = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.OK, LocalModelWeightsTests.Publish(64));
+            LocalModelWeights.HandlerForTests = zenodo;
+
+            Assert.That(Program.Main(new[] { "--downloadPredictionWeights" }), Is.EqualTo(0));
+            Assert.That(File.Exists(LocalModelWeights.FilePath), Is.True);
+
+            Assert.That(Program.Main(new[] { "--downloadPredictionWeights" }), Is.EqualTo(0));
+            Assert.That(zenodo.Requests, Is.EqualTo(1), "weights already here are not fetched again");
+        }
+
+        /// <summary>
+        /// A download that fails is reported and stops with an error code, rather than ending the program on an
+        /// unhandled exception.
+        /// </summary>
+        [Test]
+        [NonParallelizable]
+        public static void TestDownloadPredictionWeightsFailureIsAnErrorCodeNotACrash()
+        {
+            LocalModelWeights.FolderForTests = ScratchDataDirectory;
+            LocalModelWeights.HandlerForTests = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.Forbidden, Array.Empty<byte>());
+
+            Assert.That(Program.Main(new[] { "--downloadPredictionWeights" }), Is.EqualTo(2));
+        }
+
+        /// <summary>Alongside a run the weights are fetched and the run goes on.</summary>
+        [Test]
+        public static void TestDownloadPredictionWeightsContinuesIntoARunWhenOneWasGiven()
+        {
+            LocalModelWeights.FolderForTests = ScratchDataDirectory;
+            LocalModelWeights.HandlerForTests = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.OK, LocalModelWeightsTests.Publish(64));
+            var settings = new CommandLineSettings
+            {
+                DownloadPredictionWeights = true,
+                Verbosity = CommandLineSettings.VerbosityType.none,
+                _tasks = new[] { Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\Task1-SearchTaskconfig.toml") },
+                _databases = new[] { Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\gapdh.fasta") },
+                _spectra = new[] { Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\SpectralLibrarySearch\SmallCalibratible_Yeast.mzML") },
+                OutputFolder = ScratchDataDirectory
+            };
+            settings.ValidateCommandLineSettings();
+            var output = new StringWriter();
+
+            Assert.That(Program.FetchPredictionWeights(settings, output), Is.False, "there is a run to continue into");
+            Assert.That(File.Exists(LocalModelWeights.FilePath), Is.True);
+            Assert.That(output.ToString(), Is.Empty, "verbosity none");
+        }
+
+        /// <summary>
         /// The flag is a setup step on its own, so the settings validation must not hold it to the requirements of a
         /// run - exactly as --acceptThermoLicence is not.
         /// </summary>
@@ -2326,6 +2384,21 @@ namespace Test
             {
                 DownloadPredictionWeights = true,
                 AuditSdrf = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\gapdh.fasta")
+            };
+
+            var thrown = Assert.Throws<MetaMorpheusException>(() => settings.ValidateCommandLineSettings());
+
+            Assert.That(thrown.Message, Does.Contain("--downloadPredictionWeights"));
+        }
+
+        /// <summary>The same for --sdrfDesign, which also runs on its own.</summary>
+        [Test]
+        public static void TestDownloadPredictionWeightsCannotBeGivenWithAnSdrfDesign()
+        {
+            var settings = new CommandLineSettings
+            {
+                DownloadPredictionWeights = true,
+                SdrfDesign = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\gapdh.fasta")
             };
 
             var thrown = Assert.Throws<MetaMorpheusException>(() => settings.ValidateCommandLineSettings());

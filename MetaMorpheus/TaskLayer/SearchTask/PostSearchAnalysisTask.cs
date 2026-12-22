@@ -318,17 +318,20 @@ namespace TaskLayer
         }
 
         /// <summary>
-        /// What the predicted-angle step did, for results.txt. With the flag on, q-values depend on whether
-        /// Koina answered, so two runs of the same data can differ; this is the record that explains why.
+        /// What the predicted-angle step did, for results.txt. With the flag on, q-values depend on which model
+        /// predicted and, for Koina's, on whether it answered, so two runs of the same data can differ; this is the
+        /// record that explains why.
         /// </summary>
         private sealed class PredictionReport
         {
             public string Model;
+            /// <summary>Where the model ran.</summary>
+            public string Source = $"at {HTTP.ModelsURL}";
             public int Considered, FromLibrary, Requested, Predicted, Rejected, Scored;
             public string Failure;
 
             public override string ToString() =>
-                $"Predicted spectral angles: model {Model ?? "none called"} at {HTTP.ModelsURL}; "
+                $"Predicted spectral angles: model {Model ?? "none called"} {Source}; "
                 + $"{Considered} spectral matches without an angle, {FromLibrary} spectral library entries available; "
                 + $"{Requested} peptide/charge pairs requested, {Predicted} predicted, {Rejected} rejected by the model"
                 + (Failure == null ? "" : $", request failed ({Failure})")
@@ -448,7 +451,10 @@ namespace TaskLayer
                 FragmentIonMappingMode = FragmentIonMappingMode.MapToInputFullSequence,
             };
             _predictionReport.Model = model.ModelName;
-            model.Predict(inputs);
+            _predictionReport.Source = $"on this computer, weights https://doi.org/{LocalModelWeights.VersionDoi}";
+            // This model needs the fragmentation type, which Prosit 2020 does not take, and refuses an input without it.
+            // Always HCD, as Koina's is: the warning for a CID search says so.
+            model.Predict(inputs.Select(i => i with { FragmentationType = nameof(DissociationType.HCD) }).ToList());
             return LibrarySpectraFrom(model);
         }
 

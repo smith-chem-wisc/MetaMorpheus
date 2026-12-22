@@ -52,8 +52,18 @@ namespace EngineLayer
         /// </summary>
         private const string UserAgent = "MetaMorpheus";
 
-        private const long ExpectedBytes = 14_446_878;
-        private const string ExpectedSha256 = "b9ef2cd74d1aa24d9fd159ae9fe7ac8eb89a4db472c6f122b3a8e68d2a025a44";
+        private static long ExpectedBytes => PublishedForTests?.Bytes ?? 14_446_878;
+        private static string ExpectedSha256 => PublishedForTests?.Sha256
+            ?? "b9ef2cd74d1aa24d9fd159ae9fe7ac8eb89a4db472c6f122b3a8e68d2a025a44";
+
+        /// <summary>
+        /// Set by tests to stand a made-up file in for the published one, which is not redistributed with this
+        /// repository. Null in production.
+        /// </summary>
+        internal static (long Bytes, string Sha256)? PublishedForTests { get; set; }
+
+        /// <summary>Set by tests to answer in Zenodo's place, so they never use the network. Null in production.</summary>
+        internal static HttpMessageHandler HandlerForTests { get; set; }
 
         /// <summary>Where the weights are kept: per user, so a new build of MetaMorpheus finds the ones already fetched.</summary>
         public static string Folder => FolderForTests ?? Path.Combine(
@@ -127,8 +137,7 @@ namespace EngineLayer
         /// <exception cref="OperationCanceledException">The caller cancelled.</exception>
         public static string Download(Action<long, long> report = null, CancellationToken cancellationToken = default)
         {
-            using var client = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-            Identify(client);
+            using var client = NewClient(Timeout.InfiniteTimeSpan);
             return Download(client, report, cancellationToken);
         }
 
@@ -198,14 +207,14 @@ namespace EngineLayer
         /// <summary>
         /// The version of the weights published since this build was pinned, as "1.1 (2027-03-04)", or null when this
         /// build has the newest or when Zenodo could not be asked. One small request: the record's metadata, not the
-        /// file. Never throws, because a search must not fail over a version check.
+        /// file, and given up on after five seconds, since a search waits for it. Never throws, because a search must
+        /// not fail over a version check.
         /// </summary>
         public static string NewerVersionOnZenodo(CancellationToken cancellationToken = default)
         {
             try
             {
-                using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-                Identify(client);
+                using var client = NewClient(TimeSpan.FromSeconds(5));
                 using var response = client.Send(
                     new HttpRequestMessage(HttpMethod.Get, $"https://zenodo.org/api/records/{RecordId}/versions/latest"),
                     cancellationToken);
@@ -231,6 +240,14 @@ namespace EngineLayer
             {
                 return null; // offline, blocked, or Zenodo changed shape: not something a search reports
             }
+        }
+
+        private static HttpClient NewClient(TimeSpan timeout)
+        {
+            var client = HandlerForTests == null ? new HttpClient() : new HttpClient(HandlerForTests, disposeHandler: false);
+            client.Timeout = timeout;
+            Identify(client);
+            return client;
         }
 
         /// <summary>Names this program to Zenodo; see <see cref="UserAgent"/>.</summary>
@@ -281,10 +298,7 @@ namespace EngineLayer
                     File.Delete(path);
                 }
             }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
             }
         }

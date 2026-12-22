@@ -158,8 +158,21 @@ namespace MetaMorpheusCommandLine
 
             // The weights predicted spectral angles need are published separately and are not shipped with
             // MetaMorpheus, so fetching them is an affirmative step the user takes once, like the licence above.
-            if (FetchPredictionWeights(settings, Console.Out))
+            try
             {
+                if (FetchPredictionWeights(settings, Console.Out))
+                {
+                    return errorCode;
+                }
+            }
+            catch (MetaMorpheusException e)
+            {
+                if (settings.Verbosity != CommandLineSettings.VerbosityType.none)
+                {
+                    Console.WriteLine("The prediction weights could not be downloaded:" + Environment.NewLine + e.Message);
+                }
+                errorCode = 2;
+
                 return errorCode;
             }
 
@@ -799,18 +812,11 @@ namespace MetaMorpheusCommandLine
         }
 
         /// <summary>
-        /// Carries out --acceptThermoLicence: prints the licence, records the agreement, and reports
-        /// whether this was the flag on its own, in which case the caller has no run to continue into.
-        /// Does nothing and reports false when the flag was not given.
-        /// The data directory and the output writer are parameters rather than reached for through
-        /// Console and GlobalVariables so that this can be exercised directly, Run() being private.
-        /// </summary>
-        /// <summary>
         /// Carries out --downloadPredictionWeights: fetches the weights unless the right ones are already on this
         /// computer, and reports whether this was the flag on its own, in which case the caller has no run to continue
         /// into. Does nothing and reports false when the flag was not given.
         /// The output writer is a parameter rather than reached for through Console so that this can be exercised
-        /// directly, Run() being private - as for AgreeToThermoLicence above. What happens when the download itself
+        /// directly, Run() being private - as for AgreeToThermoLicence below. What happens when the download itself
         /// goes wrong is LocalModelWeights' own contract, and is tested there over a supplied client.
         /// </summary>
         public static bool FetchPredictionWeights(CommandLineSettings settings, TextWriter output)
@@ -836,7 +842,7 @@ namespace MetaMorpheusCommandLine
                         + $"to {LocalModelWeights.FilePath}");
                 }
 
-                // A failure here throws MetaMorpheusException, which Run()'s caller reports like any other settings
+                // A failure here throws MetaMorpheusException, which Run() reports like any other settings
                 // problem: nothing has been searched yet, so there is no half-finished output to protect. A run given
                 // alongside the flag is stopped by it, which is the point: better than searching for an hour and
                 // finding at the end that the angles could not be computed.
@@ -852,6 +858,13 @@ namespace MetaMorpheusCommandLine
             return settings.Tasks.Count + settings.Databases.Count + settings.Spectra.Count == 0;
         }
 
+        /// <summary>
+        /// Carries out --acceptThermoLicence: prints the licence, records the agreement, and reports
+        /// whether this was the flag on its own, in which case the caller has no run to continue into.
+        /// Does nothing and reports false when the flag was not given.
+        /// The data directory and the output writer are parameters rather than reached for through
+        /// Console and GlobalVariables so that this can be exercised directly, Run() being private.
+        /// </summary>
         public static bool AgreeToThermoLicence(CommandLineSettings settings, string dataDirectory, TextWriter output)
         {
             if (!settings.AcceptThermoLicence)
