@@ -1110,6 +1110,17 @@ namespace Test
         }
 
         [Test]
+        public static void FdrAnalysisEngine_GetRequestedRTPredictorName_ReadsTheFirstFileAndToleratesNone()
+        {
+            var first = ("a.mzML", new CommonParameters(rtPredictorName: RTPredictorNames.SSRCalc));
+            var second = ("b.mzML", new CommonParameters(rtPredictorName: RTPredictorNames.Chronologer));
+
+            Assert.That(FdrAnalysisEngine.GetRequestedRTPredictorName([first, second]), Is.EqualTo(RTPredictorNames.SSRCalc));
+            Assert.That(FdrAnalysisEngine.GetRequestedRTPredictorName([("a.mzML", null), second]), Is.Null);
+            Assert.That(FdrAnalysisEngine.GetRequestedRTPredictorName([]), Is.Null);
+        }
+
+        [Test]
         public static void FdrAnalysisEngine_GetRTPredictor_UnknownName_ReturnsNull()
         {
             // GetRTPredictor's switch falls through to `_ => null` when RTPredictorName
