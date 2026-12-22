@@ -8,6 +8,9 @@ using MassSpectrometry;
 using Omics.Modifications;
 using System.Linq;
 using EngineLayer.FdrAnalysis;
+using Nett;
+using System.IO;
+using TaskLayer;
 
 namespace Test;
 
@@ -361,6 +364,57 @@ public class GptmdFilterTests
         var ions = new List<MatchedFragmentIon> { CreateIon(terminus, fragmentNumber, residuePosition) };
 
         Assert.That(new DualDirectionalIonCoverageFilter().Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, ions, site, 7, DummyMod()), Is.EqualTo(passes));
+    }
+
+    private static Modification NamedMod(string type, string idWithMotif) =>
+        new(_originalId: idWithMotif, _modificationType: type, _locationRestriction: "Anywhere.", _monoisotopicMass: 1);
+
+    [Test]
+    public void GptmdFilterModifications_LimitedFilter_PassesEveryOtherModification()
+    {
+        var improvedScore = new ImprovedScoreFilter();
+        var parameters = new GptmdParameters { GptmdFilters = [improvedScore, new FlankingIonCoverageFilter()] };
+        parameters.GptmdFilterModifications["FlankingIonCoverageFilter"] = [("Common Biological", "Citrullination on R")];
+
+        var applied = parameters.GetFiltersAsApplied();
+
+        // With no matched ion, Flanking fails every modification it judges
+        Assert.That(applied[0], Is.SameAs(improvedScore));
+        Assert.That(applied[1].Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, [], 3, 7, NamedMod("Common Biological", "Citrullination on R")), Is.False);
+        Assert.That(applied[1].Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, [], 3, 7, NamedMod("Common Biological", "Hydroxylation on P")), Is.True);
+    }
+
+    [TestCase(false, TestName = "GptmdFilterModifications_FilterNotNamed_JudgesEveryModification")]
+    [TestCase(true, TestName = "GptmdFilterModifications_FilterNamedWithNoModifications_JudgesEveryModification")]
+    public void GptmdFilterModifications_ByDefault_FilterJudgesEveryModification(bool namedWithNoModifications)
+    {
+        var flanking = new FlankingIonCoverageFilter();
+        var parameters = new GptmdParameters { GptmdFilters = [flanking] };
+        if (namedWithNoModifications)
+            parameters.GptmdFilterModifications["FlankingIonCoverageFilter"] = [];
+
+        Assert.That(parameters.GetFiltersAsApplied().Single(), Is.SameAs(flanking));
+    }
+
+    [Test]
+    public void GptmdFilterModifications_SurviveWritingAndReadingTheTaskFile()
+    {
+        var task = new GptmdTask();
+        task.GptmdParameters.GptmdFilters = [new ImprovedScoreFilter(), new FlankingIonCoverageFilter()];
+        List<(string, string)> limitedTo = [("Common Biological", "Citrullination on R"), ("Common Biological", "Hydroxylation on P")];
+        task.GptmdParameters.GptmdFilterModifications["FlankingIonCoverageFilter"] = limitedTo;
+        string path = Path.Combine(TestContext.CurrentContext.TestDirectory, "GptmdFilterModifications.toml");
+
+        Toml.WriteFile(task, path, MetaMorpheusTask.tomlConfig);
+        var loaded = Toml.ReadFile<GptmdTask>(path, MetaMorpheusTask.tomlConfig);
+        File.Delete(path);
+
+        Assert.That(loaded.GptmdParameters.GptmdFilterModifications.Keys, Is.EquivalentTo(new[] { "FlankingIonCoverageFilter" }));
+        Assert.That(loaded.GptmdParameters.GptmdFilterModifications["FlankingIonCoverageFilter"], Is.EqualTo(limitedTo));
+
+        // a task file written before the setting existed limits no filter
+        var older = Toml.ReadFile<GptmdTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\ModificationAnalysis\GPTMDTaskconfig.toml"), MetaMorpheusTask.tomlConfig);
+        Assert.That(older.GptmdParameters.GptmdFilterModifications, Is.Empty);
     }
 
     [Test]
