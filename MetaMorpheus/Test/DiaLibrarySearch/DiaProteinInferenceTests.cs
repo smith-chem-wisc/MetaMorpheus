@@ -370,6 +370,35 @@ public class DiaProteinInferenceTests
         Assert.That(result.SpectralMatches.Select(m => (m.FullFilePath, m.Score)), Is.EquivalentTo(new[] { ("trypsin.raw", 1.0), ("trypsin.raw", 6.0), ("gluC.raw", 8.0), ("gluC.raw", 7.0) }));
     }
 
+    /// <summary>
+    /// A peptide scored in two groups of runs of one protease is one spectral match, its best, so its protein's count of them
+    /// is what the same runs give in one group. Another protease's is evidence of its own, as parsimony takes it, and a decoy
+    /// of the same sequence takes no target's place.
+    /// </summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public void APeptideOfTwoSetsOfOneProteaseIsCountedOnce(bool fromLibrary)
+    {
+        static CommonParameters By(string protease, int missedCleavages) => new(digestionParams: new DigestionParams(protease, maxMissedCleavages: missedCleavages, minPeptideLength: 5));
+        DiaPeptideSet Set(string run, CommonParameters settings, params DiaPeptideMatch[] peptides) => fromLibrary
+            ? new(peptides, settings, run, LibraryProteins: peptides.Select(p => new LibraryPeptideProteins(p.FullSequence, p.IsDecoy, ["A"])).ToList())
+            : new(peptides, settings, run, _ => ["DECOY_A"]);
+
+        var result = DiaProteinInference.Infer(
+        [
+            Set("plain.raw", By("trypsin", 2), Peptide("EEEEER", 0.001, score: 2), Peptide("EEEEER", 0.001, score: 9, isDecoy: true)),
+            Set("noMissed.raw", By("trypsin", 0), Peptide("EEEEER", 0.001, score: 5), Peptide("LLLLLK", 0.001, score: 4)),
+            Set("again.raw", By("trypsin", 1), Peptide("EEEEER", 0.001, score: 3)),
+            Set("lysC.raw", By("Lys-C|P", 2), Peptide("EEEEER", 0.001, score: 1)),
+        ], Targets, Parameters, [], []);
+
+        Assert.That(result.SpectralMatches.Select(m => (m.FullFilePath, m.FullSequence, m.Score, m.IsDecoy)), Is.EquivalentTo(new[]
+        {
+            ("plain.raw", "EEEEER", 9.0, true), ("noMissed.raw", "EEEEER", 5.0, false), ("noMissed.raw", "LLLLLK", 4.0, false), ("lysC.raw", "EEEEER", 1.0, false),
+        }));
+        Assert.That(result.ProteinGroups.Single(g => g.ProteinGroupName == "A").AllPsmsBelowOnePercentFDR, Has.Count.EqualTo(3));
+    }
+
     /// <summary>Groups fixed from the library take every set's library entries, and each set's peptides keep its own digestion.</summary>
     [Test]
     public void GroupsFixedFromTwoLibrariesHoldBothDigestionsPeptides()
