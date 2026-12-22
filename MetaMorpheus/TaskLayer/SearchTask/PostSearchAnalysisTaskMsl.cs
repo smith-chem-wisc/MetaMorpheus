@@ -498,7 +498,7 @@ namespace TaskLayer
                     if (notCalibrated.Count > 0)
                         text.Append(" (not: " + string.Join(", ", notCalibrated.Select(r => $"{r.RunName}, {r.Gate}")) + ")");
                     text.Append($"; {Times.Filled + Times.FilledChallenged} filled, {Times.Confirmed} confirmed, {Times.Challenged} challenged, " +
-                        $"{Times.ReplacedSecondStrike + Times.ReplacedAndStruckAgain + Times.ReplacedTiebreak} replaced" +
+                        $"{Times.ReplacedSecondStrike + Times.ReplacedTiebreak} replaced" +
                         (Times.OnlyConfirmations ? "; this search disagreed with the library too often, so it only confirmed times" : "") + ".");
                     if (notCalibrated.Count < Times.Runs.Count)
                         text.Append(" Do not update this library with the same files again: it does not record them, and their times would confirm themselves.");

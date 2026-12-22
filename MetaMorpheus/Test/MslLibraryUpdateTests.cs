@@ -320,6 +320,38 @@ namespace Test
             Assert.That(confirmed.RetentionTime, Is.LessThan(stored), "the mean of the two");
         }
 
+        /// <summary>
+        /// A stored time its prediction disputed is replaced by this search's, which the prediction disputes too.
+        /// mzLib counts it in ReplacedSecondStrike and, of those, in ReplacedAndStruckAgain: it is one replacement.
+        /// </summary>
+        [Test]
+        public void AReplacedTime_ThePredictionDisputesAgain_IsCountedOnce()
+        {
+            var (sequence, irt) = Peptides[75];
+            string path = WriteLibrary();
+            List<MslLibraryEntry> entries;
+            using (var library = MslLibrary.Load(path))
+                entries = library.GetAllEntries().ToList();
+            var disputed = Entry(sequence, 4, irt + 40, MslFormat.RetentionTimeStatus.Challenged);
+            disputed.RtStruckByPrediction = true;
+            entries.Add(disputed);
+            // Times this search agrees with: if too many shared times disagreed, mzLib would replace none
+            entries.AddRange(Peptides.Skip(100).Take(30).Select(p => Entry(p.Sequence, 4, p.Irt, MslFormat.RetentionTimeStatus.ObservedOnce)));
+            string withDisputed = Path.Combine(_folder, "disputed.msl");
+            MslLibrary.Save(withDisputed, entries);
+
+            var task = TaskUpdating(withDisputed, sequences =>
+                sequences.Select(s => s == sequence ? irt - 40 : PredictedIrt(s)).ToArray());
+            task.UpdateSpectralLibrary();
+
+            using var written = MslLibrary.Load(Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single());
+            var replaced = written.GetAllEntries().Single(e => e.FullSequence == sequence);
+            Assert.That(replaced.RetentionTime, Is.EqualTo(irt).Within(2), "this search's time");
+            Assert.That(replaced.RtStatus, Is.EqualTo(MslFormat.RetentionTimeStatus.Challenged));
+            Assert.That(replaced.RtStruckByPrediction, Is.True, "struck again");
+            Assert.That(task.Parameters.SearchTaskResults.ToString(), Does.Contain("30 confirmed, 0 challenged, 1 replaced"));
+        }
+
         /// <summary>A library whose times follow no one scale has none to convert to: it keeps its times and is given none.</summary>
         [TestCase("reversed", "follow no single iRT scale")]
         [TestCase("two scales", "follow no single iRT scale")]
