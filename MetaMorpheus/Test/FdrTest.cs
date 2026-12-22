@@ -1201,6 +1201,23 @@ namespace Test
         }
 
         [Test]
+        [NonParallelizable] // reads the process-wide Chronologer statics that other tests override
+        public static void FdrAnalysisEngine_GetRTPredictor_Chronologer_IsThePublishedModelOnATmtLabelledSearchToo()
+        {
+            // ChronologerPtm is opt-in: a search that names Chronologer gets the published model, whatever its labels
+            var method = typeof(FdrAnalysisEngine).GetMethod("GetRTPredictor",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            var tmt = new CommonParameters(rtPredictorName: RTPredictorNames.Chronologer,
+                listOfModsFixed: new List<(string, string)> { ("Multiplex Label", "TMT10 on K") });
+
+            var predictor = method.Invoke(null, new object[] { "standard",
+                new List<(string fileName, CommonParameters fileSpecificParameters)> { ("dummy.mzML", tmt) } });
+
+            Assert.That(predictor, Is.SameAs(FdrAnalysisEngine.GetChronologer()));
+            Assert.That(predictor, Is.Not.SameAs(FdrAnalysisEngine.GetChronologerPtm()));
+        }
+
+        [Test]
         [NonParallelizable] // mutates the process-wide Chronologer statics
         public static void FdrAnalysisEngine_GetRTPredictor_ChronologerPtm_NativeLibrariesMissing_ReturnsNull_DoesNotThrow()
         {

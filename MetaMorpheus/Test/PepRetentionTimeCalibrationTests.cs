@@ -208,10 +208,11 @@ namespace Test
         [NonParallelizable] // mutates the process-wide Chronologer statics
         public static void ChronologerPtmSearchesCalibrateWithTheSteepnessModelAndOthersDoNot()
         {
-            string Metrics(string rtPredictorName)
+            string Metrics(string rtPredictorName, IEnumerable<(string, string)> fixedModifications = null)
             {
                 var (psms, fsp) = PrewarmedRetentionTimePredictorTest.SearchForPep("HPLC");
-                var parameters = new CommonParameters(digestionParams: new DigestionParams(), rtPredictorName: rtPredictorName);
+                var parameters = new CommonParameters(digestionParams: new DigestionParams(), rtPredictorName: rtPredictorName,
+                    listOfModsFixed: fixedModifications);
                 fsp = fsp.Select(f => (f.fileName, parameters)).ToList();
                 var results = new FdrAnalysisResults(new FdrAnalysisEngine(psms, 1, parameters, fsp, new List<string>()), "PSM");
                 FdrAnalysisEngine.Compute_PEPValue(results, psms, fsp, PrewarmedRetentionTimePredictorTest.PepOutputFolder());
@@ -220,6 +221,8 @@ namespace Test
 
             Assert.That(Metrics(RTPredictorNames.ChronologerPtm), Does.Contain("steepness covariates in 1 of 1 files"));
             Assert.That(Metrics(RTPredictorNames.Chronologer), Does.Not.Contain("steepness covariates"));
+            Assert.That(Metrics(RTPredictorNames.Chronologer, new List<(string, string)> { ("Multiplex Label", "TMT10 on K") }),
+                Does.Not.Contain("steepness covariates"), "a TMT-labelled search that names Chronologer keeps the published model");
         }
 
         [Test]
