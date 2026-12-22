@@ -330,7 +330,29 @@ namespace Test
 
             Assert.That(inner.BatchCalls, Is.EqualTo(1));
             Assert.That(inner.SingleCalls, Is.Zero, "every retention time must come from the warm set");
+            Assert.That(log, Does.Contain("Retention times predicted by Counting for "));
             Assert.That(log, Does.Contain(" distinct peptidoforms, in batches, and 0 one at a time"));
+            Assert.That(log, Does.Not.Contain("could not be used"), "PEP used the predictor it was given");
+        }
+
+        /// <summary>
+        /// A predictor that cannot be loaded costs PEP accuracy, not the search, so nothing fails and the saved settings
+        /// still name it. The results must say that PEP used another one. An unknown name takes the same path as
+        /// Chronologer failing to load: FdrAnalysisEngine hands PEP no predictor.
+        /// </summary>
+        [Test]
+        public static void ResultsSayWhenPepDidNotUseThePredictorTheSearchAskedFor()
+        {
+            var (psms, fsp) = SearchForPep("HPLC");
+            var parameters = new CommonParameters(digestionParams: new DigestionParams(), rtPredictorName: "NotARealPredictor");
+            fsp = [(fsp[0].fileName, parameters)];
+            var results = (FdrAnalysisResults)new FdrAnalysisEngine(psms, 1, parameters, fsp, new List<string>(), doPEP: false).Run();
+
+            FdrAnalysisEngine.Compute_PEPValue(results, psms, fsp, PepOutputFolder());
+
+            string text = results.ToString();
+            Assert.That(text, Does.Contain("Retention times predicted by SSRCalc3 for "));
+            Assert.That(text, Does.Contain("Warning: the retention-time predictor this search asked for, NotARealPredictor, could not be used. PEP used SSRCalc3 instead"));
         }
 
         /// <summary>
