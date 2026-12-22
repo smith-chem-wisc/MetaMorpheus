@@ -1,3 +1,4 @@
+using System;
 using NUnit.Framework;
 using Omics.Fragmentation;
 using Proteomics.ProteolyticDigestion;
@@ -7,6 +8,7 @@ using EngineLayer;
 using MassSpectrometry;
 using Omics.Modifications;
 using System.Linq;
+using EngineLayer.DatabaseLoading;
 using EngineLayer.FdrAnalysis;
 using Nett;
 using System.IO;
@@ -415,6 +417,75 @@ public class GptmdFilterTests
         // a task file written before the setting existed limits no filter
         var older = Toml.ReadFile<GptmdTask>(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\ModificationAnalysis\GPTMDTaskconfig.toml"), MetaMorpheusTask.tomlConfig);
         Assert.That(older.GptmdParameters.GptmdFilterModifications, Is.Empty);
+    }
+
+    [Test]
+    public void GptmdFilterModifications_NamesAreComparedIgnoringCase()
+    {
+        var parameters = new GptmdParameters { GptmdFilters = [new FlankingIonCoverageFilter()] };
+        parameters.GptmdFilterModifications["flankingIonCoverageFilter"] = [("common biological", "CITRULLINATION ON R")];
+
+        var applied = parameters.GetFiltersAsApplied().Single();
+
+        Assert.That(applied.Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, [], 3, 7, NamedMod("Common Biological", "Citrullination on R")), Is.False);
+        Assert.That(applied.Passes(DummyPeptide(), DummySpectralMatch(), 0, 0, [], 3, 7, NamedMod("Common Biological", "Hydroxylation on P")), Is.True);
+        Assert.That(parameters.GetFilterLimitWarnings([NamedMod("Common Biological", "Citrullination on R")]), Is.Empty);
+    }
+
+    [Test]
+    public void GptmdFilterLimitWarnings_NameEachLimitThatChangesNothing()
+    {
+        var parameters = new GptmdParameters { GptmdFilters = [new ImprovedScoreFilter(), new FlankingIonCoverageFilter()] };
+        parameters.GptmdFilterModifications["FlankingIonCoverageFilter"] = [("Common Biological", "Citrullination on R"), ("Common Biological", "Citrulination on R")];
+        parameters.GptmdFilterModifications["DualDirectionalIonCoverageFilter"] = [("Common Biological", "Citrullination on R")];
+        parameters.GptmdFilterModifications["UniDirectionalIonCoverageFilter"] = []; // no limit, so nothing to warn about
+
+        var warnings = parameters.GetFilterLimitWarnings([NamedMod("Common Biological", "Citrullination on R"), NamedMod("Common Biological", "Hydroxylation on P")]);
+
+        Assert.That(warnings, Is.EquivalentTo(new[]
+        {
+            "The GPTMD filter limit for FlankingIonCoverageFilter names Citrulination on R (Common Biological), which is not among the modifications this task tries, " +
+                "so the filter judges nothing by that name. Names must match the task's GPTMD modifications (case is ignored).",
+            "The GPTMD filter limit for DualDirectionalIonCoverageFilter changes nothing: this task does not turn that filter on. " +
+                "Filters turned on: ImprovedScoreFilter, FlankingIonCoverageFilter."
+        }));
+        Assert.That(new GptmdParameters().GetFilterLimitWarnings([NamedMod("Common Biological", "Citrullination on R")]), Is.Empty);
+    }
+
+    [Test]
+    public void GptmdFilterLimitWarnings_WithNoFilterTurnedOn_SayNone()
+    {
+        var parameters = new GptmdParameters { GptmdFilters = [] };
+        parameters.GptmdFilterModifications["FlankingIonCoverageFilter"] = [("Common Biological", "Citrullination on R")];
+
+        Assert.That(parameters.GetFilterLimitWarnings([]).Single(), Does.EndWith("Filters turned on: none."));
+    }
+
+    [Test]
+    public void GptmdFilterLimitWarnings_AreWarnedAndWrittenToResults()
+    {
+        var task = new GptmdTask();
+        task.GptmdParameters.GptmdFilters = [new FlankingIonCoverageFilter()];
+        task.GptmdParameters.GptmdFilterModifications["FlankingIonCoverageFilter"] = [("Common Biological", "Citrulination on R")];
+        string outputFolder = Path.Combine(TestContext.CurrentContext.TestDirectory, "GptmdFilterLimitWarnings");
+        Directory.CreateDirectory(outputFolder);
+        var warned = new List<string>();
+        EventHandler<StringEventArgs> listen = (_, e) => warned.Add(e.S);
+        MetaMorpheusTask.WarnHandler += listen;
+        try
+        {
+            task.RunTask(outputFolder, [new DbForTask(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\smalldb.fasta"), false)],
+                [Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\SmallCalibratible_Yeast.mzML")], "test");
+        }
+        finally
+        {
+            MetaMorpheusTask.WarnHandler -= listen;
+        }
+
+        const string expected = "The GPTMD filter limit for FlankingIonCoverageFilter names Citrulination on R (Common Biological), which is not among";
+        Assert.That(warned, Has.Exactly(1).StartsWith(expected));
+        Assert.That(File.ReadAllText(Path.Combine(outputFolder, "results.txt")), Does.Contain(expected));
+        Directory.Delete(outputFolder, true);
     }
 
     [Test]

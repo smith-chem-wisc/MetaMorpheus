@@ -61,6 +61,11 @@ namespace TaskLayer
                     GptmdParameters.ListOfModsGptmd.Contains((b.ModificationType, b.IdWithMotif))).ToList()
                 : GlobalVariables.AllRnaModsKnown.OfType<Modification>().Where(b =>
                     GptmdParameters.ListOfModsGptmd.Contains((b.ModificationType, b.IdWithMotif))).ToList();
+            foreach (string warning in GptmdParameters.GetFilterLimitWarnings(gptmdModifications))
+            {
+                Warn(warning);
+                MyTaskResults.AddTaskSummaryText(warning);
+            }
             var combos = LoadCombos(gptmdModifications, isProtein).ToList();
 
             // write prose settings
