@@ -93,6 +93,11 @@ was not found"). That is expected; those PSMs cannot be shown until their spectr
   see what it has loaded. Reuse the window that already holds this result table; otherwise use `--new-window` so
   you do not take over a window the user is working in.
 
+`list` shows every MetaDraw window of this Windows account, including ones the user opened from MetaMorpheus
+themselves. Each takes commands from any program running under that account, with no sign-in; nothing is
+reachable from the network or from another account. `state` returns the full paths of the files a window has
+loaded and queued, so treat it as the user's data and do not send it to other services.
+
 The window stays open after the command returns. Leave it open; the user closes it.
 
 ## 4. After the PSM is showing
@@ -152,7 +157,7 @@ When `show` returns exit code 5 (`FilteredOut`), the PSM exists but a filter hid
 | 5 | FilteredOut | Hidden by filters. See Filters |
 | 6 | StaleInstance | That window is gone, or none is open. Run `list`, then `show` |
 | 7 | LoadFailed | A file would not load. Check the path and that the spectra file matches the result table |
-| 8 | Timeout | The window did not respond in time. Run `list` before retrying |
+| 8 | Timeout | The window did not respond in time, or a new window never registered (the message then names the folder MetaMorpheus must be able to write). Run `list` before retrying |
 | 9, 10, 11 | Internal, Unsupported, Cancelled | Report the message to the user |
 
 Without `--json`, errors go to stderr as `Status: message`.

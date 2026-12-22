@@ -31,18 +31,30 @@ public sealed class MetaDrawLauncherOptions
         if (!string.IsNullOrWhiteSpace(GuiExecutablePath))
             return new[] { GuiExecutablePath };
 
-        var candidates = new List<string>();
         var fromEnvironment = Environment.GetEnvironmentVariable(GuiPathVariable);
         if (!string.IsNullOrWhiteSpace(fromEnvironment))
             return new[] { fromEnvironment };
 
-        var baseDirectory = AppContext.BaseDirectory;
-        candidates.Add(Path.Combine(baseDirectory, "MetaMorpheusGUI.exe"));
+        return BuildOutputPaths(AppContext.BaseDirectory);
+    }
+
+    /// <summary>
+    /// Where the GUI can be for a tool in <paramref name="baseDirectory"/>: beside the tool, which is
+    /// where the installer puts it, then in the GUI build outputs of a source tree above the tool.
+    /// The build configuration the tool itself was built in is tried first, so that a Debug build of
+    /// the tool starts the Debug GUI built with it and not an older Release build.
+    /// </summary>
+    public static IReadOnlyList<string> BuildOutputPaths(string baseDirectory)
+    {
+        var candidates = new List<string> { Path.Combine(baseDirectory, "MetaMorpheusGUI.exe") };
+        string[] configurations = BuildConfigurationOf(baseDirectory) == "Debug"
+            ? new[] { "Debug", "Release" }
+            : new[] { "Release", "Debug" };
 
         var directory = new DirectoryInfo(baseDirectory);
         for (int depth = 0; depth < 6 && directory != null; depth++, directory = directory.Parent)
         {
-            foreach (string configuration in new[] { "Release", "Debug" })
+            foreach (string configuration in configurations)
             {
                 candidates.Add(Path.Combine(directory.FullName, "GUI", "bin", configuration,
                     "net10.0-windows", "MetaMorpheusGUI.exe"));
@@ -52,6 +64,24 @@ public sealed class MetaDrawLauncherOptions
         }
 
         return candidates.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    /// <summary>
+    /// "Debug" or "Release" when a folder of that name holds <paramref name="baseDirectory"/>, as in
+    /// bin\Debug\net10.0-windows; the nearest one wins. Null for an installed copy.
+    /// </summary>
+    private static string BuildConfigurationOf(string baseDirectory)
+    {
+        for (var directory = new DirectoryInfo(baseDirectory); directory != null; directory = directory.Parent)
+        {
+            foreach (string configuration in new[] { "Debug", "Release" })
+            {
+                if (directory.Name.Equals(configuration, StringComparison.OrdinalIgnoreCase))
+                    return configuration;
+            }
+        }
+
+        return null;
     }
 
     public string ResolveGuiExecutable()
@@ -149,9 +179,13 @@ public sealed class MetaDrawLauncher
             await Task.Delay(_options.PollInterval, cancellationToken).ConfigureAwait(false);
         }
 
+        // A window that opened but could not start its bridge looks the same from here as one that
+        // never opened. The bridge needs the registry folder, so name it.
         throw new TimeoutException(
             $"MetaMorpheus did not register a MetaDraw window within " +
-            $"{_options.StartupTimeout.TotalSeconds:0} seconds. Executable: {executable}");
+            $"{_options.StartupTimeout.TotalSeconds:0} seconds. If a MetaDraw window did open, its agent bridge " +
+            $"could not start: check that MetaMorpheus can write to {MetaDrawPipeClientOptions.DefaultRegistryDirectory}. " +
+            $"Executable: {executable}");
     }
 
 }

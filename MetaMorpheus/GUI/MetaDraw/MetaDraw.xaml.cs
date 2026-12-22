@@ -1429,9 +1429,12 @@ namespace MetaMorpheusGUI
             }
         }
 
-        private async void MetaDraw_OnClosing(object sender, CancelEventArgs e)
+        private void MetaDraw_OnClosing(object sender, CancelEventArgs e)
         {
-            await DisposeAgentBridgeAsync();
+            // WPF does not wait for an asynchronous Closing handler, so everything the window owes
+            // before it goes is done here, before this returns: the bridge stops taking requests,
+            // then the files are released as they always were.
+            StopAgentBridge();
             MetaDrawLogic.CleanUpResources();
         }
         

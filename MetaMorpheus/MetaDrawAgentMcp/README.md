@@ -7,6 +7,17 @@
 
 Both use the same current-user Windows named-pipe protocol and per-window registry (`%LOCALAPPDATA%\MetaMorpheus\AgentDraw\instances`). They can address windows in other processes on the same interactive desktop. Closing the CLI does not close MetaDraw. Closing a MetaDraw window removes its endpoint.
 
+## What an open MetaDraw window exposes
+
+Every MetaDraw window starts this bridge when it opens. That includes a window opened from the MetaMorpheus main window, not only one that `metadraw` started, and there is no setting that turns it off. While the window is open:
+
+- **Who can reach it:** any program running under the same Windows account, with no further sign-in. The named pipe admits that account only and the registry folder is in that account's profile. Nothing listens on the network, and other accounts on the machine cannot connect.
+- **What such a program can read:** which MetaDraw windows are open (instance id, title, process id) and, for each, its state: the full paths of the loaded and queued files, the active tab, the filters, and the selected PSM (result file, spectra file name, scan, full sequence, charge).
+- **What it can change:** which files are queued and loaded, which PSM, tab, scan or chimera group is shown, and the filters. Filters apply to every MetaDraw window of that MetaMorpheus process.
+- **What it cannot do:** the bridge has no method that writes, moves or deletes a file. `unload_files` only drops what the window holds in memory.
+
+If the bridge cannot start, for example because the registry folder cannot be written, MetaDraw opens and works without it. That window is not listed, and `show` reports a timeout that names the folder.
+
 ## Installed copy
 
 The MetaMorpheus installer puts `metadraw.exe` beside `MetaMorpheusGUI.exe`, in `C:\Program Files\MetaMorpheus\metadraw.exe`. It finds the installed GUI there without any setup. Add `C:\Program Files\MetaMorpheus` to your PATH for the short `metadraw` command, or call the full path.
@@ -18,7 +29,7 @@ dotnet build MetaMorpheus/MetaDrawAgentMcp/MetaDrawAgentMcp.csproj -c Release
 dotnet build MetaMorpheus/GUI/GUI.csproj -c Release
 ```
 
-Call the resulting `MetaMorpheus/MetaDrawAgentMcp/bin/Release/net10.0-windows/metadraw.exe` from **any working directory**. Add that directory to your PATH for the short `metadraw` command. If the GUI isn't installed alongside the CLI, set `METAMORPHEUS_GUI_PATH` to `MetaMorpheusGUI.exe`; the CLI also finds a sibling GUI build when running from this source tree. Launching UI requires an interactive Windows desktop session.
+Call the resulting `MetaMorpheus/MetaDrawAgentMcp/bin/Release/net10.0-windows/metadraw.exe` from **any working directory**. Add that directory to your PATH for the short `metadraw` command. If the GUI isn't installed alongside the CLI, set `METAMORPHEUS_GUI_PATH` to `MetaMorpheusGUI.exe`; the CLI also finds a sibling GUI build when running from this source tree, trying its own build configuration first (a Debug `metadraw.exe` starts the Debug GUI). Launching UI requires an interactive Windows desktop session.
 
 ```powershell
 metadraw list --json

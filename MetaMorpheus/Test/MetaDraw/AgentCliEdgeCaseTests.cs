@@ -821,6 +821,56 @@ public class AgentLauncherEdgeCaseTests
         }
     }
 
+    [TestCase("Debug", "Debug", "Release")]
+    [TestCase("debug", "Debug", "Release")]
+    [TestCase("Release", "Release", "Debug")]
+    [TestCase("Installed", "Release", "Debug")]
+    public void BuildOutputPaths_TriesTheToolsOwnBuildConfigurationFirst(string toolFolder, string first, string second)
+    {
+        // The layout of a source tree: MetaMorpheus\MetaDrawAgentMcp\bin\<configuration>\net10.0-windows.
+        string tree = Path.Combine(_directory, "MetaMorpheus");
+        string toolDirectory = Path.Combine(tree, "MetaDrawAgentMcp", "bin", toolFolder, "net10.0-windows");
+
+        var paths = MetaDrawLauncherOptions.BuildOutputPaths(toolDirectory).ToList();
+
+        string Gui(string configuration) =>
+            Path.Combine(tree, "GUI", "bin", configuration, "net10.0-windows", "MetaMorpheusGUI.exe");
+        Assert.That(paths[0], Is.EqualTo(Path.Combine(toolDirectory, "MetaMorpheusGUI.exe")), "beside the tool comes first");
+        Assert.That(paths, Does.Contain(Gui(first)).And.Contain(Gui(second)));
+        Assert.That(paths.IndexOf(Gui(first)), Is.LessThan(paths.IndexOf(Gui(second))));
+    }
+
+    [Test]
+    public void BuildOutputPaths_TheNearestConfigurationFolderDecides()
+    {
+        // A checkout that itself sits under a folder called Release must not hide a Debug build of the tool.
+        string tree = Path.Combine(_directory, "Release", "MetaMorpheus");
+        string toolDirectory = Path.Combine(tree, "MetaDrawAgentMcp", "bin", "Debug", "net10.0-windows");
+
+        var paths = MetaDrawLauncherOptions.BuildOutputPaths(toolDirectory).ToList();
+
+        string Gui(string configuration) =>
+            Path.Combine(tree, "GUI", "bin", configuration, "net10.0-windows", "MetaMorpheusGUI.exe");
+        Assert.That(paths.IndexOf(Gui("Debug")), Is.InRange(0, paths.IndexOf(Gui("Release")) - 1));
+    }
+
+    [Test]
+    public void ResolveGuiExecutable_StartsTheDebugGuiForADebugBuildOfTheToolWhenBothExist()
+    {
+        string tree = Path.Combine(_directory, "MetaMorpheus");
+        string toolDirectory = Path.Combine(tree, "MetaDrawAgentMcp", "bin", "Debug", "net10.0-windows");
+        foreach (string configuration in new[] { "Release", "Debug" })
+        {
+            string folder = Path.Combine(tree, "GUI", "bin", configuration, "net10.0-windows");
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "MetaMorpheusGUI.exe"), "");
+        }
+
+        string found = MetaDrawLauncherOptions.BuildOutputPaths(toolDirectory).First(File.Exists);
+
+        Assert.That(found, Is.EqualTo(Path.Combine(tree, "GUI", "bin", "Debug", "net10.0-windows", "MetaMorpheusGUI.exe")));
+    }
+
     [Test]
     public void ResolveGuiExecutable_ReturnsAnExistingFileAsGiven()
     {
@@ -924,7 +974,9 @@ public class AgentLauncherEdgeCaseTests
             await new MetaDrawLauncher(client, options).LaunchAsync());
 
         Assert.That(exception.Message, Is.EqualTo(
-            "MetaMorpheus did not register a MetaDraw window within 0 seconds. Executable: " + options.GuiExecutablePath));
+            "MetaMorpheus did not register a MetaDraw window within 0 seconds. If a MetaDraw window did open, its agent " +
+            "bridge could not start: check that MetaMorpheus can write to " + MetaDrawPipeClientOptions.DefaultRegistryDirectory +
+            ". Executable: " + options.GuiExecutablePath));
         Assert.That(processLauncher.Starts, Has.Count.EqualTo(1));
         Assert.That(client.ListCalls, Is.GreaterThanOrEqualTo(2));
     }

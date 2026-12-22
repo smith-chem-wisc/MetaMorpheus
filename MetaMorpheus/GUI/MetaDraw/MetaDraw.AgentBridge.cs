@@ -67,7 +67,12 @@ public partial class MetaDraw
 
     private void ReleaseFailedAgentBridge(Exception failure)
     {
-        System.Diagnostics.Trace.TraceWarning($"MetaDraw is running without its agent bridge: {failure.Message}");
+        // The window works without the bridge, but 'metadraw list' will not show it. Say which
+        // window that is and why, for whoever goes looking.
+        System.Diagnostics.Trace.TraceWarning(
+            $"MetaDraw (process {Environment.ProcessId}, agent instance {agentActions?.InstanceId ?? "not assigned"}) " +
+            $"is running without its agent bridge, so agents cannot see this window. " +
+            $"{failure.GetType().Name}: {failure.Message}");
         MetaDrawPipeServer server = agentPipeServer;
         agentPipeServer = null;
         agentActions?.Dispose();
@@ -76,16 +81,34 @@ public partial class MetaDraw
             _ = server.DisposeAsync();
     }
 
-    private async Task DisposeAgentBridgeAsync()
+    /// <summary>
+    /// Stops the bridge when the window closes. Before this returns, new requests are refused, the
+    /// window is gone from the registry and its pipe is cancelled. Only the wait for sessions that
+    /// were still open carries on afterwards, and nothing depends on it.
+    /// </summary>
+    private void StopAgentBridge()
     {
         if (agentBridgeDisposed)
             return;
 
         agentBridgeDisposed = true;
-        agentActions?.Dispose();
-        if (agentPipeServer is not null)
-            await agentPipeServer.DisposeAsync();
-        agentMutationGate.Dispose();
+        _ = StopAgentBridgeAsync();
+    }
+
+    private async Task StopAgentBridgeAsync()
+    {
+        try
+        {
+            agentActions?.Dispose();
+            if (agentPipeServer is not null)
+                await agentPipeServer.DisposeAsync();
+        }
+        catch (Exception exception)
+        {
+            // Nobody waits for this task. An exception left in it must not surface later as an
+            // unhandled one, which from MainWindow would end the whole application.
+            System.Diagnostics.Trace.TraceWarning($"The MetaDraw agent bridge did not stop cleanly: {exception.Message}");
+        }
     }
 
     private async Task<AgentReply> DispatchAgentRequestAsync(AgentRequest request, CancellationToken cancellationToken)
@@ -188,6 +211,11 @@ public partial class MetaDraw
         {
             if (mutationGateHeld)
                 agentMutationGate.Release();
+
+            // The window closed while this request was running. Anything the request opened after
+            // the window released its files would stay open for as long as MetaMorpheus runs.
+            if (mutating && agentBridgeDisposed)
+                MetaDrawLogic.CleanUpResources();
         }
     }
 
