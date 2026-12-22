@@ -196,6 +196,9 @@ namespace MetaMorpheusGUI
 
             switch (task.CommonParameters.RTPredictorName)
             {
+                case RTPredictorNames.ChronologerPtm:
+                    ChronologerPtmRadioButton.IsChecked = true;
+                    break;
                 case RTPredictorNames.SSRCalc:
                     SSRCalcRadioButton.IsChecked = true;
                     break;
@@ -555,7 +558,8 @@ namespace MetaMorpheusGUI
             bool doPrecursorDeconvolution = DeconHostViewModel.DoPrecursorDeconvolution;
 
             string rtPredictorModelName;
-            if (SSRCalcRadioButton.IsChecked == true) rtPredictorModelName = RTPredictorNames.SSRCalc;
+            if (ChronologerPtmRadioButton.IsChecked == true) rtPredictorModelName = RTPredictorNames.ChronologerPtm;
+            else if (SSRCalcRadioButton.IsChecked == true) rtPredictorModelName = RTPredictorNames.SSRCalc;
             else if (Prosit2019iRTRadioButton.IsChecked == true) rtPredictorModelName = RTPredictorNames.Prosit2019iRT;
             else if (Prosit2020iRTTMTRadioButton.IsChecked == true) rtPredictorModelName = RTPredictorNames.Prosit2020iRTTMT;
             else rtPredictorModelName = RTPredictorNames.Chronologer; // default

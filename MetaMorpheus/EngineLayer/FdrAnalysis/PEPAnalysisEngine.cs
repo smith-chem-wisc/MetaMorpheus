@@ -1,5 +1,6 @@
 ﻿using Chemistry;
 using Chromatography.RetentionTimePrediction;
+using Chromatography.RetentionTimePrediction.Chronologer;
 using Chromatography.RetentionTimePrediction.SSRCalc;
 using EngineLayer.CrosslinkSearch;
 using EngineLayer.FdrAnalysis;
@@ -213,6 +214,23 @@ namespace EngineLayer
         public IRetentionTimePredictor RetentionTimePredictor { get; }
 
         /// <summary>
+        /// Each peptidoform's steepness covariates, keyed on full sequence, when a steepness model was given; otherwise null.
+        /// </summary>
+        private readonly Dictionary<string, IReadOnlyList<double>> _steepnessCovariates;
+
+        /// <summary>Steepness-model batches that threw, whose peptidoforms have no covariates.</summary>
+        private readonly int _failedSteepnessChunkCount;
+
+        /// <summary>
+        /// The per-file calibration PEP's retention-time z-score comes from when a steepness model was given
+        /// (<see cref="PepRetentionTimeCalibration"/>); null otherwise, and the binned z-score serves as before.
+        /// </summary>
+        private PepRetentionTimeCalibration _retentionTimeCalibration;
+
+        /// <summary>The cap on a retention-time z-score, as <see cref="GetRetentionTimeEquivalentZscore"/> caps it.</summary>
+        private const double MaxRetentionTimeZScore = 10;
+
+        /// <summary>
         /// Each hypothesis's prediction from the round being scored. Written to the hypotheses only after the loop
         /// has decided which round to keep (<see cref="RecordHypothesisPeps"/>), so a rejected round leaves no trace.
         /// </summary>
@@ -231,7 +249,13 @@ namespace EngineLayer
             FileSpecificParametersDictionary = fileSpecificParameters.ToDictionary(p => Path.GetFileName(p.fileName), p => p.fileSpecificParameters);
         }
 
-        public PepAnalysisEngine(List<SpectralMatch> psms, string searchType, List<(string fileName, CommonParameters fileSpecificParameters)> fileSpecificParameters, string outputFolder, IRetentionTimePredictor? rtPredictor = null)
+        /// <param name="steepness">
+        /// A steepness model for <paramref name="rtPredictor"/> (ChronologerPtm's, <see cref="PeptideSteepnessPredictor.CreatePtm"/>),
+        /// or null. When given, each file's retention-time z-scores come from a calibration of the predictor onto that
+        /// file's times with each peptidoform's steepness covariates (<see cref="PepRetentionTimeCalibration"/>).
+        /// </param>
+        public PepAnalysisEngine(List<SpectralMatch> psms, string searchType, List<(string fileName, CommonParameters fileSpecificParameters)> fileSpecificParameters, string outputFolder, IRetentionTimePredictor? rtPredictor = null,
+            PeptideSteepnessPredictor steepness = null)
         {
             // This creates a new list of PSMs, but does not clone the Psms themselves.
             // This allows the PSMs to be modified and the order to be preserved
@@ -250,6 +274,12 @@ namespace EngineLayer
             RetentionTimePredictor = TrainingVariables.Contains("HydrophobicityZScore")
                 ? PrewarmedRetentionTimePredictor.Warm(basePredictor, PeptidesToPredict(psms), MaxThreadsForWarming(fileSpecificParameters))
                 : basePredictor;
+
+            // The steepness covariates of the same peptidoforms, in batches, when the retention-time feature is in use
+            if (steepness != null && RetentionTimePredictor is PrewarmedRetentionTimePredictor)
+            {
+                _steepnessCovariates = PepRetentionTimeCalibration.PredictCovariates(steepness, PeptidesToPredict(psms), out _failedSteepnessChunkCount);
+            }
 
             BuildFileSpecificDictionaries(psms, TrainingVariables);
             double minQ = searchType == "top-down" ? 0.025 : 0.005; // Less stringent FDR cut-off for top-down
@@ -541,6 +571,21 @@ namespace EngineLayer
                 }
             }
 
+            if (_steepnessCovariates != null)
+            {
+                output += Environment.NewLine
+                          + "Retention times calibrated per file with steepness covariates in "
+                          + (_retentionTimeCalibration?.FilesWithCovariates ?? 0) + " of " + (_retentionTimeCalibration?.FileCount ?? 0)
+                          + " files and plainly in " + ((_retentionTimeCalibration?.FilesCalibrated ?? 0) - (_retentionTimeCalibration?.FilesWithCovariates ?? 0))
+                          + "; " + _steepnessCovariates.Count + " peptidoforms had covariates";
+                if (_failedSteepnessChunkCount > 0)
+                {
+                    output += Environment.NewLine
+                              + "Warning: " + _failedSteepnessChunkCount
+                              + " batch(es) of steepness covariates failed; their peptidoforms were calibrated plainly";
+                }
+            }
+
             return output;
         }
 
@@ -600,6 +645,9 @@ namespace EngineLayer
                 FileSpecificTimeDependantHydrophobicityAverageAndDeviation_unmodified = ComputeRetentionTimeEquivalentValues(trainingData, false, RetentionTimePredictor);
                 FileSpecificTimeDependantHydrophobicityAverageAndDeviation_modified = ComputeRetentionTimeEquivalentValues(trainingData, true, RetentionTimePredictor);
                 FileSpecificTimeDependantHydrophobicityAverageAndDeviation_CZE = ComputeMobilityValues(trainingData);
+                _retentionTimeCalibration = _steepnessCovariates != null
+                    ? PepRetentionTimeCalibration.Fit(trainingData, RetentionTimePredictor, _steepnessCovariates)
+                    : null;
             }
             if (trainingVariables.Contains("ChimeraCount"))
             {
@@ -1266,8 +1314,18 @@ namespace EngineLayer
                             var dict = isUnmodified
                                 ? FileSpecificTimeDependantHydrophobicityAverageAndDeviation_unmodified
                                 : FileSpecificTimeDependantHydrophobicityAverageAndDeviation_modified;
-                            hydrophobicityZscore = (float)Math.Round(GetRetentionTimeEquivalentZscore(psm, tentativeSpectralMatch.SpecificBioPolymer, dict, RetentionTimePredictor, out bool retentionTimePredicted) * 10.0, 0);
-                            hasHydrophobicity = Convert.ToSingle(retentionTimePredicted);
+                            if (_retentionTimeCalibration != null
+                                && tentativeSpectralMatch.SpecificBioPolymer is PeptideWithSetModifications calibrated
+                                && _retentionTimeCalibration.TryGetZScore(psm, calibrated, out double calibratedZScore))
+                            {
+                                hydrophobicityZscore = (float)Math.Round(Math.Min(calibratedZScore, MaxRetentionTimeZScore) * 10.0, 0);
+                                hasHydrophobicity = 1;
+                            }
+                            else
+                            {
+                                hydrophobicityZscore = (float)Math.Round(GetRetentionTimeEquivalentZscore(psm, tentativeSpectralMatch.SpecificBioPolymer, dict, RetentionTimePredictor, out bool retentionTimePredicted) * 10.0, 0);
+                                hasHydrophobicity = Convert.ToSingle(retentionTimePredicted);
+                            }
                         }
                         else
                         {
