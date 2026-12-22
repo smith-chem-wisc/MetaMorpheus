@@ -257,6 +257,7 @@ namespace TaskLayer
                         _glycoSearchParameters.OGlycanDatabasefile, _glycoSearchParameters.NGlycanDatabasefile, _glycoSearchParameters.GlycoSearchTopNum, _glycoSearchParameters.MaximumOGlycanAllowed, _glycoSearchParameters.OxoniumIonFilt, thisIds[spectraFileIndex])
                     {
                         CustomOxoniumThreshold = _glycoSearchParameters.CustomOxoniumThreshold,
+                        ApplyGlycoproteaseCleavageRule = _glycoSearchParameters.ApplyGlycoproteaseCleavageRule,
                         PrecursorMassDiffAcceptor = GetPrecursorMassDiffAcceptor(searchParamsPerFile[spectraFileIndex]),
                         ThreadBudget = searchThreads
                     }.Run();
@@ -309,6 +310,7 @@ namespace TaskLayer
                             _glycoSearchParameters.OGlycanDatabasefile, _glycoSearchParameters.NGlycanDatabasefile, _glycoSearchParameters.GlycoSearchTopNum, _glycoSearchParameters.MaximumOGlycanAllowed, _glycoSearchParameters.OxoniumIonFilt, thisId, candidates)
                         {
                             CustomOxoniumThreshold = _glycoSearchParameters.CustomOxoniumThreshold,
+                            ApplyGlycoproteaseCleavageRule = _glycoSearchParameters.ApplyGlycoproteaseCleavageRule,
                             PrecursorMassDiffAcceptor = GetPrecursorMassDiffAcceptor(indexParams)
                         };
                     }
@@ -363,12 +365,6 @@ namespace TaskLayer
                         List<PeptideWithSetModifications> peptideIndex = null;
                         List<int>[] precursorIndex = null;
                         GenerateIndexes_PeptideOnly(indexEngine, dbFilenameList, ref peptideIndex, ref precursorIndex, proteinList, taskId);
-                        if (peptideIndex == null)
-                        {
-                            // the first round's index could not be read back, so build it again
-                            FragmentIndex unusedFragmentIndex = null;
-                            GenerateIndexes(indexEngine, dbFilenameList, ref peptideIndex, ref unusedFragmentIndex, ref precursorIndex, proteinList, taskId);
-                        }
 
                         // A rebuild, or a different cache folder, can hold the same peptides in a different order: mass ties
                         // are broken by digestion order, which depends on the thread count, and the thread count is not part
@@ -429,6 +425,14 @@ namespace TaskLayer
 
                         glycoSpectralMatch.Routes = localizationCandidates;
 
+                        // A non-specific search digests with singleN/singleC, which impose nothing, so it is left alone.
+                        if (_glycoSearchParameters.ApplyGlycoproteaseCleavageRule && localizationCandidates.Count > 1)
+                        {
+                            glycoSpectralMatch.Routes = GlycoSpectralMatch.RoutesMeetingCleavageConditions(localizationCandidates,
+                                glycoSpectralMatch.BestMatchingBioPolymersWithSetMods.Select(b => b.SpecificBioPolymer).OfType<PeptideWithSetModifications>(),
+                                glycoSpectralMatch.DigestionParams.DigestionAgent);
+                        }
+
                     }
 
                     if (glycoSpectralMatch.Routes != null)
@@ -441,13 +445,14 @@ namespace TaskLayer
                         if (localLevel == LocalizationLevel.Level1 || localLevel == LocalizationLevel.Level2)
                         {
                             List<Route> allRoutes = new List<Route>();
-                            foreach (var graph in glycoSpectralMatch.LocalizationGraphs)
+                            foreach (var graph in glycoSpectralMatch.LocalizationGraphs.Concat(glycoSpectralMatch.LowerScoringSiteVariants ?? new List<LocalizationGraph>()))
                             {
                                 allRoutes.AddRange(LocalizationGraph.GetAllPaths_CalP(graph, glycoSpectralMatch.ScanInfo_p, glycoSpectralMatch.Thero_n));
                             }
                             glycoSpectralMatch.ModSitePairProbDict = LocalizationGraph.CalProbabilityForModSitePair(allRoutes, glycoSpectralMatch.LocalizedGlycan);
                         }
                     }
+                    glycoSpectralMatch.LowerScoringSiteVariants = null;
 
                     filteredAllPsms.Add(glycoSpectralMatch);
                 }

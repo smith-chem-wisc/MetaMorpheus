@@ -143,6 +143,59 @@ public class DiaLibrarySearchEngineTests
     }
 
     /// <summary>
+    /// A precursor the search leaves out (<see cref="DiaLibrarySearchParameters.SearchedPrecursors"/> false at its library
+    /// index) is never scored. Without the mask the same precursors are.
+    /// </summary>
+    [Test]
+    public void APrecursorTheSearchLeavesOutIsNeverScored()
+    {
+        var run = SyntheticDiaRun.Build(200, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0);
+        using var library = MslLibrary.Load(run.WriteLibrary(_directory));
+        bool[] searched = Enumerable.Range(0, library.PrecursorCount).Select(i => i % 3 != 0).ToArray();
+        var parameters = new DiaLibrarySearchParameters { SearchedPrecursors = searched };
+
+        var masked = ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, EndpointMap, parameters,
+            new CommonParameters(), [], []).Run()).Matches;
+        var all = Search(library, run.Scans);
+
+        Assert.That(all.Count(m => !searched[m.PrecursorIndex]), Is.GreaterThan(50), "without the mask, those precursors are scored");
+        Assert.That(masked, Is.Not.Empty);
+        Assert.That(masked.Select(m => m.PrecursorIndex), Has.All.Matches<int>(i => searched[i]));
+        Assert.That(masked.Count(m => !m.IsDecoy && m.QValue <= 0.01), Is.GreaterThan(50), "the precursors searched are still found");
+    }
+
+    /// <summary>
+    /// A mask that searches no decoy leaves no FDR to estimate, so the search refuses it, as it refuses a library without
+    /// decoys. Calibration searches with the same parameters, so it refuses it too.
+    /// </summary>
+    [Test]
+    public void SearchingNoDecoyThrows()
+    {
+        var run = SyntheticDiaRun.Build(50, entry => !entry.IsDecoy, withMs1: true);
+        using var library = MslLibrary.Load(run.WriteLibrary(_directory));
+        bool[] targetsOnly = Enumerable.Range(0, library.PrecursorCount).Select(i => !library.GetEntry(i)!.IsDecoy).ToArray();
+        var parameters = new DiaLibrarySearchParameters { SearchedPrecursors = targetsOnly };
+
+        var e = Assert.Throws<MetaMorpheusException>(() =>
+            new DiaLibrarySearchEngine(run.Scans, library, EndpointMap, parameters, new CommonParameters(), [], []).Run());
+        Assert.That(e!.Message, Does.Contain("decoy"));
+        var calibration = Assert.Throws<MetaMorpheusException>(() =>
+            DiaIrtSelfCalibration.Calibrate(run.Scans, library, parameters, new CommonParameters()));
+        Assert.That(calibration!.Message, Does.Contain("decoy"));
+    }
+
+    /// <summary>The mask is read by library index, so a mask of another size than the library is refused.</summary>
+    [Test]
+    public void AMaskOfAnotherSizeThanTheLibraryIsRefused()
+    {
+        var run = SyntheticDiaRun.Build(20, _ => false);
+        using var library = MslLibrary.Load(run.WriteLibrary(_directory));
+        var parameters = new DiaLibrarySearchParameters { SearchedPrecursors = new bool[library.PrecursorCount - 1] };
+
+        Assert.Throws<ArgumentException>(() => new DiaLibrarySearchEngine(run.Scans, library, EndpointMap, parameters, new CommonParameters(), [], []));
+    }
+
+    /// <summary>
     /// A library's decoys can all go unscored: here none elutes and the run has no noise for one to match. D is then 0,
     /// so (D+1)/T, made monotone, gives every target 1/T. Five targets cannot pass 1% FDR however well they score.
     /// </summary>
@@ -894,6 +947,41 @@ public class DiaLibrarySearchEngineTests
     }
 
     /// <summary>
+    /// The precursor's MS1 traces can be read at each MS2 scan's time by interpolating between the MS1 scans either side,
+    /// instead of taking the nearest MS1 scan. On PXD071205's 5-min Astral runs MS1 comes every 0.74 s and a window's MS2
+    /// every 1.06 s, so the nearest scan drops a third of the MS1 points and sits up to half an MS1 interval off. Only MS1
+    /// features change. On by default since 2026-11-17 (two-seed means at a matched paired entrapment FDP of 1%: PXD022589 HF-X
+    /// +1.2%, PXD005573 1 h +1.4%; species arm +0.64% / +0.38%; DIA-NN's own list up on both). The two features that ask
+    /// whether the nearest MS1 scan found the M0 still ask that scan: the M0 mass error, which is that scan's, and the
+    /// peak's MS1 points. The MS1 quantity is the nearest scans' M0 area either way.
+    /// </summary>
+    [Test]
+    public void Ms1TracesCanBeInterpolatedToTheMs2ScanTimes()
+    {
+        Assert.That(new DiaLibrarySearchParameters().Ms1InterpolatedTraces, Is.True, "adopted 2026-11-17");
+        int Column(string name) => Array.IndexOf(DiaPrecursorMatch.FeatureNames, name);
+        var run = SyntheticDiaRun.Build(200, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 2) == 0, noisePeaksPerScan: 3000, withMs1: true, staggerMs2: true);
+        using var library = MslLibrary.Load(run.WriteLibrary(_directory));
+        Dictionary<(int, double), double[]> SearchWith(bool interpolated) => ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, EndpointMap,
+            new DiaLibrarySearchParameters(Ms1InterpolatedTraces: interpolated), new CommonParameters(), [], []).Run()).Matches
+            .ToDictionary(m => (m.PrecursorIndex, m.ApexRt.Value), m => (double[])[.. m.Features, m.Ms1Quantity?.Value ?? double.NaN]);
+
+        var nearest = SearchWith(false);
+        var interpolated = SearchWith(true);
+        var shared = interpolated.Keys.Where(nearest.ContainsKey).ToList();
+        Assert.That(shared.Count, Is.GreaterThan(nearest.Count * 9 / 10));
+        Assert.That(shared.Count(k => interpolated[k][Column("Ms1Correlation")] != nearest[k][Column("Ms1Correlation")]), Is.GreaterThan(0));
+        var others = Enumerable.Range(0, DiaPrecursorMatch.FeatureNames.Length).Where(c => !DiaPrecursorMatch.FeatureNames[c].StartsWith("Ms1")).ToList();
+        var changed = others.Where(c => shared.Any(k => interpolated[k][c] != nearest[k][c])).Select(c => DiaPrecursorMatch.FeatureNames[c]);
+        Assert.That(changed, Is.Empty, "only MS1 features change");
+        foreach (string name in new[] { "Ms1PeakMassErrorPpm", "Ms1PeakPointFraction" })
+            Assert.That(shared.Select(k => interpolated[k][Column(name)]), Is.EqualTo(shared.Select(k => nearest[k][Column(name)])), $"{name} reads the nearest scan's own M0");
+        var quantified = shared.Where(k => double.IsFinite(interpolated[k][^1]) && double.IsFinite(nearest[k][^1])).ToList();
+        Assert.That(quantified.Count, Is.GreaterThan(50), "the passing targets carry an MS1 quantity");
+        Assert.That(quantified.Select(k => interpolated[k][^1]), Is.EqualTo(quantified.Select(k => nearest[k][^1])), "the MS1 quantity is the nearest scans' M0 area");
+    }
+
+    /// <summary>
     /// DIA-NN's pRT: the precursor's library iRT as a feature, so the classifier can weigh the RT error by where on the
     /// gradient it falls. 0 when off.
     /// </summary>
@@ -1240,6 +1328,27 @@ public class DiaLibrarySearchEngineTests
     }
 
     /// <summary>
+    /// Candidate spacing apart from the co-elution window. Two narrow five-fragment peaks 3 scans apart, as on PXD071205's 5-min
+    /// runs (about 1.6 points per FWHM): each scores on both, since a 7-scan window holds the other, so at the default spacing
+    /// (the half width, 3, as DIA-NN 1.8) the better suppresses the other. At a spacing of 2 both are candidates, and the classifier
+    /// chooses between them on their apex features.
+    /// </summary>
+    [Test]
+    public void CandidateApexesCanBeSpacedMoreCloselyThanTheCoElutionWindow()
+    {
+        var traces = Enumerable.Range(0, 6).Select(_ => new double[30]).ToArray();
+        foreach (var (apex, height) in new[] { (10, 1e4), (13, 6e3) })
+            for (int f = 0; f < 5; f++)
+                for (int s = apex - 3; s <= apex + 3; s++)
+                    traces[f][s] += height * (f + 1) * Math.Exp(-0.5 * (s - apex) * (s - apex) / 0.5);
+
+        Assert.That(DiaLibrarySearchEngine.DiaNnCandidateApexes(traces, 3, 10), Has.Length.EqualTo(1));
+        Assert.That(DiaLibrarySearchEngine.DiaNnCandidateApexes(traces, 3, 10, spacing: 2), Is.EquivalentTo(new[] { 10, 13 }));
+        Assert.That(DiaLibrarySearchEngine.DiaNnCandidateApexes(traces, 3, 10, spacing: 3), Is.EqualTo(DiaLibrarySearchEngine.DiaNnCandidateApexes(traces, 3, 10)));
+        Assert.That(new DiaLibrarySearchParameters().CandidateApexSpacingScans, Is.EqualTo(2), "adopted 2026-11-18");
+    }
+
+    /// <summary>
     /// A real peak the best-fragment rule loses: AADFIDQALAQK 2+ on PXD005573 1 h, at DIA-NN's RT. All six fragments co-elute (score
     /// 4.9 of 5), but the two top scans are close, and each one's best fragment peaks on the other, so neither is a local maximum of its
     /// own best fragment. The sum of the smoothed traces does not depend on which fragment is best, and it peaks at scan 4.
@@ -1471,6 +1580,120 @@ public class DiaLibrarySearchEngineTests
         Assert.That(baseline.Values.Select(m => m.Quantity), Is.All.GreaterThan(0));
         Assert.That(ratios.Where(r => r.Doubled).Select(r => r.Ratio).ToList(), Has.Count.GreaterThan(20).And.All.InRange(1.8, 2.2));
         Assert.That(ratios.Where(r => !r.Doubled).Select(r => r.Ratio).ToList(), Has.Count.GreaterThan(20).And.All.InRange(0.9, 1.1));
+    }
+
+    private List<DiaPrecursorMatch> Search(SyntheticDiaRun run, DiaLibrarySearchParameters parameters, CommonParameters? commonParameters = null)
+    {
+        string libraryPath = run.WriteLibrary(_directory);
+        using var library = MslLibrary.Load(libraryPath);
+        return ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, EndpointMap, parameters, commonParameters ?? new CommonParameters(), [], []).Run()).Matches;
+    }
+
+    private static bool Quantified(DiaPrecursorMatch match) => !match.IsDecoy && match.QValue <= DiaLibrarySearchEngine.QuantityQValue;
+
+    /// <summary>
+    /// A target passing a run q-value of 5% carries what its quantity across runs is made from: each scored fragment's area
+    /// within the peak (mzLib's FragmentQuantity.Area) and its correlation with the elution profile, and its MS1 quantity.
+    /// The areas that are measurements sum to the unselected quantity, so nothing changes until a rule selects fragments.
+    /// Decoys and failing targets carry none: the candidates are too many to carry them. (Noise, so that decoys are scored.)
+    /// </summary>
+    [Test]
+    public void APassingTargetCarriesItsFragmentAreasCorrelationsAndMs1Quantity()
+    {
+        var run = SyntheticDiaRun.Build(100, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, withMs1: true, noisePeaksPerScan: 3000);
+
+        var matches = Search(run, new DiaLibrarySearchParameters());
+
+        var quantified = matches.Where(Quantified).ToList();
+        Assert.That(quantified, Has.Count.GreaterThan(60));
+        foreach (var match in quantified)
+        {
+            Assert.That(match.FragmentAreas, Is.Not.Null);
+            Assert.That(match.FragmentCorrelations, Has.Length.EqualTo(match.FragmentAreas!.Length).And.Length.InRange(3, 12));
+            Assert.That(match.FragmentIndices, Has.Length.EqualTo(match.FragmentAreas.Length).And.Ordered.Ascending.And.Unique);
+            Assert.That(match.FragmentAreas.Where(float.IsFinite).Sum(a => (double)a), Is.EqualTo(match.Quantity).Within(1e-5).Percent);
+            Assert.That(match.FragmentCorrelations, Is.All.InRange(-1f, 1f));
+            Assert.That(match.Ms1Quantity, Is.Not.Null);
+            Assert.That(match.Ms1Quantity!.Value.Floor, Is.EqualTo(DiaLibrarySearchEngine.QuantityFloor));
+        }
+        var planted = quantified.Where(m => run.PlantedSequences.Contains(m.FullSequence)).ToList();
+        Assert.That(planted.Select(m => m.Ms1Quantity!.Value.Kind), Is.All.EqualTo(PrecursorQuantityKind.Value), "each planted precursor's M0 elutes");
+        Assert.That(planted.Select(m => m.Ms1Quantity!.Value.Value), Is.All.GreaterThan(0));
+        var others = matches.Where(m => !Quantified(m)).ToList();
+        Assert.That(others.Count(m => m.IsDecoy), Is.GreaterThan(60));
+        Assert.That(others.Select(m => m.FragmentAreas ?? m.FragmentCorrelations), Is.All.Null);
+        Assert.That(others.Select(m => m.Ms1Quantity), Is.All.Null);
+    }
+
+    /// <summary>
+    /// A search reporting above a run q-value of 5% (CommonParameters.FilterThreshold) reads every target it can report, so no
+    /// reported row's quantity is blank for want of a read. (Noise, so that targets spread across q-values.)
+    /// </summary>
+    [Test]
+    public void AReportingThresholdAboveFivePercentIsReadToo()
+    {
+        var run = SyntheticDiaRun.Build(100, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, withMs1: true, noisePeaksPerScan: 3000);
+
+        var matches = Search(run, new DiaLibrarySearchParameters(), new CommonParameters(filterThreshold: 0.5));
+
+        var reportable = matches.Where(m => !m.IsDecoy && m.QValue <= 0.5).ToList();
+        Assert.That(reportable.Count(m => m.QValue > DiaLibrarySearchEngine.QuantityQValue), Is.GreaterThan(0), "targets between 5% and the threshold");
+        Assert.That(reportable.Select(m => m.FragmentAreas), Is.All.Not.Null);
+    }
+
+    /// <summary>
+    /// The areas are read again after the q-values, from the scans the run already holds, and only for the targets that pass:
+    /// every match, q-value and apex is the same with them and without. Calibration runs without them. (Two searches of the
+    /// same run already differ in a score's last digits, so scores are compared to 1e-12.)
+    /// </summary>
+    [Test]
+    public void ReadingTheQuantitiesChangesNoMatch()
+    {
+        var run = SyntheticDiaRun.Build(100, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 2) == 0, withMs1: true);
+
+        var with = Search(run, new DiaLibrarySearchParameters());
+        var without = Search(run, new DiaLibrarySearchParameters(QuantifyPrecursors: false));
+
+        Assert.That(with.Select(m => (m.PrecursorIndex, m.IsDecoy, m.QValue, m.ApexScanNumber, m.Quantity)),
+            Is.EqualTo(without.Select(m => (m.PrecursorIndex, m.IsDecoy, m.QValue, m.ApexScanNumber, m.Quantity))));
+        Assert.That(with.Select(m => m.Score), Is.EqualTo(without.Select(m => m.Score)).Within(1e-12));
+        Assert.That(with.Count(m => m.FragmentAreas is not null), Is.GreaterThan(40));
+        Assert.That(without.Select(m => m.FragmentAreas ?? m.FragmentCorrelations), Is.All.Null);
+        Assert.That(without.Select(m => m.Ms1Quantity), Is.All.Null);
+        Assert.That(DiaIrtSelfCalibration.CalibrationParameters(new DiaLibrarySearchParameters()).QuantifyPrecursors, Is.False);
+    }
+
+    /// <summary>
+    /// With DIA-NN's interference correction (QuantityInterferenceCorrection), a fragment's area is what remains once its trace
+    /// is clipped to its ratio to the best fragment (FragmentQuantity.InterferenceCorrectedAreas). Under heavy noise some areas
+    /// change; the correlations that choose the fragments do not, and neither does which targets are read.
+    /// </summary>
+    [Test]
+    public void InterferenceCorrectionChangesTheAreasNotTheCorrelations()
+    {
+        var run = SyntheticDiaRun.Build(100, entry => !entry.IsDecoy, noisePeaksPerScan: 3000);
+
+        var plain = Search(run, new DiaLibrarySearchParameters()).Where(m => m.FragmentAreas is not null).ToDictionary(m => m.PrecursorIndex);
+        var corrected = Search(run, new DiaLibrarySearchParameters(QuantityInterferenceCorrection: true)).Where(m => m.FragmentAreas is not null).ToList();
+
+        Assert.That(corrected, Has.Count.GreaterThan(40));
+        Assert.That(corrected.Select(m => m.PrecursorIndex), Is.EquivalentTo(plain.Keys));
+        Assert.That(corrected.Select(m => m.FragmentCorrelations), Is.EqualTo(corrected.Select(m => plain[m.PrecursorIndex].FragmentCorrelations)));
+        int changed = corrected.Count(m => !m.FragmentAreas!.SequenceEqual(plain[m.PrecursorIndex].FragmentAreas!));
+        Assert.That(changed, Is.GreaterThan(corrected.Count / 4));
+    }
+
+    /// <summary>A quantity sums at least FragmentQuantity.MinimumFragments fragments, and a correlation gate is from 0 to 1.</summary>
+    [Test]
+    public void TheQuantityRuleIsChecked()
+    {
+        Assert.That(new DiaLibrarySearchParameters(QuantityFragmentCount: 3).QuantityFragmentCount, Is.EqualTo(3));
+        Assert.That(new DiaLibrarySearchParameters(QuantityCorrelationGate: 1).QuantityCorrelationGate, Is.EqualTo(1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DiaLibrarySearchParameters(QuantityFragmentCount: 2));
+        Assert.Throws<ArgumentOutOfRangeException>(() => _ = new DiaLibrarySearchParameters() with { QuantityFragmentCount = 2 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DiaLibrarySearchParameters(QuantityCorrelationGate: -0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => _ = new DiaLibrarySearchParameters() with { QuantityCorrelationGate = 1.5 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DiaLibrarySearchParameters(QuantityCorrelationGate: double.NaN));
     }
 
     /// <summary>
@@ -1936,27 +2159,46 @@ public class DiaLibrarySearchEngineTests
     }
 
     /// <summary>
-    /// The search runs candidates in parallel; the result must not depend on the thread count, match for match, in
-    /// order, including every feature, score and q-value.
+    /// The search runs candidates in parallel, and iRT self-calibration runs searches of its own. As the task runs them,
+    /// neither may depend on the thread count: calibration, then the search with that calibration applied. Its MS1 offset,
+    /// fragment intensity table and iRT composition fit are all read inside the parallel scoring. Compared exactly: the
+    /// calibration, and every match in order (index, score, q-value, apex and every feature).
     /// </summary>
     [Test]
-    public void ParallelSearchGivesTheSameResultAsOneThread()
+    public void ParallelCalibrationAndSearchGiveTheSameResultAsOneThread()
     {
-        var run = SyntheticDiaRun.Build(200, entry => SyntheticDiaRun.Bucket(entry, 4) != 0, noisePeaksPerScan: 600);
+        var run = SyntheticDiaRun.Build(200, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, noisePeaksPerScan: 600,
+            withMs1: true, ppmOffset: 8);
         using var library = MslLibrary.Load(run.WriteLibrary(_directory));
-        DiaLibrarySearchResults Run(int threads) => (DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, EndpointMap,
-            new DiaLibrarySearchParameters(), new CommonParameters(maxThreadsToUsePerFile: threads), [], []).Run();
-
-        var one = Run(1).Matches;
-        var four = Run(4).Matches;
-
-        Assert.That(four, Has.Count.EqualTo(one.Count));
-        for (int i = 0; i < one.Count; i++)
+        (DiaIrtCalibration Calibration, List<DiaPrecursorMatch> Matches) Run(int threads)
         {
-            Assert.That(four[i].PrecursorIndex, Is.EqualTo(one[i].PrecursorIndex), $"row {i}");
-            Assert.That(four[i].Score, Is.EqualTo(one[i].Score), $"row {i}");
-            Assert.That(four[i].QValue, Is.EqualTo(one[i].QValue), $"row {i}");
-            Assert.That(four[i].Features, Is.EqualTo(one[i].Features), $"row {i}");
+            var common = new CommonParameters(maxThreadsToUsePerFile: threads);
+            var parameters = new DiaLibrarySearchParameters();
+            var calibration = DiaIrtSelfCalibration.Calibrate(run.Scans, library, parameters, common);
+            return (calibration, ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, calibration.Model,
+                calibration.ApplyTo(parameters), common, [], []).Run()).Matches);
+        }
+
+        var one = Run(1);
+        var four = Run(4);
+
+        // Without these, the calibrated scoring is not what runs in parallel
+        Assert.That(one.Calibration.Ms1Offset, Is.Not.Null);
+        Assert.That(one.Calibration.FragmentIntensities, Is.Not.Null);
+        Assert.That(one.Calibration.IrtComposition, Is.Not.Null);
+        Assert.That(four.Calibration.AnchorCount, Is.EqualTo(one.Calibration.AnchorCount));
+        Assert.That(four.Calibration.IrtHalfWindow, Is.EqualTo(one.Calibration.IrtHalfWindow));
+        for (int minute = 0; minute <= 10; minute++)
+            Assert.That(four.Calibration.Model.ToIrt(new RtMinutes(minute)).Value,
+                Is.EqualTo(one.Calibration.Model.ToIrt(new RtMinutes(minute)).Value), $"iRT at {minute} min");
+        Assert.That(four.Matches, Has.Count.EqualTo(one.Matches.Count));
+        for (int i = 0; i < one.Matches.Count; i++)
+        {
+            Assert.That(four.Matches[i].PrecursorIndex, Is.EqualTo(one.Matches[i].PrecursorIndex), $"row {i}");
+            Assert.That(four.Matches[i].Score, Is.EqualTo(one.Matches[i].Score), $"row {i}");
+            Assert.That(four.Matches[i].QValue, Is.EqualTo(one.Matches[i].QValue), $"row {i}");
+            Assert.That(four.Matches[i].ApexRt.Value, Is.EqualTo(one.Matches[i].ApexRt.Value), $"row {i}");
+            Assert.That(four.Matches[i].Features, Is.EqualTo(one.Matches[i].Features), $"row {i}");
         }
     }
 
@@ -2121,6 +2363,41 @@ public class DiaLibrarySearchEngineTests
         Assert.That(plain, Is.Not.Empty);
         Assert.That(withExtra, Is.EqualTo(plain));
         Assert.That(withMs2, Is.Not.EqualTo(plain), "searched, a scan in this window would change the matches");
+    }
+
+    /// <summary>
+    /// mzLib's Thermo reader moved a DIA scan's isolation centre onto any fragment peak within 0.1 m/z of it (before mzLib
+    /// #1637): a third of an Eclipse run's MS2 scans, which then read as 9,254 windows instead of 20. A run whose scans are
+    /// moved like that, a quarter up by 0.09 m/z and a quarter down by 0.06, must calibrate its iRT and masses and search
+    /// exactly as the run itself.
+    /// </summary>
+    [Test]
+    public void ScansAReaderMovedSlightlyStayInTheirWindow()
+    {
+        // Masses 8 ppm off, as in DiaMassCalibrationTests: mass calibration needs errors to fit
+        SyntheticDiaRun Build() => SyntheticDiaRun.Build(300, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, withMs1: true, ppmOffset: 8);
+        var run = Build();
+        // Moved scans are made from the same run built again, so the two pipelines share no scan or spectrum
+        var moved = Build().Scans.Select(scan => scan.MsnOrder != 2 || scan.OneBasedScanNumber % 4 is 0 or 2 ? scan
+            : SyntheticDiaRun.Scan(scan.MassSpectrum, scan.OneBasedScanNumber, scan.RetentionTime,
+                scan.IsolationMz + (scan.OneBasedScanNumber % 4 == 1 ? 0.09 : -0.06))).ToArray();
+        using var library = MslLibrary.Load(run.WriteLibrary(_directory));
+
+        string Pipeline(MsDataScan[] scans)
+        {
+            var parameters = new DiaLibrarySearchParameters();
+            var calibration = DiaIrtSelfCalibration.Calibrate(scans, library, parameters, new CommonParameters());
+            var matches = ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(scans, library, calibration.Model, calibration.ApplyTo(parameters),
+                new CommonParameters(), [], []).Run()).Matches;
+            var mass = DiaMassCalibration.Calibrate(scans, matches, library, new CommonParameters());
+            return $"{calibration.AnchorCount} {calibration.IrtHalfWindow:R} {calibration.Model.ToIrt(new RtMinutes(5)).Value:R}\n" +
+                $"{mass.Ms1Points} {mass.Ms2Points} {mass.Ms1MedianPpmBefore:R} {mass.Ms2MedianPpmBefore:R} {mass.Scans.Sum(s => s.MassSpectrum.XArray.Sum()):R}\n" +
+                string.Join("\n", matches.Select(m => $"{m.PrecursorIndex} {m.Score:R} {m.QValue:R} {m.ApexRt.Value:R}"));
+        }
+
+        Assert.That(moved.Where(s => s.MsnOrder == 2).Select(s => s.IsolationRange.Minimum).Distinct().Count(),
+            Is.EqualTo(3 * SyntheticDiaRun.WindowCount), "each window's scans sit at three centres");
+        Assert.That(Pipeline(moved), Is.EqualTo(Pipeline(run.Scans)));
     }
 
     /// <summary>

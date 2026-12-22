@@ -68,6 +68,26 @@ namespace Test
             return psms;
         }
 
+        private static SpectralMatch NotchAmbiguousPsm(double psmHypothesisQValue, double peptideHypothesisQValue)
+        {
+            var psm = Matches("PEPTIDEK", "trypsin", 1, 0, pepTrained: false)[0];
+            var alternate = new Protein("PEPTIDER", "acc_alternate")
+                .Digest(new DigestionParams(protease: "trypsin", minPeptideLength: 1), new List<Modification>(), new List<Modification>())
+                .First();
+            psm.AddOrReplace(alternate, psm.Score, 1, reportAllAmbiguity: true, matchedFragmentIons: new List<MatchedFragmentIon>());
+            psm.ResolveAllAmbiguities();
+            Set(psm, q: 0.5, notch: 2, pepQ: 2, pepTrained: false);
+            psm.PeptideFdrInfo = new FdrInfo { QValue = 0.5, QValueNotch = 2, PEP_QValue = 2 };
+
+            foreach (var hypothesis in psm.BestMatchingBioPolymersWithSetMods)
+            {
+                hypothesis.QValueNotch = psmHypothesisQValue;
+                hypothesis.PeptideQValueNotch = peptideHypothesisQValue;
+            }
+
+            return psm;
+        }
+
         private static void Set(SpectralMatch psm, double q, double notch, double pepQ, bool pepTrained = true, double pep = 0)
         {
             psm.SetFdrValues(1, 0, q, 1, 0, notch, pep, pepQ);
@@ -91,6 +111,9 @@ namespace Test
 
             var pooled = FilteredPsms.Filter(trained, Chosen(FilterType.QValue, 0.05));
             Assert.That((pooled.FilterType, pooled.FilterThreshold), Is.EqualTo((FilterType.QValue, 0.05)));
+
+            var combined = FilteredPsms.Filter(trained, Chosen(FilterType.QValueAndQValueNotch, 0.05));
+            Assert.That((combined.FilterType, combined.FilterThreshold), Is.EqualTo((FilterType.QValueAndQValueNotch, 0.05)));
         }
 
         // The maintainer's request: unnamed, the filter is the PEP q-value bottom-up and the q-value notch for top-down
@@ -192,6 +215,72 @@ namespace Test
             Set(psm, q: 0.001, notch: 0.5, pepQ: 2, pepTrained: false);
             Assert.That(FilteredPsms.Filter(new[] { psm }, Chosen(FilterType.QValue, 0.05)).FilteredPsmsList, Has.Count.EqualTo(1),
                 "PEP training does not matter to it");
+        }
+
+        [Test]
+        public static void CombinedQValueAndQValueNotchFilterRequiresBothValuesAtTheThreshold()
+        {
+            var psms = Matches("PEPTIDEK", "trypsin", 3, 0, pepTrained: true);
+            Set(psms[0], q: 0.01, notch: 0.01, pepQ: 0.01);
+            Set(psms[1], q: 0.011, notch: 0.001, pepQ: 0.01);
+            Set(psms[2], q: 0.001, notch: 0.011, pepQ: 0.01);
+
+            var filtered = FilteredPsms.Filter(psms, Chosen(FilterType.QValueNotch, 0.01),
+                includeAmbiguousMods: false,
+                filterType: FilterType.QValueAndQValueNotch);
+
+            Assert.That(filtered.FilteredPsmsList, Is.EqualTo(new[] { psms[0] }));
+            Assert.That(filtered.GetFilterValue(psms[0]), Is.EqualTo(0.01));
+        }
+
+        [Test]
+        public static void NotchAmbiguousFiltering_DefaultMatchesThePreviousPsmPredicate_AndOptInKeepsPassingHypotheses()
+        {
+            var ambiguous = NotchAmbiguousPsm(psmHypothesisQValue: 0.001, peptideHypothesisQValue: 0.001);
+            var ordinaryPass = Matches("ORDINARYK", "trypsin", 1, 0, pepTrained: false)[0];
+            Set(ordinaryPass, q: 0.5, notch: 0.01, pepQ: 2, pepTrained: false);
+            var ordinaryFail = Matches("FAILINGK", "trypsin", 1, 0, pepTrained: false)[0];
+            Set(ordinaryFail, q: 0.5, notch: 0.2, pepQ: 2, pepTrained: false);
+            var ambiguousFail = NotchAmbiguousPsm(psmHypothesisQValue: 0.2, peptideHypothesisQValue: 0.2);
+            const double threshold = 0.05;
+            var input = new[] { ordinaryPass, ordinaryFail, ambiguous, ambiguousFail };
+
+            bool PreviousPredicate(SpectralMatch psm) => psm.PsmFdrInfo.QValueNotch <= threshold
+                || (Math.Abs(psm.PsmFdrInfo.QValueNotch - 2) < 0.001
+                    && psm.BestMatchingBioPolymersWithSetMods.Any(h => h.QValueNotch.HasValue && h.QValueNotch <= threshold));
+
+            var defaultFiltered = FilteredPsms.Filter(input, Chosen(FilterType.QValueNotch, threshold),
+                includeAmbiguous: true, includeAmbiguousMods: true);
+            var optInFiltered = FilteredPsms.Filter(input, Chosen(FilterType.QValueNotch, threshold),
+                includeAmbiguous: true, includeAmbiguousMods: true, includeNotchAmbiguous: true);
+
+            Assert.That(input.Where(PreviousPredicate), Is.EqualTo(new[] { ordinaryPass, ambiguous }));
+            Assert.That(defaultFiltered.FilteredPsmsList, Is.EqualTo(new[] { ordinaryPass }), "the new option must remain opt-in");
+            Assert.That(optInFiltered.FilteredPsmsList, Is.EqualTo(new[] { ordinaryPass, ambiguous }));
+            Assert.That(ambiguous.BestMatchingBioPolymersWithSetMods.Count(), Is.EqualTo(2),
+                "filtering must not perform notch disambiguation or mutate hypotheses");
+        }
+
+        [Test]
+        public static void NotchAmbiguousFiltering_DropsWhenEveryHypothesisFails()
+        {
+            var ambiguous = NotchAmbiguousPsm(psmHypothesisQValue: 0.2, peptideHypothesisQValue: 0.2);
+
+            var filtered = FilteredPsms.Filter(new[] { ambiguous }, Chosen(FilterType.QValueNotch, 0.05),
+                includeAmbiguous: true, includeAmbiguousMods: true, includeNotchAmbiguous: true);
+
+            Assert.That(filtered.FilteredPsmsList, Is.Empty);
+        }
+
+        [Test]
+        public static void NotchAmbiguousFiltering_UsesPeptideLevelHypothesisNotchValues()
+        {
+            var ambiguous = NotchAmbiguousPsm(psmHypothesisQValue: 0.2, peptideHypothesisQValue: 0.001);
+
+            var filtered = FilteredPsms.Filter(new[] { ambiguous }, Chosen(FilterType.QValueNotch, 0.05),
+                includeAmbiguous: true, includeAmbiguousMods: true, filterAtPeptideLevel: true, includeNotchAmbiguous: true);
+
+            Assert.That(filtered.FilteredPsmsList, Is.EqualTo(new[] { ambiguous }));
         }
 
         // Spec 5 (README C): one protease trained PEP, the other did not.
@@ -333,6 +422,72 @@ namespace Test
             Assert.That(groups["Y"].BestPeptidePEP, Is.EqualTo(0.01), "the best-scoring match's PEP, not the repeat's 0");
             Assert.That(groups["Y"].BestPeptidePepQValue, Is.EqualTo(0.01), "the best-scoring match's PEP q-value, not the repeat's 0");
             Assert.That((groups["X"].QValue, groups["Y"].QValue), Is.EqualTo((0.0, 0.5)), "Y ranks after the decoy");
+        }
+
+        // The "Best Peptide PEP" column reports the estimated PEP of the same match, at peptide level, as the PEP q-value
+        // beside it is. Y's best-scoring match has 0.02 at peptide level and 0.004 at PSM level; its repeat has a lower
+        // PSM-level estimate and no peptide-level one. W's match never got a peptide-level estimate, so W reports its
+        // PSM-level one. X was never estimated and reports the classifier's value.
+        [Test]
+        public static void ProteinFdr_ReportsThePeptideLevelEstimatedPepOfTheBestScoringMatch()
+        {
+            var x = OneGroup("X", "ACDEFK", decoy: false, score: 60, notch: 0.001, pep: 0.0001, peptidePepQ: 0.0001);
+            var y = OneGroup("Y", "GHILMK", decoy: false, score: 50, notch: 0.001, pep: 0.01, peptidePepQ: 0.01);
+            var w = OneGroup("W", "NQSTVK", decoy: false, score: 40, notch: 0.001, pep: 0.005, peptidePepQ: 0.005);
+            y.Psm.PsmFdrInfo.EstimatedPep = 0.004;
+            y.Psm.PeptideFdrInfo.EstimatedPep = 0.02;
+            w.Psm.PsmFdrInfo.EstimatedPep = 0.03;
+            var repeat = Repeat(y.Psm, score: 20, pep: 0);
+            repeat.PeptideFdrInfo = new FdrInfo { PEP_QValue = 2 };
+            repeat.PsmFdrInfo.EstimatedPep = 0.001;
+
+            var results = (ProteinScoringAndFdrResults)new ProteinScoringAndFdrEngine(
+                new List<ProteinGroup> { x.Group, y.Group, w.Group }, new List<SpectralMatch> { x.Psm, y.Psm, repeat, w.Psm },
+                noOneHitWonders: false, treatModPeptidesAsDifferentPeptides: true, mergeIndistinguishableProteinGroups: false, Chosen(FilterType.PepQValue),
+                new List<(string, CommonParameters)>(), new List<string>()).Run();
+            var groups = results.SortedAndScoredProteinGroups.ToDictionary(g => g.ProteinGroupName);
+
+            Assert.That(groups["Y"].BestPeptideEstimatedPEP, Is.EqualTo(0.02), "peptide level, not the match's 0.004 or the repeat's 0.001");
+            Assert.That(groups["Y"].BestPeptidePEP, Is.EqualTo(0.01), "the classifier's value, which is not reported, is left as it was");
+            Assert.That(groups["W"].BestPeptideEstimatedPEP, Is.EqualTo(0.03), "no peptide-level estimate, so the PSM-level one");
+            Assert.That(groups["X"].BestPeptideEstimatedPEP, Is.Null, "nothing was estimated");
+            Assert.That(groups["X"].ToString().Split('\t').Last(), Is.EqualTo(0.0001.ToString()), "so the column falls back to the classifier's value");
+        }
+
+        // A match ambiguous in which modifications it carries belongs to no one peptide, so its group reads the match's own
+        // estimates: V1's at peptide level, and V2's at PSM level, as V2 has no peptide-level values at all.
+        [Test]
+        public static void ProteinFdr_EstimatedPepOfAModificationAmbiguousMatchIsItsOwn()
+        {
+            static (ProteinGroup Group, SpectralMatch Psm) Ambiguous(string accession, string sequence, double score)
+            {
+                var one = OneGroup(accession, sequence, decoy: false, score: score, notch: 0.001, pep: 0.005);
+                ModificationMotif.TryGetMotif("K", out var motif);
+                var acetyl = new Modification(_originalId: "Acetylation", _modificationType: "Test", _target: motif, _locationRestriction: "Anywhere.", _monoisotopicMass: 42.010565);
+                one.Psm.AddOrReplace(new PeptideWithSetModifications($"{sequence}[Test:{acetyl.IdWithMotif}]", new Dictionary<string, Modification> { { acetyl.IdWithMotif, acetyl } },
+                    digestionParams: new DigestionParams(), p: new Protein(sequence, accession), oneBasedStartResidueInProtein: 1, oneBasedEndResidueInProtein: sequence.Length),
+                    score, 0, true, new List<MatchedFragmentIon>());
+                one.Psm.ResolveAllAmbiguities();
+                Assert.That(one.Psm.BaseSequence, Is.EqualTo(sequence));
+                Assert.That(one.Psm.FullSequence, Is.Null);
+                Assert.That(one.Psm.IsLocalizationAmbiguous, Is.False);
+                return one;
+            }
+
+            var v1 = Ambiguous("V1", "ACDEFK", score: 60);
+            v1.Psm.PsmFdrInfo.EstimatedPep = 0.01;
+            v1.Psm.PeptideFdrInfo.EstimatedPep = 0.04;
+            var v2 = Ambiguous("V2", "GHILMK", score: 50);
+            v2.Psm.PsmFdrInfo.EstimatedPep = 0.05;
+            v2.Psm.PeptideFdrInfo = null;
+
+            new ProteinScoringAndFdrEngine(
+                new List<ProteinGroup> { v1.Group, v2.Group }, new List<SpectralMatch> { v1.Psm, v2.Psm },
+                noOneHitWonders: false, treatModPeptidesAsDifferentPeptides: false, mergeIndistinguishableProteinGroups: false, Chosen(FilterType.QValueNotch),
+                new List<(string, CommonParameters)>(), new List<string>()).Run();
+
+            Assert.That(v1.Group.BestPeptideEstimatedPEP, Is.EqualTo(0.04));
+            Assert.That(v2.Group.BestPeptideEstimatedPEP, Is.EqualTo(0.05));
         }
 
         // Under the PEP q-value filter, protein groups rank by their best peptide PEP q-value, not by raw PEP. The top block
@@ -819,6 +974,7 @@ namespace Test
             Assert.That((common.IdentificationFilter, common.FilterThreshold), Is.EqualTo((filter, threshold)));
         }
 
+        // The twelve test TOMLs that name both old keys are kept as they are, as old task files. Each keeps what it meant.
         [Test]
         [TestCase(@"GlycoTestData\GlycoSnip.toml")]
         [TestCase(@"GlycoTestData\Glyco_Isobaric_testing.toml")]
@@ -863,6 +1019,7 @@ namespace Test
             Assert.That((file.IdentificationFilter, file.FilterThreshold), Is.EqualTo((FilterType.QValueNotch, 0.02)));
         }
 
+        // A copy keeps the record of an old file, and resolves as the original does
         [Test]
         public static void SearchTask_AnOldGuiPepTask_UsesThePepFilter()
         {

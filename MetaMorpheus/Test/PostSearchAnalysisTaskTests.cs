@@ -120,7 +120,7 @@ namespace Test
             var allResults = File.ReadAllLines(allResultsFile);
 
             // Task2-SearchTaskconfig.toml is an old GUI PEP task (no IdentificationFilter): it is read as the PEP q-value filter.
-            Assert.That(allResults[10], Is.EqualTo("All target PSMs with pep q-value <= 0.01: 374"));
+            Assert.That(allResults[10], Is.EqualTo("All target PSMs with pep q-value <= 0.01: 376"));
             Assert.That(allResults[11], Is.EqualTo("All target peptides with pep q-value <= 0.01: 151"));
             Assert.That(allResults[12], Is.EqualTo("All target protein groups with pep q-value <= 0.01 (1% FDR): 144"));
             Assert.That(allResults[13], Is.EqualTo("All Precursors: 1070"));
@@ -142,7 +142,7 @@ namespace Test
             var resultsFile = Path.Combine(outputFolder, @"postSearchAnalysisTaskTestOutput\results.txt");
             var results = File.ReadAllLines(resultsFile);
 
-            Assert.That(results[5], Is.EqualTo("All target PSMs with pep q-value <= 0.01: 374"));
+            Assert.That(results[5], Is.EqualTo("All target PSMs with pep q-value <= 0.01: 376"));
             Assert.That(results[6], Is.EqualTo("All target peptides with pep q-value <= 0.01: 151"));
             Assert.That(results[7], Is.EqualTo("All target protein groups with pep q-value <= 0.01 (1% FDR): 144"));
             Assert.That(results[8], Is.EqualTo("All Precursors: 1070"));
@@ -1391,7 +1391,7 @@ namespace Test
         private static string FdrState(SpectralMatch match)
         {
             static string Of(FdrInfo f) => f == null ? "none" : FormattableString.Invariant(
-                $"q {f.QValue:R}, notch q {f.QValueNotch:R}, PEP {f.PEP:R}, PEP q {f.PEP_QValue:R}, T {f.CumulativeTarget:R}, D {f.CumulativeDecoy:R}, notch T {f.CumulativeTargetNotch:R}, notch D {f.CumulativeDecoyNotch:R}");
+                $"q {f.QValue:R}, notch q {f.QValueNotch:R}, PEP {f.PEP:R}, PEP q {f.PEP_QValue:R}, estimated PEP {(f.EstimatedPep.HasValue ? f.EstimatedPep.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture) : "none")}, T {f.CumulativeTarget:R}, D {f.CumulativeDecoy:R}, notch T {f.CumulativeTargetNotch:R}, notch D {f.CumulativeDecoyNotch:R}");
             string hypotheses = string.Join("; ", match.BestMatchingBioPolymersWithSetMods.Select(h => FormattableString.Invariant(
                 $"{h.QValueNotch:R} {h.CumulativeTargetNotch:R} {h.CumulativeDecoyNotch:R} {h.PeptideQValueNotch:R} {h.PeptideCumulativeTargetNotch:R} {h.PeptideCumulativeDecoyNotch:R}")));
             return $"PSM [{Of(match.PsmFdrInfo)}] peptide [{Of(match.PeptideFdrInfo)}] PSM count {match.PsmCount} hypotheses [{hypotheses}]";
@@ -1560,6 +1560,112 @@ namespace Test
                 Assert.That(results[("a", proteins)], Does.EndWith(": 1"));
                 Assert.That(results[("b", proteins)], Does.EndWith(": 1"),
                     "in b.mzML X ranks by its peptide's whole-search PEP q-value, 0.001, ahead of the decoy's 0.005");
+            }
+            finally
+            {
+                if (Directory.Exists(outputFolder))
+                {
+                    Directory.Delete(outputFolder, true);
+                }
+            }
+        }
+
+        /// <summary>
+        /// #3004. A match ambiguous between two isobaric peptides of two proteins has no full sequence when the
+        /// peptide-level FDR picks each peptide's best-scoring match, so another match represents its peptide. Parsimony
+        /// keeps one of the proteins and resolves the match, which then scores best among its peptide's matches: it is the
+        /// peptide's row in AllPeptides.psmtsv and the match protein FDR reads. It must carry peptide-level values.
+        /// A semi- or non-specific search is left as its engine scored it: that engine computed FDR for each FDR category.
+        /// </summary>
+        [TestCase(SearchType.Classic)]
+        [TestCase(SearchType.NonSpecific)]
+        public static void AMatchParsimonyResolvesGetsItsPeptidesQValues(SearchType searchType)
+        {
+            string outputFolder = Path.Combine(TestContext.CurrentContext.TestDirectory, "ParsimonyResolvedPeptideQValues" + searchType);
+            if (Directory.Exists(outputFolder))
+            {
+                Directory.Delete(outputFolder, true);
+            }
+            Directory.CreateDirectory(outputFolder);
+
+            try
+            {
+                var digestionParams = new DigestionParams(protease: "trypsin", minPeptideLength: 1);
+                var commonParameters = new CommonParameters(digestionParams: digestionParams);
+                string file = Path.Combine(outputFolder, "a.mzML");
+                var fileSpecificParameters = new List<(string, CommonParameters)> { (file, commonParameters) };
+
+                // LN and VQ have the same mass, so LNLYELK and VQLYELK explain one spectrum equally well. ACDEFGR makes
+                // KEPT the parsimonious protein, so parsimony drops DROPPED from the ambiguous match. GGLNR and GGVQR, whose
+                // proteins nothing else supports, stay ambiguous; their match outscores the other, so it is the one that
+                // carries the values of the matches with no full sequence, as in a real search.
+                var kept = new Protein("LNLYELKACDEFGR", "KEPT");
+                var dropped = new Protein("VQLYELK", "DROPPED");
+                var unresolved1 = new Protein("GGLNR", "UNRESOLVED1");
+                var unresolved2 = new Protein("GGVQR", "UNRESOLVED2");
+                PeptideWithSetModifications Peptide(Protein protein, string sequence) => (PeptideWithSetModifications)protein
+                    .Digest(digestionParams, new List<Modification>(), new List<Modification>())
+                    .First(p => p.BaseSequence == sequence);
+                SpectralMatch Match(PeptideWithSetModifications peptide, int scanNumber, double score) =>
+                    new PeptideSpectralMatch(peptide, 0, score, scanNumber - 1,
+                        NullMassTestScan(file, commonParameters, scanNumber), commonParameters, new List<MatchedFragmentIon>());
+
+                SpectralMatch ambiguous = Match(Peptide(kept, "LNLYELK"), 1, 20);
+                ambiguous.AddOrReplace(Peptide(dropped, "VQLYELK"), 20, 0, reportAllAmbiguity: true, new List<MatchedFragmentIon>());
+                SpectralMatch repeat = Match(Peptide(kept, "LNLYELK"), 2, 10);
+                SpectralMatch other = Match(Peptide(kept, "ACDEFGR"), 3, 15);
+                SpectralMatch stillAmbiguous = Match(Peptide(unresolved1, "GGLNR"), 4, 30);
+                stillAmbiguous.AddOrReplace(Peptide(unresolved2, "GGVQR"), 30, 0, reportAllAmbiguity: true, new List<MatchedFragmentIon>());
+                var allMatches = new List<SpectralMatch> { ambiguous, repeat, other, stillAmbiguous };
+                allMatches.ForEach(p => p.ResolveAllAmbiguities());
+
+                new FdrAnalysisEngine(allMatches, 1, commonParameters, fileSpecificParameters, new List<string>(), doPEP: false).Run();
+                Assert.That(ambiguous.FullSequence, Is.Null, "the case: the match is ambiguous when FDR runs");
+                Assert.That(ambiguous.PeptideFdrInfo.QValue, Is.EqualTo(2), "the case: the match carries no peptide-level values");
+                Assert.That(repeat.PeptideFdrInfo.QValue, Is.LessThan(2), "the case: LNLYELK's values sit on its unambiguous match");
+
+                PostSearchAnalysisTask task = new()
+                {
+                    Parameters = new PostSearchAnalysisParameters
+                    {
+                        SearchParameters = new SearchParameters
+                        {
+                            SearchType = searchType,
+                            DoParsimony = true,
+                            DoLabelFreeQuantification = false,
+                            DoMultiplexQuantification = false,
+                        },
+                        OutputFolder = outputFolder,
+                        SearchTaskId = "TestTask",
+                        AllSpectralMatches = allMatches,
+                        CurrentRawFileList = new List<string> { file },
+                        MyFileManager = new MyFileManager(true),
+                        FixedModifications = new List<Modification>(),
+                        VariableModifications = new List<Modification>(),
+                        ListOfDigestionParams = new HashSet<IDigestionParams> { digestionParams },
+                        DatabaseFilenameList = new List<DbForTask>(),
+                        FileSettingsList = new FileSpecificParameters[] { null },
+                    },
+                    CommonParameters = commonParameters,
+                    FileSpecificParameters = fileSpecificParameters,
+                };
+                List<double[]> QValues() => allMatches.Select(p => new[] { p.PsmFdrInfo.QValue, p.PsmFdrInfo.QValueNotch,
+                    p.PeptideFdrInfo.QValue, p.PeptideFdrInfo.QValueNotch }).ToList();
+                List<double[]> qValuesBeforeParsimony = QValues();
+                InvokePrivate(task, "ConstructResultsDictionary");
+                InvokePrivate(task, "ProteinAnalysis");
+
+                Assert.That(ambiguous.FullSequence, Is.EqualTo("LNLYELK"), "the case: parsimony resolved the match");
+                Assert.That(stillAmbiguous.FullSequence, Is.Null, "the case: parsimony left the other match ambiguous");
+                if (searchType == SearchType.NonSpecific)
+                {
+                    Assert.That(QValues(), Is.EqualTo(qValuesBeforeParsimony), "a non-specific search keeps its engine's q-values");
+                    return;
+                }
+                SpectralMatch row = allMatches.CollapseToPeptides(filterAtPeptideLevel: true).Single(p => p.FullSequence == "LNLYELK");
+                Assert.That(row, Is.SameAs(ambiguous), "the resolved match is LNLYELK's best-scoring match");
+                Assert.That(row.PeptideFdrInfo.QValue, Is.LessThan(2), "LNLYELK's row carries its peptide-level q-value");
+                Assert.That(row.PeptideFdrInfo.QValueNotch, Is.LessThan(2), "and its peptide-level q-value notch");
             }
             finally
             {
