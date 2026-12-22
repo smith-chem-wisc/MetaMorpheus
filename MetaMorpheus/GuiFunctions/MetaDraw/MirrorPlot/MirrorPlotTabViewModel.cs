@@ -111,6 +111,13 @@ public class MirrorPlotTabViewModel : MetaDrawTabViewModel
         if (scanA == null || scanB == null)
             return;
 
+        // A scan without peaks cannot be normalized or drawn.
+        if (scanA.MassSpectrum.Size == 0 || scanB.MassSpectrum.Size == 0)
+        {
+            MessageBoxHelper.Warn("Cannot draw the mirror plot: at least one of the selected scans has no peaks.");
+            return;
+        }
+
         var ionsA = SelectedLeftPsm.MatchedIons;
         var ionsB = SelectedRightPsm.MatchedIons;
 
@@ -277,11 +284,12 @@ public class MirrorPlotTabViewModel : MetaDrawTabViewModel
                 var normalizedEnvelope = envIon.Envelope is null
                     ? null
                     : new IsotopicEnvelope(
+                        envIon.Envelope.PrecursorId,
                         envIon.Envelope.Peaks.Select(p => (p.mz, p.intensity / maxIntensity)).ToList(),
                         envIon.Envelope.MonoisotopicMass,
                         envIon.Envelope.Charge,
                         envIon.Envelope.TotalIntensity / maxIntensity,
-                        envIon.Envelope.Peaks.Count);
+                        envIon.Envelope.Score);
 
                 normalized.Add(new MatchedFragmentIonWithEnvelope(product, ion.Mz,
                     normalizedIntensity, ion.Charge, normalizedEnvelope));

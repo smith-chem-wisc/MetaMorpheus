@@ -669,6 +669,67 @@ namespace Test.MetaDraw
         }
 
         [Test]
+        [TestCase(true, true)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(false, false)]
+        public void MirrorPlotRebuild_ScanWithoutPeaks_DoesNotThrowOrBuildPlot(bool useRelativeIntensity, bool emptyScanOnTop)
+        {
+            var allPsms = metadrawLogic.FilteredListOfPsms.ToList();
+            var otherPsm = allPsms.First(p => p.Ms2ScanNumber != psm.Ms2ScanNumber);
+            var file = new EmptyScanDataFile(metadrawLogic.MsDataFiles[psm.FileNameWithoutExtension], otherPsm.Ms2ScanNumber);
+
+            var mirrorPlotViewModel = new GuiFunctions.MetaDraw.MirrorPlotTabViewModel { MirrorPlotView = new OxyPlot.Wpf.PlotView() };
+            mirrorPlotViewModel.ProcessMirrorData(allPsms, new Dictionary<string, MsDataFile> { [psm.FileNameWithoutExtension] = file });
+            mirrorPlotViewModel.UseRelativeIntensity = useRelativeIntensity;
+            mirrorPlotViewModel.SelectedLeftPsm = emptyScanOnTop ? otherPsm : psm;
+            mirrorPlotViewModel.SelectedRightPsm = emptyScanOnTop ? psm : otherPsm;
+
+            // RefreshPlot catches drawing errors, so call the rebuild directly to see whether it throws
+            Assert.DoesNotThrow(() => mirrorPlotViewModel.RebuildMirrorPlot());
+            Assert.That(mirrorPlotViewModel.MirrorPlot, Is.Null);
+        }
+
+        /// <summary>
+        /// Reads scans from another file, but returns one of them without any peaks
+        /// </summary>
+        private class EmptyScanDataFile(MsDataFile source, int emptyScanNumber) : MsDataFile("EmptyScan.mzML")
+        {
+            public override MsDataScan GetOneBasedScanFromDynamicConnection(int scanNumber, IFilteringParams filterParams = null)
+            {
+                var scan = source.GetOneBasedScanFromDynamicConnection(scanNumber, filterParams);
+                if (scanNumber != emptyScanNumber)
+                    return scan;
+                return new MsDataScan(new MzSpectrum(Array.Empty<double>(), Array.Empty<double>(), false), scan.OneBasedScanNumber,
+                    scan.MsnOrder, scan.IsCentroid, scan.Polarity, scan.RetentionTime, scan.ScanWindowRange, scan.ScanFilter,
+                    scan.MzAnalyzer, 0, scan.InjectionTime, scan.NoiseData, scan.NativeId);
+            }
+
+            public override MsDataFile LoadAllStaticData(FilteringParams filteringParams = null, int maxThreads = 1) => throw new NotSupportedException();
+            public override SourceFile GetSourceFile() => throw new NotSupportedException();
+            public override void InitiateDynamicConnection() { }
+            public override void CloseDynamicConnection() { }
+        }
+
+        [Test]
+        public void MirrorPlotNormalizeIons_KeepsEnvelopeScoreAndPrecursorId()
+        {
+            var peaks = new List<(double mz, double intensity)> { (500.0, 200.0), (500.5, 100.0) };
+            var envelope = new IsotopicEnvelope(7, peaks, 998.0, 2, 300.0, 0.93);
+            var ion = new MatchedFragmentIonWithEnvelope(psm.MatchedIons.First().NeutralTheoreticalProduct, 500.0, 200.0, 2, envelope);
+
+            var normalizeIons = typeof(GuiFunctions.MetaDraw.MirrorPlotTabViewModel)
+                .GetMethod("NormalizeIons", BindingFlags.NonPublic | BindingFlags.Static);
+            var result = (List<MatchedFragmentIon>)normalizeIons!.Invoke(null, new object[] { new List<MatchedFragmentIon> { ion }, 200.0 });
+            var normalized = ((MatchedFragmentIonWithEnvelope)result!.Single()).Envelope;
+
+            Assert.That(normalized.Score, Is.EqualTo(0.93));
+            Assert.That(normalized.PrecursorId, Is.EqualTo(7));
+            Assert.That(normalized.TotalIntensity, Is.EqualTo(1.5));
+            Assert.That(normalized.Peaks.Select(p => p.intensity), Is.EqualTo(new[] { 1.0, 0.5 }));
+        }
+
+        [Test]
         public void MirrorPlotRenderToBitmap_BackgroundMatchesExportFormat()
         {
             var renderMethod = typeof(GuiFunctions.MetaDraw.MirrorPlotTabViewModel)
