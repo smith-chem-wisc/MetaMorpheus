@@ -422,7 +422,7 @@ namespace Test
 
             string found = MetaMorpheusTask.GetExistingFolderWithIndices(EngineFor(snapshot), TaskDatabases(database));
 
-            Assert.That(found, Is.Not.Null, "round two lost round one's index and would crash on a null peptide index");
+            Assert.That(found, Is.Not.Null, "round two lost round one's index and would build it again");
         }
 
         [Test]

@@ -422,6 +422,14 @@ namespace MetaMorpheusGUI
                     default:
                         break;
                 }
+
+                if (TaskWindowCleavagePromoting.RecommendTickingTheBox((DigestionAgent)ProteaseComboBox.SelectedItem,
+                        CheckBoxRespectCleavagePromotingModifications.IsChecked == true,
+                        TaskWindowSearchMode.Preserve(TheTask.CommonParameters.DigestionParams).SearchModeType)
+                    && UpdateGUISettings.UseOGlycoproteaseRecommendedSettings())
+                {
+                    CheckBoxRespectCleavagePromotingModifications.IsChecked = true;
+                }
             }
         }
 
@@ -556,6 +564,12 @@ namespace MetaMorpheusGUI
             {
                 listOfModsFixed.AddRange(heh.Children.Where(b => b.Use).Select(b => (b.Parent.DisplayName, b.ModName)));
             }
+
+            if (!TaskValidator.FixedModCheck(listOfModsFixed))
+            {
+                return;
+            }
+
             bool parseMaxThreadsPerFile = int.Parse(MaxThreadsTextBox.Text, CultureInfo.InvariantCulture) <= Environment.ProcessorCount && int.Parse(MaxThreadsTextBox.Text, CultureInfo.InvariantCulture) > 0;
 
             DeconvolutionParameters precursorDeconvolutionParameters = DeconHostViewModel.PrecursorDeconvolutionParameters.Parameters;

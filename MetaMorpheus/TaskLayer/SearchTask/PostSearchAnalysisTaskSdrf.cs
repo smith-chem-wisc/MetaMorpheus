@@ -122,7 +122,8 @@ namespace TaskLayer
         /// or for that file and channel, copied cell for cell (sdrf D50, QuantProject 037 B2). The assay half is built
         /// exactly as without one, and the design file still gives the technical replicate and fraction. A file or
         /// channel the input cannot describe with exactly one row refuses the whole SDRF, listing every such case,
-        /// because copying from the wrong row, or from none, would misdescribe a sample.
+        /// because copying from the wrong row, or from none, would misdescribe a sample. The one exception is a channel
+        /// the design marks empty: it held no sample, so its row says so (<see cref="EmptyChannelsWithoutRow"/>).
         /// </summary>
         private IEnumerable<SdrfRowInput> BuildSdrfRows(SdrfSearchScoping inputSdrf = null)
         {
@@ -190,6 +191,8 @@ namespace TaskLayer
             }
 
             var organism = ResolveOrganismFromSearchDatabase();
+            var emptyChannelNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var emptyChannelsWritten = new List<string>();
 
             foreach (var rawFilePath in Parameters.CurrentRawFileList)
             {
@@ -218,14 +221,28 @@ namespace TaskLayer
                     }
                     else
                     {
+                        string fileName = Path.GetFileName(rawFilePath);
+                        var emptyWithoutRow = inputSdrf is null
+                            ? new HashSet<string>()
+                            : EmptyChannelsWithoutRow(inputSdrf, fileName, tagType.Value, tmtFile);
                         foreach (var row in BuildChannelRows(tmtFile, tagType.Value, organism,
                                      BuildAssay(rawFilePath, common, tmtFile.TechnicalReplicate, tmtFile.Fraction),
                                      isobaricSourceNames))
                         {
+                            string channel = ChannelOf(tagType.Value, row.Sample.Label?.Name);
                             if (inputSdrf is null)
                                 yield return row;
-                            else if (InputRowOfChannel(inputSdrf, Path.GetFileName(rawFilePath), tagType.Value,
-                                         ChannelOf(tagType.Value, row.Sample.Label?.Name), refused) is { } channelRow)
+                            else if (channel is not null && emptyWithoutRow.Contains(channel))
+                            {
+                                emptyChannelsWritten.Add($"{row.Sample.Label.Name} (plex {tmtFile.Plex})");
+                                string name = EmptyChannelSourceName(inputSdrf, row.Sample.SourceName,
+                                    isobaricSourceNames.Values, emptyChannelNames);
+                                yield return row with
+                                {
+                                    Sample = CopiedSample(inputSdrf, EmptyChannelRow(inputSdrf, name), row.Sample.Label)
+                                };
+                            }
+                            else if (InputRowOfChannel(inputSdrf, fileName, tagType.Value, channel, refused) is { } channelRow)
                                 yield return row with { Sample = CopiedSample(inputSdrf, channelRow, row.Sample.Label) };
                         }
                         continue;
@@ -247,8 +264,8 @@ namespace TaskLayer
 
                 // An isobaric file described once is named beside the channels, so its stem is checked too.
                 string isobaricFileName = isobaricSourceNames is not null
-                    && isobaricSourceNames.TryGetValue((rawFilePath, null), out var fileName)
-                        ? fileName
+                    && isobaricSourceNames.TryGetValue((rawFilePath, null), out var describedOnceName)
+                        ? describedOnceName
                         : null;
 
                 var sample = new SdrfSample
@@ -281,6 +298,11 @@ namespace TaskLayer
             // two ever disagree, the SDRF is still refused rather than written with a sample missing.
             if (refused.Any())
                 throw InputSdrfRefused(refused);
+
+            if (emptyChannelsWritten.Any())
+                Warn("The input SDRF has no row for these channels, which " + GlobalVariables.TmtExperimentalDesignFileName +
+                     " marks empty, so their sample columns are written 'not available' (characteristics[sample type], if " +
+                     "the input has it, 'empty'): " + string.Join(", ", emptyChannelsWritten.Distinct()) + ".");
 
             // With an input SDRF, each such file's sample columns are its one input row's; only its channels are missing.
             if (describedOnce.Any())
@@ -350,7 +372,8 @@ namespace TaskLayer
 
         /// <summary>
         /// The input rows this search copies: one per file it describes once, and one per annotated channel of each file
-        /// in <paramref name="channelFiles"/> (keyed by full path, as BuildSdrfRows keys them), with every reason it cannot
+        /// in <paramref name="channelFiles"/> (keyed by full path, as BuildSdrfRows keys them), an empty channel the input
+        /// leaves out aside (<see cref="EmptyChannelsWithoutRow"/>), with every reason it cannot
         /// copy one added to <paramref name="refused"/> as BuildSdrfRows adds it. Shared with SearchTask's pre-run warning,
         /// so a search is told before it runs what the writer will refuse, and only the rows it will copy are checked for
         /// blank sample facts (QuantProject 067 R1, R3).
@@ -363,9 +386,13 @@ namespace TaskLayer
             {
                 string fileName = Path.GetFileName(path);
                 if (tagType is not null && channelFiles.TryGetValue(Path.GetFullPath(path), out var tmtFile))
+                {
+                    var emptyWithoutRow = EmptyChannelsWithoutRow(inputSdrf, fileName, tagType.Value, tmtFile);
                     rows.AddRange(tmtFile.Annotations
+                        .Where(a => !emptyWithoutRow.Contains(a.Tag.Trim()))
                         .Select(a => InputRowOfChannel(inputSdrf, fileName, tagType.Value, a.Tag, refused))
                         .Where(r => r is not null));
+                }
                 else if (InputRowOfFile(inputSdrf, fileName, refused) is { } row)
                     rows.Add(row);
             }
@@ -421,6 +448,55 @@ namespace TaskLayer
                     : ""));
             return null;
         }
+
+        /// <summary>
+        /// The channels of a file that the design marks <see cref="TmtSampleType.Empty"/> and no input row is labelled
+        /// with. A deposit's SDRF often lists only the channels that held a sample; an empty one has no sample to
+        /// misdescribe, so it is written rather than refused (QuantProject 252, PXR-Q9). None when a row of the file has a
+        /// label outside the kit, since that row may be the channel's.
+        /// </summary>
+        private static HashSet<string> EmptyChannelsWithoutRow(SdrfSearchScoping inputSdrf, string fileName,
+            IsobaricMassTagType tagType, TmtFileInfo tmtFile)
+        {
+            var fileRows = InputRowsOf(inputSdrf, fileName);
+            var labelled = fileRows.Select(r => ChannelOf(tagType, r["comment[label]"])).ToList();
+            var empty = AlreadyRefused(inputSdrf, fileName, fileRows) || labelled.Contains(null)
+                ? Enumerable.Empty<string>()
+                : tmtFile.Annotations.Where(a => a.SampleType == TmtSampleType.Empty).Select(a => a.Tag.Trim())
+                    .Except(labelled, StringComparer.OrdinalIgnoreCase);
+            return empty.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// The source name of an empty channel the input leaves out: the one built from the design, numbered when the
+        /// input gives it to a sample. Kept in <paramref name="given"/>, so every fraction of the plex gets the same one.
+        /// </summary>
+        private static string EmptyChannelSourceName(SdrfSearchScoping inputSdrf, string name,
+            IEnumerable<string> designNames, Dictionary<string, string> given)
+        {
+            if (given.TryGetValue(name, out string written))
+                return written;
+
+            var inputNames = inputSdrf.Document.Results.Select(r => r["source name"])
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var taken = inputNames.Concat(designNames).Concat(given.Values).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            written = name;
+            for (int n = 2; inputNames.Contains(name) && taken.Contains(written); n++)
+                written = $"{name} ({n})";
+            return given[name] = written;
+        }
+
+        /// <summary>
+        /// A row on the input's own header for a channel that held no sample: its source name, <c>empty</c> as its sample
+        /// type, and <c>not available</c> everywhere else.
+        /// </summary>
+        private static SdrfRow EmptyChannelRow(SdrfSearchScoping inputSdrf, string sourceName) =>
+            new(inputSdrf.Document.Header, inputSdrf.Document.Header.Select(column => column switch
+            {
+                "source name" => sourceName,
+                "characteristics[sample type]" => "empty",
+                _ => "not available"
+            }).ToArray());
 
         /// <summary>The channel of the kit that a comment[label] cell names, in the kit's own spelling, or null.</summary>
         private static string ChannelOf(IsobaricMassTagType tagType, string label) =>

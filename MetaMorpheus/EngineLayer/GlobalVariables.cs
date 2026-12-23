@@ -675,7 +675,8 @@ namespace EngineLayer
 
             foreach (var modFile in Directory.GetFiles(Path.Combine(DataDir, @"Mods")))
             {
-                if (ModFilesLoadedElsewhere.Contains(Path.GetFileName(modFile)))
+                if (ModFilesLoadedElsewhere.Contains(Path.GetFileName(modFile))
+                    || modFile.EndsWith(CustomDataFile.PartialFileExtension, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -968,10 +969,7 @@ namespace EngineLayer
             // Seed first, then load: the template is header-only, so a freshly seeded file contributes
             // nothing and the two steps are independent. See CustomDataFile for the recipe every custom
             // file follows.
-            CustomDataFile.EnsureExists(CustomProteasePath,
-                () => CustomDataFile.BannerAndHeaderFrom(typeof(ProteaseDictionary).Assembly,
-                    EmbeddedProteasesResourceName, "Name\t"),
-                "custom protease");
+            SeedCustomProteaseFile();
 
             CustomDataFile.EnsureExists(CustomRnasePath,
                 () => CustomDataFile.BannerAndHeaderFrom(typeof(RnaseDictionary).Assembly,
@@ -1002,6 +1000,57 @@ namespace EngineLayer
                 {
                     throw new MetaMorpheusException($"Error loading custom rnases with error message: {e.Message}", e);
                 }
+            }
+        }
+
+        private static void SeedCustomProteaseFile()
+        {
+            CustomDataFile.EnsureExists(CustomProteasePath,
+                () => CustomDataFile.BannerAndHeaderFrom(typeof(ProteaseDictionary).Assembly,
+                    EmbeddedProteasesResourceName, "Name\t"),
+                "custom protease");
+        }
+
+        /// <summary>
+        /// Adds a fully specific protease to the user's custom file and to this session.
+        /// </summary>
+        /// <remarks>
+        /// mzLib reads the new file before it replaces the user's, because one row it cannot read makes
+        /// <see cref="LoadDigestionAgents"/> throw at every later startup. On any failure the file and the
+        /// session are left as they were.
+        /// </remarks>
+        /// <param name="cleavageModification">The IdWithMotif of one of <see cref="ProteaseMods"/>, or empty.</param>
+        /// <exception cref="MetaMorpheusException">The protease was not added.</exception>
+        public static void AddCustomProtease(string name, string motif, string psiMsAccession, string psiMsName, string cleavageModification)
+        {
+            string candidatePath = CustomProteasePath + ".tmp";
+            IReadOnlyList<string> added = Array.Empty<string>();
+            try
+            {
+                SeedCustomProteaseFile();
+
+                // The user's bytes are kept as they are, and a hand-edited file may not end in a line break.
+                byte[] existing = File.ReadAllBytes(CustomProteasePath);
+                string lineBreak = existing.Length == 0 || existing[^1] == '\n' ? "" : Environment.NewLine;
+                string row = string.Join("\t", name, motif, "full", psiMsAccession, psiMsName, cleavageModification);
+                File.WriteAllBytes(candidatePath, existing);
+                File.AppendAllText(candidatePath, lineBreak + row + Environment.NewLine);
+
+                added = ProteaseDictionary.LoadAndMergeCustomProteases(candidatePath, ProteaseMods).Added;
+                if (!added.Contains(name))
+                {
+                    throw new MetaMorpheusException($"a protease named '{name}' is already loaded.");
+                }
+                File.Move(candidatePath, CustomProteasePath, overwrite: true);
+            }
+            catch (Exception e)
+            {
+                foreach (string addedName in added)
+                {
+                    ProteaseDictionary.Dictionary.Remove(addedName);
+                }
+                File.Delete(candidatePath);
+                throw new MetaMorpheusException($"Could not add the protease to {CustomProteasePath}: {e.Message}", e);
             }
         }
 
