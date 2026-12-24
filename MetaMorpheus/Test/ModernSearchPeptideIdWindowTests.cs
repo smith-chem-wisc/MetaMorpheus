@@ -225,8 +225,8 @@ namespace Test
         /// A whole modern search over real spectra and a real database finds exactly what it found before: the same peptides, by
         /// reference, in the same order, with the same notches, scores and runner-up scores, for each fragmentation mode the
         /// coarse scoring branches on, with and without complementary ions, and for windows bounded on both sides and on one side.
-        /// Low-resolution CID with complementary ions is left out: it throws on these spectra before and after this
-        /// change, because that branch computes a complementary bin without scaling it and can index below zero.
+        /// Low-resolution CID with complementary ions is left out: the reference engine keeps the old complementary bin,
+        /// which is not scaled to the index and can index below zero on these spectra.
         /// </summary>
         [Test]
         [TestCase(DissociationType.HCD, false, "OneMM 10 ppm")]
