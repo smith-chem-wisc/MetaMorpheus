@@ -90,7 +90,7 @@ namespace Test
         /// </summary>
         [Test, Combinatorial]
         public static void OfThreeModificationsTheWarningsNameTheOneDigestionUses(
-            [Values("C C C", "X C X", "X C C", "C X C", "X X C", "X C K", "N N Nxs", "N Nxs N")] string motifs,
+            [Values("C C C", "X C X", "X C C", "C X C", "X X C", "X C K", "N N Nxs", "N Nxs N", "X N Nxs")] string motifs,
             [Values("O1 O2 O1", "O1 O2 O3", "O3 O2 O1", "O1 O1 O2", "O1 O2 O2")] string formulas)
         {
             var mods = new[] { "First", "Middle", "Last" }
@@ -107,6 +107,29 @@ namespace Test
                 .Select(message => Regex.Match(message, @"^Fixed modification (\w+) on \w+ \(Test\) will not be applied to \w+\. (\w+) on \w+ \(Test\) will be used"))
                 .Select(match => (match.Groups[1].Value, match.Groups[2].Value));
             Assert.That(warned, Is.EquivalentTo(lostTo));
+        }
+
+        /// <summary>
+        /// On X, N and Nxs, the one on N wins at N but not at Nxs, where the one on Nxs does: the message about N names that
+        /// exception, and the two messages about Nxs name its winner. At N3 (an Nxs) of the test protein, digestion uses Last;
+        /// at N16 (not one), Middle.
+        /// </summary>
+        [Test]
+        public static void AWinnerThatLosesSomeOfItsPlacesToALaterOneIsNamedWithTheException()
+        {
+            var mods = new[] { Mod("X", "Anywhere.", "O1", "First"), Mod("N", "Anywhere.", "O2", "Middle"), Mod("Nxs", "Anywhere.", "O3", "Last") };
+
+            var messages = FixedModificationConflicts.Describe(mods);
+
+            Assert.That(messages.Select(m => m[..m.IndexOf(", because", StringComparison.Ordinal)]), Is.EqualTo(new[]
+            {
+                "Fixed modification First on X (Test) will not be applied to N. Middle on N (Test) will be used there instead, except at Nxs",
+                "Fixed modification First on X (Test) will not be applied to Nxs. Last on Nxs (Test) will be used there instead",
+                "Fixed modification Middle on N (Test) will not be applied to Nxs. Last on Nxs (Test) will be used there instead",
+            }));
+            // a peptide's modification keys count its N-terminus as 1, so residue r of the peptide is key r + 1
+            var used = Digest(mods).Select(m => (Position: m.Key.Item1 + m.Key.Item3 - 2, m.Value.OriginalId)).Where(m => m.Position is 3 or 16).Distinct();
+            Assert.That(used, Is.EquivalentTo(new[] { (3, "Last"), (16, "Middle") }));
         }
 
         /// <summary>Every peptide gets First or Last, which have the same mass, so only Middle is lost.</summary>
