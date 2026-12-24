@@ -712,6 +712,13 @@
                                                         </MultiDataTrigger.Conditions>
                                                         <Setter Property="Visibility" Value="Visible" />
                                                     </MultiDataTrigger>
+                                                    <MultiDataTrigger>
+                                                        <MultiDataTrigger.Conditions>
+                                                            <Condition Binding="{Binding SelectedValue, ElementName=SpectralLibraryFormatComboBox}" Value="{x:Static taskLayer:SpectralLibraryFormat.MspAndMsl}" />
+                                                            <Condition Binding="{Binding SelectedValue, ElementName=SpectralLibraryRetentionTimeComboBox}" Value="{x:Static taskLayer:SpectralLibraryRetentionTime.Experimental}" />
+                                                        </MultiDataTrigger.Conditions>
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </MultiDataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </TextBlock.Style>

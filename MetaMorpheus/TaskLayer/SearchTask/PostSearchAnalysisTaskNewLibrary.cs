@@ -156,7 +156,7 @@ namespace TaskLayer
                 .Select(s => new SequenceToPredict(s, IBioPolymerWithSetMods.GetBaseSequenceFromFullSequence(s))).ToList();
             // ReturnNull: a modification the model does not know gives no prediction, not the unmodified peptide's
             using var chronologer = ChronologerRetentionTimePredictor.CreatePtmOnIrtScale(SequenceConversionHandlingMode.ReturnNull);
-            var irt = chronologer.PredictRetentionTimeEquivalents(asked, CommonParameters.MaxThreadsToUsePerFile)
+            var irt = chronologer.PredictRetentionTimeEquivalents(asked, Math.Max(1, CommonParameters.MaxThreadsToUsePerFile))
                 .ToDictionary(r => r.Peptide.FullSequence, r => r.PredictedValue ?? double.NaN, StringComparer.Ordinal);
             return fullSequences.Select(s => irt[s]).ToArray();
         }
