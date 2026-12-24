@@ -163,6 +163,11 @@ namespace MetaMorpheusGUI
                 MessageBox.Show(error, "DIA Library Search Task", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
+            var listOfModsFixed = TickedMods(FixedModTypeForTreeViewObservableCollection);
+            if (!TaskValidator.FixedModCheck(listOfModsFixed))
+            {
+                return;
+            }
             var listOfModsVariable = TickedMods(VariableModTypeForTreeViewObservableCollection);
             if (!TaskValidator.VariableModCheck(listOfModsVariable))
             {
@@ -198,7 +203,7 @@ namespace MetaMorpheusGUI
                 digestionParams: digestion,
                 dissociationType: (DissociationType)DissociationTypeComboBox.SelectedItem,
                 filterThreshold: double.Parse(FilterThresholdTextBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture),
-                listOfModsFixed: TickedMods(FixedModTypeForTreeViewObservableCollection),
+                listOfModsFixed: listOfModsFixed,
                 listOfModsVariable: listOfModsVariable,
                 // read by database loading, which a protein database goes through; the window has no box for them
                 addTruncations: loaded.AddTruncations,
