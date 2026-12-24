@@ -1198,6 +1198,7 @@ namespace Test
         /// scored at the mass the search will test; the same shift stacked on the fixed one is not; Ammonia loss on C and
         /// Amidation, which the search puts on a terminus beside the fixed one, still are. Asked for by aging (S130).
         /// Where the fixed one is on the terminus itself, as in the usual TMT setup, Ammonia loss on C replaces it.
+        /// Hydroxylation leaves the amine free for the tag, so it is never written in place of one.
         /// </summary>
         [Test]
         [TestCase("AGLVCDEFK", "Carbamidomethyl on C", "Dehydroalanine on C", true, 5, true, TestName = "GptmdOnAFixedResidue_RealDehydroalanineIsWritten")]
@@ -1205,6 +1206,8 @@ namespace Test
         [TestCase("CAGLVDEFK", "Carbamidomethyl on C", "Ammonia loss on C", false, 1, true, TestName = "GptmdOnAFixedResidue_AmmoniaLossBesideCarbamidomethylIsStillWritten")]
         [TestCase("AGLVKDEFR", "TMT6plex on K", "Acetylation on K", true, 5, true, TestName = "GptmdOnAFixedResidue_RealAcetylLysineUnderTmtIsWritten")]
         [TestCase("AGLVKDEFR", "TMT6plex on K", "Acetylation on K", false, 5, false, TestName = "GptmdOnAFixedResidue_AcetylStackedOnTmtIsNot")]
+        [TestCase("AGLVKDEFR", "TMT6-plex on K", "Acetylation on K", true, 5, true, TestName = "GptmdOnAFixedResidue_RealAcetylLysineUnderAMultiplexLabelIsWritten")]
+        [TestCase("AGLVKDEFR", "TMT6-plex on K", "Hydroxylation on K", true, 5, false, TestName = "GptmdOnAFixedResidue_HydroxylLysineInPlaceOfAMultiplexLabelIsNot")]
         [TestCase("AGLVDEFK", "TMT6plex on K", "Amidation on X", false, 8, true, TestName = "GptmdOnAFixedResidue_AmidationBesideTmtIsStillWritten")]
         [TestCase("CAGLVDEFK", "TMT6-plex on X", "Ammonia loss on C", true, 1, true, TestName = "GptmdOnAFixedTerminus_RealAmmoniaLossUnderTmtIsWritten")]
         [TestCase("CAGLVDEFK", "TMT6-plex on X", "Ammonia loss on C", false, 1, false, TestName = "GptmdOnAFixedTerminus_AmmoniaLossStackedOnTmtIsNot")]
@@ -1281,6 +1284,8 @@ namespace Test
         [TestCase("Common Fixed", "Carbamidomethyl on C", "Ammonia loss on C", false, Description = "sits on the N-terminus, beside it")]
         [TestCase("Multiplex Label", "TMT10 on X", "Acetylation on K", false, Description = "a residue, not the N-terminus")]
         [TestCase("Multiplex Label", "TMT10 on K", "Phosphorylation on S", false)]
+        [TestCase("Multiplex Label", "TMT10 on K", "Hydroxylation on K", false, Description = "leaves the amine free, so the tag is still there")]
+        [TestCase("Multiplex Label", "iTRAQ-4plex on K", "Hydroxylation on K", false)]
         public static void GptmdSearchAllowsAModificationInPlaceOfAFixedOne(string fixedType, string fixedId, string gptmdId, bool allowed)
         {
             Modification fixedMod = GlobalVariables.AllModsKnown.First(m => m.ModificationType == fixedType && m.IdWithMotif == fixedId);

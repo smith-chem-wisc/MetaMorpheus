@@ -1,4 +1,5 @@
 ﻿using MzLibUtil;
+using Chemistry;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -359,13 +360,22 @@ namespace EngineLayer.Gptmd
         /// Whether the search could put this modification where that fixed one is, on some peptide: both on the same
         /// terminus, or both on a residue, with targets one residue can satisfy. The search before GPTMD must allow the
         /// mass of each such replacement, or <see cref="GetModsReplacingFixedOnes"/> never sees its spectra.
+        /// <para>
+        /// Hydroxylation never replaces an isobaric tag: it leaves the amine free, so the reagent still labels the residue.
+        /// A lysine that missed its tag beside an oxidized Met has exactly that mass.
+        /// </para>
         /// </summary>
         public static bool CanReplaceFixedModification(Modification mod, Modification fixedMod)
         {
+            if (fixedMod.ModificationType == "Multiplex Label" && Hydroxylation.Equals(mod.ChemicalFormula))
+                return false;
+
             char target = mod.Target.ToString().First(char.IsUpper);
             char fixedTarget = fixedMod.Target.ToString().First(char.IsUpper);
             return TerminusOf(mod) == TerminusOf(fixedMod) && (target == fixedTarget || target == 'X' || fixedTarget == 'X');
         }
+
+        private static readonly ChemicalFormula Hydroxylation = ChemicalFormula.ParseFormula("O");
 
         private enum Terminus { None, Start, End }
 
@@ -388,7 +398,7 @@ namespace EngineLayer.Gptmd
         {
             var fixedOnPeptide = peptide.AllModsOneIsNterminus.Values.Where(FixedModifications.Contains).Distinct().ToList();
             foreach (var mod in GptmdModifications.Where(m => m.ValidModification))
-                foreach (var fixedMod in fixedOnPeptide.Where(f => !f.Equals(mod)))
+                foreach (var fixedMod in fixedOnPeptide.Where(f => !f.Equals(mod) && CanReplaceFixedModification(mod, f)))
                     if (psm.MatchesCandidateMass(peptide.MonoisotopicMass + mod.MonoisotopicMass.Value - fixedMod.MonoisotopicMass.Value, precursorTolerance, CommonParameters))
                         yield return (mod, fixedMod);
         }
