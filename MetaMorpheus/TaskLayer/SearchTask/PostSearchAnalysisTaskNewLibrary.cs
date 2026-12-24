@@ -48,7 +48,7 @@ namespace TaskLayer
                 {
                     var entry = MslLibraryEntry.FromLibrarySpectrum(s);
                     entry.Source = MslFormat.SourceType.Empirical;
-                    entry.DissociationType = SearchedDissociationType(best[i].FullFilePath);
+                    entry.DissociationType = DissociationTypeOf(best[i].FullFilePath);
                     if (calibrated is not null && calibrated.TryGetValue((s.Sequence, s.ChargeState), out var timed))
                     {
                         entry.RtStatus = timed.RtStatus;
@@ -157,18 +157,6 @@ namespace TaskLayer
         {
             public double MonoisotopicMass => 0;
             public string FullSequenceWithMassShifts => FullSequence;
-        }
-
-        /// <summary>
-        /// The dissociation type a raw file was searched with. Unknown for Autodetect, which is decided per scan and not
-        /// recorded on a match, and for Custom, which names no type.
-        /// </summary>
-        private DissociationType SearchedDissociationType(string rawFilePath)
-        {
-            var parameters = FileSpecificParameters?.FirstOrDefault(f => f.FileName == rawFilePath).Parameters ?? CommonParameters;
-            return parameters.DissociationType is DissociationType.Autodetect or DissociationType.Custom
-                ? DissociationType.Unknown
-                : parameters.DissociationType;
         }
     }
 }
