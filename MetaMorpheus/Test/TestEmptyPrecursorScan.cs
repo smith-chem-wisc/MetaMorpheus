@@ -62,6 +62,25 @@ namespace Test
             return new GenericMsDataFile(scans, new SourceFile("no nativeID format", "mzML format", null, null, null));
         }
 
+        /// <summary>
+        /// Scan 1: MS1 with peaks. Scan 2: MS2 of scan 1.
+        /// Scan 3: MS2 naming precursor scan 99, past the end of the file (#2907). Scan 4: MS2 naming scan 0.
+        /// </summary>
+        private static MsDataFile FileWithPrecursorScansNotInTheFile()
+        {
+            var ms1WithPeaks = new MzSpectrum(new[] { 499.0, PrecursorMz, 500.75, 501.25 }, new[] { 10.0, 1000.0, 600.0, 200.0 }, false);
+            var ms2Peaks = new MzSpectrum(new[] { 175.119, 276.155, 389.239, 502.323 }, new[] { 100.0, 200.0, 300.0, 400.0 }, false);
+
+            var scans = new[]
+            {
+                Ms1(ms1WithPeaks, 1, 1.0),
+                Ms2(new MzSpectrum(ms2Peaks.XArray, ms2Peaks.YArray, false), 2, 1.01, precursorScanNumber: 1),
+                Ms2(new MzSpectrum(ms2Peaks.XArray, ms2Peaks.YArray, false), 3, 1.02, precursorScanNumber: 99),
+                Ms2(new MzSpectrum(ms2Peaks.XArray, ms2Peaks.YArray, false), 4, 1.03, precursorScanNumber: 0),
+            };
+            return new GenericMsDataFile(scans, new SourceFile("no nativeID format", "mzML format", null, null, null));
+        }
+
         private static MsDataScan Ms1(MzSpectrum spectrum, int scanNumber, double rt) =>
             new MsDataScan(spectrum, scanNumber, 1, true, Polarity.Positive, rt, new MzRange(300, 2000), "ms1",
                 MZAnalyzerType.Orbitrap, spectrum.SumOfAllY, 1.0, null, "scan=" + scanNumber);
@@ -167,6 +186,44 @@ namespace Test
             Assert.That(warnings[0], Does.StartWith(fileName + ": 2 MS2 scan(s) were skipped because their precursor ion could not be determined"));
             Assert.That(warnings[0], Does.Contain("(first: MS2 scan #3: "));
             Assert.That(warnings[0], Does.Contain("isolation m/z"));
+        }
+
+        [Test]
+        public static void PrecursorScanNotInTheFileFallsBackOnTheScanHeader()
+        {
+            const string fileName = "MissingPrecursorHeaderFallback.mzML";
+            List<Ms2ScanWithSpecificMass>[] slots = null;
+
+            var warnings = WarningsFor(fileName, () =>
+                slots = MetaMorpheusTask._GetMs2Scans(FileWithPrecursorScansNotInTheFile(), fileName, new CommonParameters(useProvidedPrecursorInfo: true)));
+
+            Assert.That(slots, Has.Length.EqualTo(3));
+            Assert.That(slots, Has.None.Null);
+            Assert.That(slots[0].Select(s => s.OneBasedScanNumber), Does.Contain(2));
+
+            foreach (var slot in slots.Skip(1))
+            {
+                Assert.That(slot, Has.Count.EqualTo(1));
+                Assert.That(slot[0].PrecursorCharge, Is.EqualTo(PrecursorCharge));
+                Assert.That(slot[0].PrecursorMonoisotopicPeakMz, Is.EqualTo(PrecursorMz).Within(1e-6));
+            }
+
+            Assert.That(warnings, Has.Count.EqualTo(1));
+            Assert.That(warnings[0], Does.StartWith(fileName + ": 2 MS2 scan(s) name a precursor scan that is not in the file"));
+        }
+
+        [Test]
+        public static void PrecursorScanNotInTheFileIsSkippedWithoutTheScanHeader()
+        {
+            const string fileName = "MissingPrecursorNoHeader.mzML";
+            List<Ms2ScanWithSpecificMass> scans = null;
+
+            var warnings = WarningsFor(fileName, () =>
+                scans = MetaMorpheusTask.GetMs2Scans(FileWithPrecursorScansNotInTheFile(), fileName, new CommonParameters(useProvidedPrecursorInfo: false)).ToList());
+
+            Assert.That(scans.Select(s => s.OneBasedScanNumber).Distinct(), Is.EquivalentTo(new[] { 2 }));
+            Assert.That(warnings, Has.Count.EqualTo(1));
+            Assert.That(warnings[0], Does.Contain("skipped"));
         }
     }
 }
