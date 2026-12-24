@@ -12,8 +12,7 @@ namespace TaskLayer
     public enum SpectralLibraryRetentionTime
     {
         /// <summary>
-        /// The scan time of the spectrum written, in minutes. It holds only for the run the spectrum came from, and a DIA
-        /// library search refuses a library of them.
+        /// The scan time of the spectrum written, in minutes. It holds only for the run the spectrum came from.
         /// </summary>
         Experimental,
 
