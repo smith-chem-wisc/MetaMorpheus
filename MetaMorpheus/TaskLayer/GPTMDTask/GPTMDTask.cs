@@ -61,6 +61,11 @@ namespace TaskLayer
                     GptmdParameters.ListOfModsGptmd.Contains((b.ModificationType, b.IdWithMotif))).ToList()
                 : GlobalVariables.AllRnaModsKnown.OfType<Modification>().Where(b =>
                     GptmdParameters.ListOfModsGptmd.Contains((b.ModificationType, b.IdWithMotif))).ToList();
+            foreach (string warning in GptmdParameters.GetFilterLimitWarnings(gptmdModifications))
+            {
+                Warn(warning);
+                MyTaskResults.AddTaskSummaryText(warning);
+            }
             var combos = LoadCombos(gptmdModifications, isProtein).ToList();
 
             // write prose settings
@@ -196,7 +201,7 @@ namespace TaskLayer
             // GPTMD doesn't work as well if you do FDR on a file-by-file basis. Presumably this is because it takes multiple files to get enough PSMs for all the different notches
             new FdrAnalysisEngine(allPsms, tempSearchMode.NumNotches, CommonParameters, this.FileSpecificParameters, new List<string> { taskId }, doPEP: false).Run();
             Dictionary<string, HashSet<Tuple<int, Modification>>> allModDictionary = new();
-            new GptmdEngine(allPsms, gptmdModifications, combos, filePathToPrecursorMassTolerance, CommonParameters, this.FileSpecificParameters, new List<string> { taskId }, allModDictionary, GptmdParameters.GptmdFilters, GptmdParameters.AddAlternativeSitesForDatabaseMods, fixedModifications).Run();
+            new GptmdEngine(allPsms, gptmdModifications, combos, filePathToPrecursorMassTolerance, CommonParameters, this.FileSpecificParameters, new List<string> { taskId }, allModDictionary, GptmdParameters.GetFiltersAsApplied(), GptmdParameters.AddAlternativeSitesForDatabaseMods, fixedModifications).Run();
 
             //Move this text after search because proteins don't get loaded until search begins.
             ProseCreatedWhileRunning.Append("The combined search database contained " + proteinList.Count(p => !p.IsDecoy) + $" non-decoy {GlobalVariables.AnalyteType.GetBioPolymerLabel().ToLower()} entries including " + proteinList.Count(p => p.IsContaminant) + " contaminant sequences. ");
