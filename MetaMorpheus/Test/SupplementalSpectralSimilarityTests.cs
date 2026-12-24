@@ -8,6 +8,8 @@ using System.Diagnostics.CodeAnalysis;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Runtime.ExceptionServices;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -21,6 +23,8 @@ using Proteomics.ProteolyticDigestion;
 using Readers.SpectralLibrary;
 using PredictionClients.Koina.AbstractClasses;
 using PredictionClients.Koina.Client;
+using PredictionClients.LocalModels;
+using TorchSharp;
 using Omics.Digestion;
 using EngineLayer.DatabaseLoading;
 using TaskLayer;
@@ -33,7 +37,7 @@ namespace Test
     /// Every PSM here has its ambiguities resolved, because GetSpectralMatchesWithoutComputedSpectralAngle
     /// filters out any PSM whose FullSequence is null - an unresolved PSM never reaches the code under test.
     ///
-    /// Nothing here touches the network; the live Koina test is in SupplementalSpectralSimilarityLiveTests,
+    /// Nothing here touches the network or the per-user weights folder; the live Koina test is in SupplementalSpectralSimilarityLiveTests,
     /// a separate fixture so its class-level ExternalService tag does not pull these out of the required
     /// CI job. The remote call is replaced through PostSearchAnalysisTask.SpectrumPredictor, and the real
     /// Prosit wrapper is exercised with an input the model rejects before it builds a request.
@@ -50,6 +54,7 @@ namespace Test
 
         private readonly List<(SpectralLibrary Library, string Path)> _libraries = new();
         private readonly List<string> _warnings = new();
+        private string _weightsFolder;
 
         private void CaptureWarning(object sender, StringEventArgs e) => _warnings.Add(e.S);
 
@@ -58,12 +63,21 @@ namespace Test
         {
             _warnings.Clear();
             MetaMorpheusTask.WarnHandler += CaptureWarning;
+
+            // No weights unless a test puts some here, whatever the machine running this has downloaded.
+            _weightsFolder = Path.Combine(TestContext.CurrentContext.TestDirectory, "Weights_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_weightsFolder);
+            LocalModelWeights.FolderForTests = _weightsFolder;
         }
 
         [TearDown]
         public void TearDown()
         {
             MetaMorpheusTask.WarnHandler -= CaptureWarning;
+            LocalModelWeights.FolderForTests = null;
+            LocalModelWeights.PublishedForTests = null;
+            LocalModelWeights.HandlerForTests = null;
+            Directory.Delete(_weightsFolder, true);
             foreach (var (library, path) in _libraries)
             {
                 library.CloseConnections();
@@ -76,14 +90,15 @@ namespace Test
         /// A PSM whose ambiguities are resolved, so FullSequence is populated and the PSM actually
         /// survives the filter. hcdEnergy null means the scan carries no recorded energy.
         /// </summary>
-        internal static SpectralMatch ResolvedPsm(string sequence, int charge, string hcdEnergy = null)
+        internal static SpectralMatch ResolvedPsm(string sequence, int charge, string hcdEnergy = null,
+            Omics.Modifications.Modification modification = null)
         {
             // digested from a real protein rather than constructed directly: ResolveAllAmbiguities
             // reaches through to the parent to decide decoy status, and a parentless peptide NREs
             var peptide = new Protein(sequence, "accession")
                 .Digest(CommonParams.DigestionParams, new List<Omics.Modifications.Modification>(),
-                        new List<Omics.Modifications.Modification>())
-                .First(p => p.BaseSequence == sequence);
+                        modification == null ? new List<Omics.Modifications.Modification>() : new List<Omics.Modifications.Modification> { modification })
+                .First(p => p.BaseSequence == sequence && p.NumMods == (modification == null ? 0 : 1));
 
             var products = new List<Product>();
             peptide.Fragment(DissociationType.HCD, FragmentationTerminus.Both, products);
@@ -565,6 +580,87 @@ namespace Test
 
             Assert.That(psm.SpectralAngle, Is.EqualTo(-1));
             Assert.That(_warnings, Has.Exactly(1).Contains("could not predict 1 of 1"));
+        }
+
+        // ---------- which model predicts ----------
+
+        /// <summary>A phosphopeptide: Prosit 2020 refuses it before it builds a request, and the local model takes it.</summary>
+        private static SpectralMatch PhosphoPsm() => ResolvedPsm("PEPTIDESK", 2, modification:
+            GlobalVariables.AllModsKnown.First(m => m.IdWithMotif == "Phosphorylation on S" && m.ModificationType == "Common Biological"));
+
+        /// <summary>
+        /// Made-up weights the real network loads, published for this test: the real ones are not redistributed here.
+        /// </summary>
+        private static void PutWeightsInPlace(string latestDoi)
+        {
+            using (var network = new PrositNetwork())
+            {
+                using (torch.no_grad())
+                    foreach (var (_, p) in network.named_parameters())
+                        p.copy_((torch.arange(p.numel(), dtype: torch.ScalarType.Float32) * 1.7).sin().reshape(p.shape) * 0.3);
+                network.save(LocalModelWeights.FilePath);
+            }
+            byte[] weights = File.ReadAllBytes(LocalModelWeights.FilePath);
+            LocalModelWeights.PublishedForTests = (weights.Length, Convert.ToHexString(SHA256.HashData(weights)));
+            LocalModelWeights.HandlerForTests = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.OK,
+                Encoding.UTF8.GetBytes($"{{\"doi\":\"{latestDoi}\"}}"));
+        }
+
+        /// <summary>
+        /// With the weights in place the local model predicts, here a peptide Koina's model would have refused, and
+        /// results.txt names it and not Koina: the two give different angles, so different q-values.
+        /// </summary>
+        [Test]
+        public void WithTheWeightsInPlaceTheLocalModelPredicts()
+        {
+            PutWeightsInPlace(LocalModelWeights.VersionDoi);
+            var psm = PhosphoPsm();
+            var task = TaskWith(psm);
+            task.SpectrumPredictor = null;
+
+            task.ComputeSpectrumSimilarity(null);
+
+            Assert.That(psm.SpectralAngle, Is.InRange(0.0, 1.0));
+            Assert.That(_warnings, Is.Empty);
+            Assert.That(task.Parameters.SearchTaskResults.ToString(), Does.Contain("model Prosit2026MetaMorpheusPTM on this computer")
+                .And.Contain(LocalModelWeights.VersionDoi).And.Contain("1 predicted, 0 rejected").And.Not.Contain(HTTP.ModelsURL));
+        }
+
+        /// <summary>A newer published version is mentioned, and the pinned one is still what predicts.</summary>
+        [Test]
+        public void ANewerPublishedVersionIsReportedAndNotUsed()
+        {
+            PutWeightsInPlace("10.5281/zenodo.99");
+            var psm = PhosphoPsm();
+            var task = TaskWith(psm);
+            task.SpectrumPredictor = null;
+
+            task.ComputeSpectrumSimilarity(null);
+
+            Assert.That(psm.SpectralAngle, Is.InRange(0.0, 1.0));
+            Assert.That(_warnings, Has.Exactly(1).Contains("10.5281/zenodo.99").And.Contains("will keep using it"));
+        }
+
+        /// <summary>
+        /// Without the weights, or with a file that is not them, the search falls back to Koina's model and says so,
+        /// and why, both now and in results.txt. Koina's model refuses the peptide, so nothing is sent.
+        /// </summary>
+        [TestCase(false, "are not on this computer")]
+        [TestCase(true, "is 16 bytes")]
+        public void WithoutTheRightWeightsKoinaPredictsAndTheSearchSaysSo(bool wrongFile, string reason)
+        {
+            if (wrongFile)
+                File.WriteAllBytes(LocalModelWeights.FilePath, new byte[16]);
+            var psm = PhosphoPsm();
+            var task = TaskWith(psm);
+            task.SpectrumPredictor = null;
+
+            task.ComputeSpectrumSimilarity(null);
+
+            Assert.That(psm.SpectralAngle, Is.EqualTo(-1));
+            Assert.That(_warnings, Has.Exactly(1).Contains("will come from Koina").And.Contains(reason).And.Contains("--downloadPredictionWeights"));
+            Assert.That(task.Parameters.SearchTaskResults.ToString(), Does.Contain("The local prediction weights were not used: ")
+                .And.Contain(reason).And.Contain($"model Prosit_2020_intensity_HCD at {HTTP.ModelsURL}").And.Contain("1 rejected"));
         }
 
         /// <summary>

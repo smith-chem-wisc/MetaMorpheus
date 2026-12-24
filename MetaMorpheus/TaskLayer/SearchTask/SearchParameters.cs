@@ -133,15 +133,16 @@ namespace TaskLayer
         /// <summary>With <see cref="WriteSpectralLibrary"/>, the library's retention times: experimental minutes or Biognosys iRT.</summary>
         public SpectralLibraryRetentionTime SpectralLibraryRetentionTime { get; set; } = SpectralLibraryRetentionTime.Experimental;
         /// <summary>
-        /// Opt in to filling missing spectral angles with Prosit-predicted spectra. Off by
-        /// default because it is a call to a third-party web service (Koina) on every search:
+        /// Opt in to filling missing spectral angles with Prosit-predicted spectra, from the local
+        /// model when its weights are on this computer (<see cref="LocalModelWeights"/>). Off by
+        /// default because without them it is a call to a third-party web service (Koina) on every search:
         /// a search that would otherwise run offline should not start depending on someone
         /// else's uptime unless the user asked for it. Turning it on changes q-values: the
         /// spectral angle is a PEP feature, which a search without a spectral library otherwise
         /// trains at the -1 sentinel for every PSM.
         ///
-        /// Applies only to classic and modern peptide searches with HCD or CID fragmentation, since the
-        /// model is Prosit 2020 HCD. Semi- and non-specific searches (which compute FDR before
+        /// Applies only to classic and modern peptide searches with HCD or CID fragmentation, since
+        /// Koina's model is Prosit 2020 HCD. Semi- and non-specific searches (which compute FDR before
         /// post-search analysis), other dissociation types, and oligo or proteoform searches are
         /// skipped with a warning and a line in results.txt.
         /// </summary>

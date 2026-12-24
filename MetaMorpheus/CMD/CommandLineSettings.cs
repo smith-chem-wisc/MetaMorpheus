@@ -44,6 +44,9 @@ namespace MetaMorpheusCommandLine
         [Option("acceptThermoLicence", HelpText = "[Optional] Agree to the Thermo RawFileReader licence, which is required to read .raw files, and record the agreement. Prints the licence and does not prompt, so it can be used where no console is available to answer one. May be given on its own as a setup step, or alongside a run.")]
         public bool AcceptThermoLicence { get; set; }
 
+        [Option("downloadPredictionWeights", HelpText = "[Optional] Download the weights that predicted spectral angles need (SearchParameters.UsePredictedSpectraForSpectralAngle), about 14 MB, from https://doi.org/10.5281/zenodo.25064622. They are kept per user, so this is done once and every later version of MetaMorpheus finds them. The download is checked against the published file's size and SHA-256, and a file already there and correct is left alone. May be given on its own as a setup step, or alongside a run.")]
+        public bool DownloadPredictionWeights { get; set; }
+
         [Option("auditSdrf", HelpText = "[Optional] Path to an SDRF file to audit for what it says about quantification. Read-only: prints a report and exits without running anything. Reports whether the design is channel-level, kit-only or not isobaric at all; the channels found and the plex they imply; where the plex came from; whether an isobaric modification is declared; and which of the eleven per-channel facts are present, absent or unparseable. Runs on its own: no task, database or spectra file is required, and it cannot be given alongside a run.")]
         public string AuditSdrf { get; set; }
 
@@ -99,6 +102,7 @@ namespace MetaMorpheusCommandLine
                 if (GenerateDefaultTomls) { asksForWorkAsWell.Add("-g"); }
                 if (RunMicroVignette) { asksForWorkAsWell.Add("--test"); }
                 if (AcceptThermoLicence) { asksForWorkAsWell.Add("--acceptThermoLicence"); }
+                if (DownloadPredictionWeights) { asksForWorkAsWell.Add("--downloadPredictionWeights"); }
                 if (SdrfDesign != null) { asksForWorkAsWell.Add("--sdrfDesign"); }
 
                 if (asksForWorkAsWell.Count > 0)
@@ -130,6 +134,7 @@ namespace MetaMorpheusCommandLine
                 if (GenerateDefaultTomls) { asksForWorkAsWell.Add("-g"); }
                 if (RunMicroVignette) { asksForWorkAsWell.Add("--test"); }
                 if (AcceptThermoLicence) { asksForWorkAsWell.Add("--acceptThermoLicence"); }
+                if (DownloadPredictionWeights) { asksForWorkAsWell.Add("--downloadPredictionWeights"); }
 
                 if (asksForWorkAsWell.Count > 0)
                 {
@@ -224,6 +229,12 @@ namespace MetaMorpheusCommandLine
             // must not be held to the requirements of a run. Given alongside one it is only a modifier,
             // and falls through to the usual validation.
             if (AcceptThermoLicence && Tasks.Count < 1 && Databases.Count < 1 && Spectra.Count < 1)
+            {
+                return;
+            }
+
+            // --downloadPredictionWeights is a setup step in the same way: fetch a file once and stop.
+            if (DownloadPredictionWeights && Tasks.Count < 1 && Databases.Count < 1 && Spectra.Count < 1)
             {
                 return;
             }
