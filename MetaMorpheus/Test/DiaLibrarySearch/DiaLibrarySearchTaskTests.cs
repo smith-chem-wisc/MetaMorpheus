@@ -261,6 +261,21 @@ public class DiaLibrarySearchTaskTests
         Assert.That(trimmed.Sum(s => s.MassSpectrum.Size), Is.LessThan(all.Sum(s => s.MassSpectrum.Size)), "the default filter would have trimmed");
     }
 
+    /// <summary>The task loads a run on its own number of threads, and every scan is the same on one thread and on many.</summary>
+    [Test]
+    public void DiaScansAreTheSameOnAnyNumberOfThreads()
+    {
+        var (mzml, _, _) = WriteInputs("threads", noisePeaksPerScan: 200);
+
+        var one = DiaLibrarySearchTask.LoadScans(mzml, 1);
+        var many = DiaLibrarySearchTask.LoadScans(mzml, 8);
+
+        static object[] Describe(MsDataScan s) => [s.OneBasedScanNumber, s.OneBasedPrecursorScanNumber, s.MsnOrder, s.RetentionTime, s.IsolationMz, s.IsolationWidth, s.NativeId];
+        Assert.That(many.Select(Describe), Is.EqualTo(one.Select(Describe)));
+        Assert.That(many.Select(s => s.MassSpectrum.XArray), Is.EqualTo(one.Select(s => s.MassSpectrum.XArray)));
+        Assert.That(many.Select(s => s.MassSpectrum.YArray), Is.EqualTo(one.Select(s => s.MassSpectrum.YArray)));
+    }
+
     /// <summary>
     /// The task searches a run against a library with no FASTA, end to end, and results.txt carries the headline PXReprise
     /// reads: the target precursors at q &lt;= 0.01, per run and in total. Most planted targets are found and few others.

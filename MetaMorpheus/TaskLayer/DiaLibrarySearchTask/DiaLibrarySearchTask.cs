@@ -68,8 +68,10 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// A run's scans with every peak: never through <see cref="MyFileManager"/>'s filter, so CommonParameters' MS2
     /// trimming (on by default) can never reach DIA scans (user, 2026-09-30).
     /// </summary>
-    public static MsDataScan[] LoadScans(string path) =>
-        MsDataFileReader.GetDataFile(path).LoadAllStaticData().GetAllScansList().ToArray();
+    /// <param name="path">The spectra file</param>
+    /// <param name="maxThreads">The most threads the reader may use; the scans are the same whatever it is</param>
+    public static MsDataScan[] LoadScans(string path, int maxThreads = 1) =>
+        MsDataFileReader.GetDataFile(path).LoadAllStaticData(maxThreads: maxThreads).GetAllScansList().ToArray();
 
     /// <summary>
     /// A match as a row of AllDiaPrecursors.tsv (mzLib's <see cref="DiaPrecursorFromTsv"/>, the schema agreed with dataRepo).
@@ -358,7 +360,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             StartingDataFile(rawFile, ids);
 
             Status("Loading spectra file...", ids);
-            var scans = LoadScans(rawFile);
+            var scans = LoadScans(rawFile, CommonParameters.MaxThreadsToUsePerFile);
             Status("Calibrating retention time...", ids);
             DiaIrtCalibration calibration;
             try
