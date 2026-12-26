@@ -83,7 +83,9 @@ namespace Test
         public static void TerminusConflict(string firstLocation, string secondLocation, bool conflict)
         {
             var mods = new[] { Mod("X", firstLocation, "O1"), Mod("X", secondLocation, "C6H7N1O2") };
-            Assert.That(FixedModificationConflicts.WithoutNeverApplied(mods), Is.EqualTo(mods), "each can be used on some peptide");
+            var applied = FixedModificationConflicts.WithoutNeverApplied(mods);
+            Assert.That(applied, Is.EqualTo(conflict ? new[] { mods[1] } : mods));
+            Assert.That(applied, Is.EquivalentTo(Digest(mods).Values.Distinct()), "the ones digestion uses");
 
             var messages = FixedModificationConflicts.Describe(mods);
             Assert.That(messages, conflict
