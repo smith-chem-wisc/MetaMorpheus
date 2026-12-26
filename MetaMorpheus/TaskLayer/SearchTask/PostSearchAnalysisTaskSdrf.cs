@@ -783,7 +783,7 @@ namespace TaskLayer
                 PrecursorMassTolerance = common.PrecursorMassTolerance,
                 ProductMassTolerance = common.ProductMassTolerance,
                 CleavageAgent = common.DigestionParams?.DigestionAgent,
-                FixedModifications = ResolveModifications(common.ListOfModsFixed),
+                FixedModifications = FixedModificationConflicts.WithoutNeverApplied(ResolveModifications(common.ListOfModsFixed)),
                 VariableModifications = ResolveModifications(common.ListOfModsVariable),
                 DissociationType = common.DissociationType,
                 AcquisitionMethod = ResolveAcquisitionMethod(common),
