@@ -117,19 +117,59 @@ namespace Test.GuiTests
             var viewModel = new GlycanSelectionViewModel(TwoDatabases());
 
             Assert.That(viewModel.Summary, Does.Contain("none checked"));
-            Assert.That(viewModel.Summary, Does.Contain("5 entries available"));
+            Assert.That(viewModel.Summary, Does.Contain("5 available"));
         }
 
         [Test]
         public void Summary_CountsCheckedEntriesAndDatabases()
         {
             var viewModel = new GlycanSelectionViewModel(TwoDatabases());
-
             viewModel.Databases[0].Children[0].Use = true;
-            Assert.That(viewModel.Summary, Does.Contain("1 of 5 entries checked, across 1 database"));
+            viewModel.Databases[1].Children[0].Use = true;
+            Assert.That(viewModel.Summary, Is.EqualTo("   2 of 5 entries checked, across 2 databases"));
+
+            viewModel.SetActiveDatabases(new[] { "OGlycan.gdb" });
+            Assert.That(viewModel.Summary, Is.EqualTo("   1 of 3 entries checked, across 1 database"));
+        }
+
+        [Test]
+        public void Summary_SaysAnUncheckedDatabaseIsStillSearchedWhole()
+        {
+            // An N-O search narrows each database on its own, so a tick in one leaves the other whole.
+            var viewModel = new GlycanSelectionViewModel(TwoDatabases());
+            viewModel.SetActiveDatabases(new[] { "OGlycan.gdb", "NGlycan.gdb" });
 
             viewModel.Databases[1].Children[0].Use = true;
-            Assert.That(viewModel.Summary, Does.Contain("2 of 5 entries checked, across 2 databases"));
+            Assert.That(viewModel.Summary, Is.EqualTo("   1 of 5 entries checked; the unchecked database is searched whole"));
+
+            viewModel.Databases[0].Children[0].Use = true;
+            Assert.That(viewModel.Summary, Does.Not.Contain("searched whole"));
+        }
+
+        [Test]
+        public void Summary_SaysSeveralUncheckedDatabasesAreStillSearchedWhole()
+        {
+            var databases = TwoDatabases();
+            databases["Another.gdb"] = new List<Glycan> { MakeGlycan("HexNAc(1)", "S") };
+            var viewModel = new GlycanSelectionViewModel(databases);
+
+            viewModel.Databases[0].Children[0].Use = true;
+
+            Assert.That(viewModel.Summary, Is.EqualTo("   1 of 6 entries checked; the unchecked databases are searched whole"));
+        }
+
+        [Test]
+        public void Summary_DoesNotCallAnEmptyDatabaseSearchedWhole()
+        {
+            // The custom databases ship empty, so this is an N-O search with NGlycan_Custom.gdb chosen.
+            var databases = TwoDatabases();
+            databases["NGlycan_Custom.gdb"] = new List<Glycan>();
+            var viewModel = new GlycanSelectionViewModel(databases);
+            viewModel.SetActiveDatabases(new[] { "OGlycan.gdb", "NGlycan_Custom.gdb" });
+
+            viewModel.Databases[0].Children[0].Use = true;
+
+            Assert.That(viewModel.Summary, Is.EqualTo("   1 of 3 entries checked, across 1 database"));
         }
 
         [Test]
@@ -248,7 +288,7 @@ namespace Test.GuiTests
             viewModel.SetActiveDatabases(new[] { "OGlycan.gdb" });
 
             Assert.That(viewModel.Summary, Does.Contain("none checked"));
-            Assert.That(viewModel.Summary, Does.Contain("3 entries available"));
+            Assert.That(viewModel.Summary, Does.Contain("3 available"));
         }
 
         [Test]
@@ -393,7 +433,7 @@ namespace Test.GuiTests
 
             Assert.That(viewModel.Databases, Is.Empty);
             Assert.That(viewModel.ToSelectedGlycans(), Is.Empty);
-            Assert.That(viewModel.Summary, Does.Contain("0 entries available"));
+            Assert.That(viewModel.Summary, Does.Contain("0 available"));
         }
 
         [Test]
@@ -458,7 +498,7 @@ namespace Test.GuiTests
             var viewModel = new GlycanSelectionViewModel(TwoDatabases());
 
             Assert.That(viewModel.Summary,
-                Is.EqualTo("   none checked \u2014 the whole selected database will be searched (5 entries available)"));
+                Is.EqualTo("   none checked \u2014 every entry is searched (5 available)"));
         }
 
         [Test]

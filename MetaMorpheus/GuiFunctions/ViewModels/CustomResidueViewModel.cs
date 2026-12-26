@@ -235,7 +235,7 @@ namespace GuiFunctions
 
             List<string> lines = File.ReadAllLines(path).ToList();
             lines.Add($"{Name}\t{OneLetterCode[0]}\t{formula.MonoisotopicMass}\t{formula.Formula}");
-            File.WriteAllLines(path, lines);
+            CustomDataFile.ReplaceAllLines(path, lines);
         }
 
         private void SaveNucleotide(ChemicalFormula formula)
@@ -249,7 +249,7 @@ namespace GuiFunctions
 
             List<string> lines = File.ReadAllLines(path).ToList();
             lines.Add($"{Name}\t{OneLetterCode[0]}\t{Symbol}\t{formula.Formula}");
-            File.WriteAllLines(path, lines);
+            CustomDataFile.ReplaceAllLines(path, lines);
         }
 
         private void Cancel()

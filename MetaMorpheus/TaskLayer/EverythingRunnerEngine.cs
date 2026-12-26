@@ -8,6 +8,7 @@ using System.Linq;
 using System.Text;
 using EngineLayer.DatabaseLoading;
 using EngineLayer.Util;
+using SpectralAveraging;
 
 namespace TaskLayer
 {
@@ -21,6 +22,12 @@ namespace TaskLayer
         private readonly List<string> AcquiredRawDataFilenameList;
         private List<DbForTask> CurrentXmlDbFilenameList;
         private List<string> _warnings;
+
+        /// <summary>
+        /// Each file a DDA Average task wrote in this run, by full path, and the file it was averaged from. A file averaged
+        /// twice maps to the file the first average was made from. See <see cref="MetaMorpheusTask.UnaveragedSpectraFiles"/>.
+        /// </summary>
+        private readonly Dictionary<string, string> _unaveragedSpectraFiles = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>The SDRF beside the run's spectra files, handed to every search task for this run only; null with none.</summary>
         private readonly SdrfForRun _runSdrf;
@@ -132,6 +139,8 @@ namespace TaskLayer
                 // Actual task running code
                 ok.Item2.AcquiredSpectraFiles = AcquiredRawDataFilenameList;
                 ok.Item2.RunSdrf = _runSdrf;
+                ok.Item2.UnaveragedSpectraFiles = UnaveragedSpectraFilesFor(CurrentRawDataFilenameList);
+                var inputSpectra = CurrentRawDataFilenameList.ToList();
                 var myTaskResults = ok.Item2.RunTask(outputFolderForThisTask, CurrentXmlDbFilenameList, CurrentRawDataFilenameList, ok.Item1);
 
                 if (myTaskResults.NewDatabases != null)
@@ -155,6 +164,7 @@ namespace TaskLayer
                         CurrentRawDataFilenameList.AddRange(unsuccessfulFilePaths);
                     }
 
+                    RecordUnaveragedSpectraFiles(ok.Item2, inputSpectra, myTaskResults.NewSpectra, outputFolderForThisTask, TaskList.Skip(i + 1));
                     NewSpectras(myTaskResults.NewSpectra);
                 }
                 if (myTaskResults.NewFileSpecificTomls != null)
@@ -228,6 +238,58 @@ namespace TaskLayer
         private void NewDBs(List<DbForTask> newDatabases)
         {
             NewDbsHandler?.Invoke(this, new XmlForTaskListEventArgs(newDatabases));
+        }
+
+        /// <summary>
+        /// The entries of <see cref="_unaveragedSpectraFiles"/> for the files a task is about to be given: an averaged file
+        /// that a later task replaced (Calibrate after Average) is no longer among them, and is quantified from its own spectra.
+        /// </summary>
+        private IReadOnlyDictionary<string, string> UnaveragedSpectraFilesFor(IEnumerable<string> spectraFiles)
+        {
+            var forTheseFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string file in spectraFiles)
+            {
+                if (_unaveragedSpectraFiles.TryGetValue(Path.GetFullPath(file), out string source))
+                    forTheseFiles[Path.GetFullPath(file)] = source;
+            }
+            return forTheseFiles;
+        }
+
+        /// <summary>
+        /// After a task that wrote spectra: a DDA Average task's files are recorded with the file each was averaged from.
+        /// Only DDA averaging qualifies, because it alone keeps every MS1 scan's number and retention time; the other modes
+        /// average across MS1 and MS2 scans alike and leave a different time axis. Any other task that rewrote an averaged
+        /// file (Calibrate after Average) leaves its file to be quantified from its own spectra, which is said when a later
+        /// search would otherwise have quantified it from the un-averaged spectra.
+        /// </summary>
+        private void RecordUnaveragedSpectraFiles(MetaMorpheusTask task, List<string> inputs, List<string> written, string taskOutputFolder,
+            IEnumerable<(string, MetaMorpheusTask)> laterTasks)
+        {
+            bool ddaAveraging = task is SpectralAveragingTask { Parameters.SpectraFileAveragingType: SpectraFileAveragingType.AverageDdaScans };
+            bool laterSearchWouldQuantifyUnaveraged = laterTasks.Any(t => t.Item2 is SearchTask
+            {
+                SearchParameters: { DoLabelFreeQuantification: true, QuantifyUnaveragedSpectra: true }
+            });
+
+            foreach (string input in inputs)
+            {
+                string writtenForInput = written.FirstOrDefault(w => WasWrittenFor(w, input, task, taskOutputFolder));
+                if (writtenForInput == null)
+                    continue;
+
+                string inputPath = Path.GetFullPath(input);
+                bool inputWasAveraged = _unaveragedSpectraFiles.TryGetValue(inputPath, out string inputSource);
+                if (ddaAveraging)
+                {
+                    _unaveragedSpectraFiles[Path.GetFullPath(writtenForInput)] = inputWasAveraged ? inputSource : input;
+                }
+                else if (inputWasAveraged && laterSearchWouldQuantifyUnaveraged)
+                {
+                    Warn($"{Path.GetFileName(writtenForInput)} was written from the averaged file {Path.GetFileName(input)}, " +
+                         $"so it is quantified from its own spectra rather than from {Path.GetFileName(inputSource)}. " +
+                         "To quantify from un-averaged spectra, run Calibrate before Average.");
+                }
+            }
         }
 
         /// <summary>

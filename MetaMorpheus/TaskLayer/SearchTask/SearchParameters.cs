@@ -22,6 +22,7 @@ namespace TaskLayer
             ModPeptidesAreDifferent = false;
             DoLabelFreeQuantification = true;
             UseSharedPeptidesForLFQ = false;
+            QuantifyUnaveragedSpectra = true;
             QuantifyPpmTol = 5;
             MbrFdrThreshold = 0.01;
             SearchTarget = true;
@@ -70,6 +71,16 @@ namespace TaskLayer
         public bool DoLocalizationAnalysis { get; set; }
         public bool DoLabelFreeQuantification { get; set; }
         public bool UseSharedPeptidesForLFQ { get; set; }
+
+        /// <summary>
+        /// Label-free quantification of a file made by an Average task (DDA averaging) earlier in the run reads the MS1
+        /// spectra of the file it was averaged from: the calibrated file when Calibrate ran before Average, the acquired
+        /// file otherwise. Averaging identifies more, and the un-averaged spectra quantify better. DDA averaging keeps
+        /// every MS1 scan's number and retention time, so each identification is found at the same place in both.
+        /// Identifications, and every output's file names, stay those of the averaged file. On by default; does nothing
+        /// when no Average task ran before the search in the same run.
+        /// </summary>
+        public bool QuantifyUnaveragedSpectra { get; set; }
         public bool DoMultiplexQuantification { get; set; }
         public string MultiplexModId { get; set; }
         public SearchType SearchType { get; set; }
@@ -117,6 +128,10 @@ namespace TaskLayer
         /// </summary>
         public bool WriteIndividualFiles { get; set; }
         public bool WriteSpectralLibrary { get; set; }
+        /// <summary>With <see cref="WriteSpectralLibrary"/>, the file or files the library is written as: .msp, .msl or both.</summary>
+        public SpectralLibraryFormat SpectralLibraryFormat { get; set; } = SpectralLibraryFormat.Msp;
+        /// <summary>With <see cref="WriteSpectralLibrary"/>, the library's retention times: experimental minutes or Biognosys iRT.</summary>
+        public SpectralLibraryRetentionTime SpectralLibraryRetentionTime { get; set; } = SpectralLibraryRetentionTime.Experimental;
         /// <summary>
         /// Opt in to filling missing spectral angles with Prosit-predicted spectra. Off by
         /// default because it is a call to a third-party web service (Koina) on every search:

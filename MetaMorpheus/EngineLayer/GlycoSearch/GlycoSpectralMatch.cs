@@ -1,5 +1,6 @@
 ﻿using Omics;
 using Omics.BioPolymer;
+using Omics.Digestion;
 using Omics.Fragmentation;
 using Proteomics.ProteolyticDigestion;
 using System.Collections.Generic;
@@ -408,6 +409,52 @@ namespace EngineLayer.GlycoSearch
             return s;
         }
 
+
+        /// <summary>
+        /// Of routes the spectrum scores equally, those meeting the cleavage conditions inside the peptide: a glycan where a
+        /// cut needs one, none where it forbids one (<see cref="DigestionProduct.GetCleavageConditions"/>). All of them when
+        /// none meets them, when the peptide has no condition inside it, or when its candidate peptides disagree.
+        /// </summary>
+        public static List<Route> RoutesMeetingCleavageConditions(List<Route> routes, IEnumerable<DigestionProduct> peptides, DigestionAgent agent)
+        {
+            var conditions = CleavageConditionsInside(peptides, agent);
+            if (conditions is null)
+            {
+                return routes;
+            }
+            var kept = routes.Where(route => MeetsCleavageConditions(route, conditions)).ToList();
+            return kept.Count > 0 ? kept : routes;
+        }
+
+        /// <summary>
+        /// The cleavage conditions inside the peptide as two-based site keys, with whether each forbids a glycan; null when
+        /// there are none or the candidate peptides disagree.
+        /// </summary>
+        public static List<(int Key, bool IsForbidden)> CleavageConditionsInside(IEnumerable<DigestionProduct> peptides, DigestionAgent agent)
+        {
+            var conditions = peptides.Select(p => CleavageConditions(p, agent)
+                    .Where(c => c.OneBasedResidue >= p.OneBasedStartResidue && c.OneBasedResidue <= p.OneBasedEndResidue)
+                    .Select(c => (Key: c.OneBasedResidue - p.OneBasedStartResidue + 2, c.Requirement.IsForbidden))
+                    .OrderBy(c => c.Key).ToList())
+                .ToList();
+            return conditions.Count == 0 || conditions[0].Count == 0 || conditions.Any(c => !c.SequenceEqual(conditions[0])) ? null : conditions[0];
+        }
+
+        /// <summary>
+        /// What the cuts at the peptide's ends say about O-glycans, for the rule and its report alike. A glycan forbidden on a
+        /// residue other than S or T, which cannot carry one, is left out: every placement meets it, so it is no reason for two
+        /// candidates to disagree, and no call could be against it.
+        /// </summary>
+        public static IEnumerable<(int OneBasedResidue, CleavageRequirement Requirement)> CleavageConditions(DigestionProduct peptide, DigestionAgent agent) =>
+            peptide.GetCleavageConditions(agent, InitiatorMethionineRetained(peptide))
+                .Where(c => !c.Requirement.IsForbidden || peptide.Parent.BaseSequence[c.OneBasedResidue - 1] is 'S' or 'T');
+
+        /// <summary>True when the peptide was digested keeping the initiator Met, so a peptide starting after it was cut there.</summary>
+        private static bool InitiatorMethionineRetained(DigestionProduct peptide) =>
+            peptide is PeptideWithSetModifications { DigestionParams: DigestionParams { InitiatorMethionineBehavior: InitiatorMethionineBehavior.Retain } };
+
+        public static bool MeetsCleavageConditions(Route route, List<(int Key, bool IsForbidden)> conditions) =>
+            conditions.All(c => route.ModSitePairs.Any(pair => pair.SiteIndex == c.Key) != c.IsForbidden);
 
         /// <summary>
         /// Two function included: 

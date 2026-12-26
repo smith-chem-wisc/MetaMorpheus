@@ -34,6 +34,12 @@ namespace EngineLayer.GlycoSearch
         public double CustomOxoniumThreshold { get; init; } = GlycoPeptides.DefaultCustomOxoniumThreshold;
 
         /// <summary>
+        /// GlycoSearchParameters.ApplyGlycoproteaseCleavageRule: an O-glyco PSM reports the first of its tied placements
+        /// the cleavage rule allows, and counts only the missed cleavages its placed glycans allow.
+        /// </summary>
+        public bool ApplyGlycoproteaseCleavageRule { get; init; }
+
+        /// <summary>
         /// The precursor mass offsets a candidate may explain, as the Classic and Modern searches allow them: the notches of a
         /// <see cref="DotMassDiffAcceptor"/> built by SearchTask.GetMassDiffAcceptor (OneMM, TwoMM, ThreeMM, PlusOrMinusThreeMM),
         /// or a single-notch exact acceptor. A large glycopeptide's monoisotopic peak is small, so the precursor is often picked one
@@ -650,13 +656,44 @@ namespace EngineLayer.GlycoSearch
             }
         }
 
+        /// <summary>
+        /// Under the cleavage rule, the first of the tied top routes that meets the cleavage conditions of
+        /// <paramref name="candidates"/>, the peptides the PSM will hold, in the order the task lists them (each graph's
+        /// GetAllHighestScorePaths, whose first is GetFirstPath), so that the PSM and its localization describe one placement.
+        /// <paramref name="first"/> when it meets them, when no route does, or when the candidates disagree.
+        /// </summary>
+        private Route RouteTheRuleReports(List<LocalizationGraph> graphs, IEnumerable<PeptideWithSetModifications> candidates, Route first)
+        {
+            var conditions = GlycoSpectralMatch.CleavageConditionsInside(candidates, CommonParameters.DigestionParams.DigestionAgent);
+            if (conditions is null || GlycoSpectralMatch.MeetsCleavageConditions(first, conditions))
+            {
+                return first;
+            }
+            foreach (var graph in graphs)
+            {
+                foreach (var path in LocalizationGraph.GetAllHighestScorePaths(graph.array, graph.ChildModBoxes))
+                {
+                    var route = LocalizationGraph.GetLocalizedPath(graph, path);
+                    if (GlycoSpectralMatch.MeetsCleavageConditions(route, conditions))
+                    {
+                        route.ModBoxId = graph.ModBoxId;
+                        return route;
+                    }
+                }
+            }
+            return first;
+        }
+
         //For FindOGlycan, generate the gsms for O-glycan search
         /// <param name="precursorMass"> The precursor mass this match explains: the observed one minus the offset of <paramref name="notch"/>. </param>
         /// <param name="notch"> The precursor mass offset's notch (0 when the observed precursor mass is used as is). </param>
         private GlycoSpectralMatch CreateGsm(Ms2ScanWithSpecificMass theScan, int scanIndex, int rank, PeptideWithSetModifications peptide, Route localization, double[] oxoniumIonIntensities, List<LocalizationGraph> localizationGraphs,
             double precursorMass, int notch)
         {
-            var peptideWithMod = GlycoPeptides.OGlyGetTheoreticalPeptide(localization, peptide);
+            int? missedCleavages = ApplyGlycoproteaseCleavageRule && localization.ModSitePairs.All(pair => pair.ModId >= 0)
+                ? GlycoPeptides.MissedCleavagesGivenGlycans(peptide, localization, CommonParameters.DigestionParams.DigestionAgent)
+                : null;
+            var peptideWithMod = GlycoPeptides.OGlyGetTheoreticalPeptide(localization, peptide, missedCleavages);
 
             var fragmentsForEachGlycoPeptide = GlycoPeptides.OGlyGetTheoreticalFragments(CommonParameters.DissociationType, CommonParameters.CustomIons, peptide, peptideWithMod);
 
@@ -792,8 +829,9 @@ namespace EngineLayer.GlycoSearch
         /// decided by the notch's own window, this mass is what the fragments of the match are built from. </param>
         /// <param name="notch"> The precursor mass offset's notch (0 when the observed precursor mass is used as is). </param>
         /// <param name="notchIndex"> The notch's index among the acceptor's notches. </param>
+        /// <param name="idsOfPeptidesPossiblyObserved"> Every peptide candidate of the scan, <paramref name="theScanBestPeptide"/> among them </param>
         private void FindOGlycan(Ms2ScanWithSpecificMass theScan, int scanIndex, int scoreCutOff, PeptideWithSetModifications theScanBestPeptide, int ind, double possibleGlycanMassLow, double[] oxoniumIonIntensities, ref List<GlycoSpectralMatch> possibleMatches,
-            double precursorMass, int notch, int notchIndex)
+            double precursorMass, int notch, int notchIndex, List<int> idsOfPeptidesPossiblyObserved)
         {
             // The glycanBoxes will be filtered by the oxonium ions. If the oxonium ions don't make sense, we will remove the glycanBox.
 
@@ -908,6 +946,12 @@ namespace EngineLayer.GlycoSearch
             {
                 var firstPath = LocalizationGraph.GetFirstPath(localizationGraphs[0].array, localizationGraphs[0].ChildModBoxes); //Get the first path from the localization graph.
                 var localizationCandidate = LocalizationGraph.GetLocalizedPath(localizationGraphs[0], firstPath); //Get the route of the localization from the first path inforation
+                if (ApplyGlycoproteaseCleavageRule)
+                {
+                    // Add2GlobalGsms puts every candidate with this sequence, from any protein or position, in one PSM.
+                    var sameSequence = idsOfPeptidesPossiblyObserved.Select(id => PeptideIndex[id]).Where(p => p.FullSequence == theScanBestPeptide.FullSequence);
+                    localizationCandidate = RouteTheRuleReports(localizationGraphs, sameSequence, localizationCandidate);
+                }
 
                 var psmGlyco = CreateGsm(theScan, scanIndex, ind, theScanBestPeptide, localizationCandidate, oxoniumIonIntensities, localizationGraphs, precursorMass, notch); //Create the glycoSpectralMatch
 
@@ -1178,7 +1222,7 @@ namespace EngineLayer.GlycoSearch
                         }
 
                         //Find O-Glycan
-                        FindOGlycan(theScan, scanIndex, scoreCutOff, theScanBestPeptide, rank, possibleGlycanMassLow, oxoniumIonIntensities, ref possibleMatches, precursorMass, notch, notchIndex);
+                        FindOGlycan(theScan, scanIndex, scoreCutOff, theScanBestPeptide, rank, possibleGlycanMassLow, oxoniumIonIntensities, ref possibleMatches, precursorMass, notch, notchIndex, idsOfPeptidesPossiblyObserved);
                     }
                 }
             }
