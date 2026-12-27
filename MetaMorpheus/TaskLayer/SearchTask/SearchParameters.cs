@@ -22,6 +22,7 @@ namespace TaskLayer
             ModPeptidesAreDifferent = false;
             DoLabelFreeQuantification = true;
             UseSharedPeptidesForLFQ = false;
+            QuantifyUnaveragedSpectra = true;
             QuantifyPpmTol = 5;
             MbrFdrThreshold = 0.01;
             SearchTarget = true;
@@ -70,6 +71,16 @@ namespace TaskLayer
         public bool DoLocalizationAnalysis { get; set; }
         public bool DoLabelFreeQuantification { get; set; }
         public bool UseSharedPeptidesForLFQ { get; set; }
+
+        /// <summary>
+        /// Label-free quantification of a file made by an Average task (DDA averaging) earlier in the run reads the MS1
+        /// spectra of the file it was averaged from: the calibrated file when Calibrate ran before Average, the acquired
+        /// file otherwise. Averaging identifies more, and the un-averaged spectra quantify better. DDA averaging keeps
+        /// every MS1 scan's number and retention time, so each identification is found at the same place in both.
+        /// Identifications, and every output's file names, stay those of the averaged file. On by default; does nothing
+        /// when no Average task ran before the search in the same run.
+        /// </summary>
+        public bool QuantifyUnaveragedSpectra { get; set; }
         public bool DoMultiplexQuantification { get; set; }
         public string MultiplexModId { get; set; }
         public SearchType SearchType { get; set; }
@@ -122,15 +133,16 @@ namespace TaskLayer
         /// <summary>With <see cref="WriteSpectralLibrary"/>, the library's retention times: experimental minutes or Biognosys iRT.</summary>
         public SpectralLibraryRetentionTime SpectralLibraryRetentionTime { get; set; } = SpectralLibraryRetentionTime.Experimental;
         /// <summary>
-        /// Opt in to filling missing spectral angles with Prosit-predicted spectra. Off by
-        /// default because it is a call to a third-party web service (Koina) on every search:
+        /// Opt in to filling missing spectral angles with Prosit-predicted spectra, from the local
+        /// model when its weights are on this computer (<see cref="LocalModelWeights"/>) and it runs. Off by
+        /// default because otherwise it is a call to a third-party web service (Koina) on every search:
         /// a search that would otherwise run offline should not start depending on someone
         /// else's uptime unless the user asked for it. Turning it on changes q-values: the
         /// spectral angle is a PEP feature, which a search without a spectral library otherwise
         /// trains at the -1 sentinel for every PSM.
         ///
-        /// Applies only to classic and modern peptide searches with HCD or CID fragmentation, since the
-        /// model is Prosit 2020 HCD. Semi- and non-specific searches (which compute FDR before
+        /// Applies only to classic and modern peptide searches with HCD or CID fragmentation, since
+        /// Koina's model is Prosit 2020 HCD. Semi- and non-specific searches (which compute FDR before
         /// post-search analysis), other dissociation types, and oligo or proteoform searches are
         /// skipped with a warning and a line in results.txt.
         /// </summary>

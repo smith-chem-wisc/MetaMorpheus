@@ -197,9 +197,8 @@ namespace TaskLayer
                     List<int>[] precursorIndex_a = null;
                     GenerateIndexes_PeptideOnly(indexEngine_a, dbFilenameList, ref peptideIndex_a, ref precursorIndex_a, proteinList, taskId);
 
-                    // A rebuild, or a different cache folder, can hold the same peptides in a different order: mass ties
-                    // are broken by digestion order, which depends on the thread count, and the thread count is not part
-                    // of the cache key. Round 1's ids would then point at other peptides and report wrong crosslinks
+                    // Two builds from the same settings order the peptides the same way, but a cache changed on disk
+                    // between the rounds may not. Round 1's ids would then point at other peptides and report wrong crosslinks
                     // without any error, so stop instead. The beta peptides are looked up by mass, not by id, so
                     // peptideIndex_b needs no check.
                     if (IndexingEngine.PeptideOrderFingerprint(peptideIndex_a) != peptideOrderFingerprints[currentPartition])

@@ -2,8 +2,10 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Windows;
+using EngineLayer;
 using TaskLayer;
 using GuiFunctions.Util;
 
@@ -365,6 +367,24 @@ namespace MetaMorpheusGUI
             if (listOfModsVariable.Count > 1)
             {
                 var dialogResult = MessageBox.Show("More than 1 modification has been selected as variable. Using the GPTMD task to discover modifications is recommended instead. \n\nContinue anyway?", "Multiple Variable Mods Detected", MessageBoxButton.OKCancel);
+                if (dialogResult == MessageBoxResult.Cancel)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Asks before saving a task whose fixed modifications compete for the same residue or terminus, since only one is applied
+        /// </summary>
+        public static bool FixedModCheck(List<(string, string)> listOfModsFixed)
+        {
+            var modsKnown = GlobalVariables.AnalyteType == AnalyteType.Oligo ? GlobalVariables.AllRnaModsKnown : GlobalVariables.AllModsKnown;
+            var conflicts = FixedModificationConflicts.Describe(modsKnown.Where(b => listOfModsFixed.Contains((b.ModificationType, b.IdWithMotif))));
+            if (conflicts.Count > 0)
+            {
+                var dialogResult = MessageBox.Show(string.Join("\n\n", conflicts) + "\n\nContinue anyway?", "Conflicting Fixed Mods Detected", MessageBoxButton.OKCancel);
                 if (dialogResult == MessageBoxResult.Cancel)
                 {
                     return false;
