@@ -2,9 +2,12 @@ using GuiFunctions.Util;
 using NUnit.Framework;
 using Omics.Digestion;
 using Omics.Fragmentation;
+using Omics.Modifications;
+using Proteomics;
 using Proteomics.ProteolyticDigestion;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using TaskLayer;
 using Transcriptomics.Digestion;
 
@@ -21,7 +24,9 @@ namespace Test.GuiTests
     /// non-specific search is singleN or singleC rather than the protease the user chose.</para>
     /// <para><b>What the windows do now.</b> The Glyco window has a semi-specific choice (Full or Semi, always with terminus
     /// Both, which asks for peptides rather than seeds). The crosslink, GPTMD and calibration windows have no such control
-    /// and keep whatever the loaded task had; the run-time check refuses a combination those searches cannot use. The WPF
+    /// and keep whatever the loaded task had; the run-time check refuses a combination those searches cannot use. The Search
+    /// window has buttons for its semi- and non-specific engines, but none for a semi-specific Classic or Modern search, so
+    /// it keeps that one from the loaded task. The WPF
     /// windows cannot be referenced from this test project, so the rules live in <see cref="TaskWindowSearchMode"/>.</para>
     /// </remarks>
     [TestFixture]
@@ -182,6 +187,79 @@ namespace Test.GuiTests
                 Assert.That(TaskWindowSearchMode.PreserveWarning(loaded) != null, Is.EqualTo(refused), $"{searchModeType} + {terminus}");
                 Assert.That(TaskWindowSearchMode.ForSemiSpecificChoiceWarning(loaded) != null, Is.EqualTo(refused), $"{searchModeType} + {terminus}");
             }
+        }
+
+        /// <summary>
+        /// What the Search window saves for a task it loads, when the user picks a search type and a protease and saves.
+        /// Mirrors SearchTaskWindow: UpdateFieldsFromTask reads the loaded task, SaveButton_Click asks for the mode.
+        /// </summary>
+        private static CleavageSpecificity SearchWindowSaves(SearchType loadedType, CleavageSpecificity loadedMode, SearchType chosenType,
+            string chosenProtease = "trypsin")
+        {
+            var loaded = new SearchTask
+            {
+                SearchParameters = new SearchParameters { SearchType = loadedType },
+                CommonParameters = new EngineLayer.CommonParameters(digestionParams: new DigestionParams("trypsin", searchModeType: loadedMode)),
+            };
+            CleavageSpecificity shown = chosenType == SearchType.NonSpecific ? CleavageSpecificity.Semi : CleavageSpecificity.Full;
+            return TaskWindowSearchMode.ForSearchTypeChoice(shown, TaskWindowSearchMode.IsSemiSpecificClassicOrModern(loaded),
+                ProteaseDictionary.Dictionary[chosenProtease]);
+        }
+
+        /// <summary>
+        /// Review of #2950 (pcruzparri): the Search window saved every Classic and Modern task as fully specific. A
+        /// semi-specific one (trypsin + Semi, which is what an old "semi-trypsin" settings file loads as) lost its
+        /// semi-specific peptides the moment someone opened and saved it. Moving between Classic and Modern keeps them too:
+        /// the two search the same peptides.
+        /// </summary>
+        [Test]
+        public static void SearchWindow_KeepsASemiSpecificClassicOrModernTask(
+            [Values(SearchType.Classic, SearchType.Modern)] SearchType loadedType,
+            [Values(SearchType.Classic, SearchType.Modern)] SearchType chosenType)
+        {
+            Assert.That(SearchWindowSaves(loadedType, CleavageSpecificity.Semi, chosenType), Is.EqualTo(CleavageSpecificity.Semi));
+        }
+
+        /// <summary>
+        /// The window's "Semi-Specific Search" is the non-specific search engine, and it saves Semi as well. Someone who opens
+        /// such a task and picks Classic or Modern instead asked for an ordinary search, and gets a fully specific one, as
+        /// before. Fully specific tasks stay fully specific.
+        /// </summary>
+        [Test]
+        [TestCase(SearchType.NonSpecific, CleavageSpecificity.Semi, SearchType.Classic)]
+        [TestCase(SearchType.NonSpecific, CleavageSpecificity.Semi, SearchType.Modern)]
+        [TestCase(SearchType.NonSpecific, CleavageSpecificity.None, SearchType.Classic)]
+        [TestCase(SearchType.Classic, CleavageSpecificity.Full, SearchType.Classic)]
+        [TestCase(SearchType.Classic, CleavageSpecificity.Full, SearchType.Modern)]
+        public static void SearchWindow_DoesNotMakeAnyOtherTaskSemiSpecific(SearchType loadedType, CleavageSpecificity loadedMode, SearchType chosenType)
+        {
+            Assert.That(SearchWindowSaves(loadedType, loadedMode, chosenType), Is.EqualTo(CleavageSpecificity.Full));
+        }
+
+        /// <summary>The semi- and non-specific buttons decide the mode themselves, whatever the loaded task had.</summary>
+        [Test]
+        public static void SearchWindow_ASemiOrNonSpecificSearch_SavesItsOwnMode(
+            [Values(CleavageSpecificity.Semi, CleavageSpecificity.None)] CleavageSpecificity shown, [Values] bool loadedSemiSpecific)
+        {
+            Assert.That(TaskWindowSearchMode.ForSearchTypeChoice(shown, loadedSemiSpecific, ProteaseDictionary.Dictionary["trypsin"]), Is.EqualTo(shown));
+        }
+
+        /// <summary>
+        /// Semi is kept for another protease that cuts, and dropped for one that does not. mzLib applies Semi to whatever
+        /// protease it is given, so a semi-tryptic task switched to top-down would otherwise search truncated proteins; the
+        /// digest shows it, so this fails if mzLib ever makes the guard unnecessary.
+        /// </summary>
+        [Test]
+        public static void SearchWindow_KeepsSemiOnlyForAProteaseThatCuts()
+        {
+            Assert.That(SearchWindowSaves(SearchType.Classic, CleavageSpecificity.Semi, SearchType.Classic, "Arg-C"), Is.EqualTo(CleavageSpecificity.Semi));
+            Assert.That(SearchWindowSaves(SearchType.Classic, CleavageSpecificity.Semi, SearchType.Classic, "top-down"), Is.EqualTo(CleavageSpecificity.Full));
+
+            int Proteoforms(CleavageSpecificity mode) => new Protein("MAAKPEPTIDERGGGK", "P").Digest(
+                new DigestionParams("top-down", searchModeType: mode, initiatorMethionineBehavior: InitiatorMethionineBehavior.Retain),
+                new List<Modification>(), new List<Modification>()).Count();
+            Assert.That(Proteoforms(CleavageSpecificity.Full), Is.EqualTo(1), "premise: top-down keeps the protein whole");
+            Assert.That(Proteoforms(CleavageSpecificity.Semi), Is.Not.EqualTo(1), "premise: Semi changes a top-down digest");
         }
 
         /// <summary>

@@ -31,8 +31,8 @@ namespace Test.GuiTests
     /// in its combo box but saved Variable whatever the box said;</description></item>
     /// <item><description>the calibration, GPTMD, glyco and crosslink windows reset
     /// <see cref="DigestionParams.GeneratehUnlabeledProteinsForSilac"/> to true;</description></item>
-    /// <item><description>every window reset KeepNGlycopeptide and KeepOGlycopeptide to false (nothing reads them today,
-    /// but they are written to the settings file).</description></item>
+    /// <item><description>every window reset KeepNGlycopeptide and KeepOGlycopeptide to false (no window shows them; mzLib
+    /// digests a protein into only its peptides with a glycosylation motif when one is set).</description></item>
     /// </list>
     /// <para><b>What the windows do now.</b> Each passes <see cref="TaskWindowDigestionParams.ForSave"/> only the values its
     /// controls show, and every other setting comes from the loaded task. The WPF windows cannot be referenced from this test
@@ -112,11 +112,14 @@ namespace Test.GuiTests
                 respectCleavageBlockingModifications: blockingBox,
                 respectCleavagePromotingModifications: promotingBox),
 
+            // a Classic task: the window's search-type buttons show Full for it
             ["Search"] = (loaded, blockingBox, promotingBox) => TaskWindowDigestionParams.ForSave(loaded, loaded.SpecificProtease.Name,
                 loaded.MaxMissedCleavages, loaded.MinLength, loaded.MaxLength, loaded.MaxModificationIsoforms,
                 maxModsForPeptides: loaded.MaxMods,
                 initiatorMethionineBehavior: loaded.InitiatorMethionineBehavior,
-                searchMode: (loaded.SearchModeType, loaded.FragmentationTerminus),
+                searchMode: (TaskWindowSearchMode.ForSearchTypeChoice(CleavageSpecificity.Full,
+                    TaskWindowSearchMode.IsSemiSpecificClassicOrModern(new SearchTask { CommonParameters = new CommonParameters(digestionParams: loaded) }),
+                    loaded.SpecificProtease), loaded.FragmentationTerminus),
                 generateUnlabeledProteinsForSilac: loaded.GeneratehUnlabeledProteinsForSilac,
                 respectCleavageBlockingModifications: blockingBox,
                 respectCleavagePromotingModifications: promotingBox),

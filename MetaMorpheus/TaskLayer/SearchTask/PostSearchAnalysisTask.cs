@@ -1147,6 +1147,8 @@ namespace TaskLayer
                     spectraFileInfo = BuildUndefinedExperimentalDesign();
                 }
 
+                spectraFileInfo = QuantifyFromUnaveragedSpectra(spectraFileInfo);
+
                 // get PSMs to pass to FlashLFQ. A match ambiguous only in where its modifications sit is kept for now: it
                 // is quantified when it belongs to one protein group, which is decided once the groups are known, below.
                 // SILAC rebuilds each match from its first candidate, which would give such a match one site it never
@@ -1577,6 +1579,58 @@ namespace TaskLayer
                 _quantificationNotDone = "it failed (" + e.Message.TrimEnd('.') + ")";
                 EngineCrashed("Quantification", e);
             }
+        }
+
+        /// <summary>
+        /// With <see cref="SearchParameters.QuantifyUnaveragedSpectra"/>, each averaged file of the search is quantified from
+        /// the file it was averaged from (<see cref="PostSearchAnalysisParameters.UnaveragedSpectraFiles"/>): FlashLFQ reads
+        /// that file's MS1 spectra, and everything else, results and output names included, stays keyed by the averaged file,
+        /// which is the file's identity in <see cref="SpectraFileInfo"/>. A source that is no longer on disk is warned about,
+        /// and its averaged file quantified from its own spectra. What was done is said in results.txt.
+        /// </summary>
+        private List<SpectraFileInfo> QuantifyFromUnaveragedSpectra(List<SpectraFileInfo> spectraFileInfo)
+        {
+            if (!Parameters.SearchParameters.QuantifyUnaveragedSpectra
+                || Parameters.UnaveragedSpectraFiles is not { Count: > 0 } sources)
+            {
+                return spectraFileInfo;
+            }
+
+            var redirected = new List<string>();
+            var quantified = new List<SpectraFileInfo>(spectraFileInfo.Count);
+            foreach (var file in spectraFileInfo)
+            {
+                if (!sources.TryGetValue(Path.GetFullPath(file.FullFilePathWithExtension), out string source))
+                {
+                    quantified.Add(file);
+                    continue;
+                }
+
+                if (!File.Exists(source))
+                {
+                    Warn($"{source}, which {Path.GetFileName(file.FullFilePathWithExtension)} was averaged from, could not be found, " +
+                         "so it is quantified from its averaged spectra.");
+                    quantified.Add(file);
+                    continue;
+                }
+
+                quantified.Add(new SpectraFileInfo(file.FullFilePathWithExtension, file.Condition, file.BiologicalReplicate,
+                    file.TechnicalReplicate, file.Fraction)
+                {
+                    IsReference = file.IsReference,
+                    SpectraDataPath = source,
+                });
+                redirected.Add($"{Path.GetFileName(file.FullFilePathWithExtension)} from {Path.GetFileName(source)}");
+            }
+
+            if (redirected.Count > 0)
+            {
+                Parameters.SearchTaskResults.AddTaskSummaryText(
+                    $"Label-free quantification read the un-averaged spectra of {redirected.Count} averaged file(s): " +
+                    string.Join("; ", redirected));
+            }
+
+            return quantified;
         }
 
         /// <summary>
@@ -2057,7 +2111,7 @@ namespace TaskLayer
         }
 
         //for those spectra matching the same peptide/protein with same charge, save the one with highest score
-        private void SpectralLibraryGeneration()
+        internal void SpectralLibraryGeneration()
         {
             try
             {
@@ -2075,15 +2129,9 @@ namespace TaskLayer
                 var fullSeqChargeGrouping = peptidesForSpectralLibrary
                     .Where(p => p.BioPolymerWithSetModsMonoisotopicMass.HasValue)
                     .GroupBy(p => (p.FullSequence, p.ScanPrecursorCharge));
-                List<LibrarySpectrum> spectraLibrary = new();
-                foreach (var matchGroup in fullSeqChargeGrouping)
-                {
-                    SpectralMatch bestPsm = matchGroup.MaxBy(p => p.Score);
-                    if (bestPsm == null) continue;
-                    spectraLibrary.Add(bestPsm.ToLibrarySpectrum());
-                }
+                List<SpectralMatch> bestPsms = fullSeqChargeGrouping.Select(g => g.MaxBy(p => p.Score)).ToList();
 
-                WriteSpectrumLibrary(spectraLibrary, Parameters.OutputFolder);
+                WriteNewSpectralLibrary(bestPsms, peptidesForSpectralLibrary);
             }
             catch (Exception e)
             {
@@ -2172,6 +2220,9 @@ namespace TaskLayer
                 }
             }
 
+            // Each peptide's values are on its best match in the whole search, so every file reads the same ones
+            var peptideFdrValues = new PeptideFdrValues(Parameters.AllSpectralMatches);
+
             //write the individual result files for each datafile
             foreach (var fullFilePath in psmsGroupedByFile.Select(v => v.Key))
             {
@@ -2197,7 +2248,7 @@ namespace TaskLayer
                     this.FileSpecificParameters,
                     new List<string> { Parameters.SearchTaskId, "Individual Spectra Files", fullFilePath },
                     labelPeptidesUniqueToOneGroup: false, // each subset keeps the search's labels
-                    peptideFdrPsms: Parameters.AllSpectralMatches // each peptide's values are on its best match in the whole search
+                    peptideFdrValues: peptideFdrValues
                     ).Run();
 
                 subsetProteinGroupsForThisFile = subsetProteinScoringAndFdrResults.SortedAndScoredProteinGroups;

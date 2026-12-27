@@ -334,6 +334,12 @@ namespace MetaMorpheusGUI
             {
                 listOfModsFixed.AddRange(heh.Children.Where(b => b.Use).Select(b => (b.Parent.DisplayName, b.ModName)));
             }
+
+            if (!TaskValidator.FixedModCheck(listOfModsFixed))
+            {
+                return;
+            }
+
             Tolerance productMassTolerance;
             if (ProductMassToleranceComboBox.SelectedIndex == 0)
             {
@@ -571,6 +577,14 @@ namespace MetaMorpheusGUI
                     //nothing to change for semi-trypsin
                     default:
                         break;
+                }
+
+                if (TaskWindowCleavagePromoting.RecommendTickingTheBox((DigestionAgent)ProteaseComboBox.SelectedItem,
+                        CheckBoxRespectCleavagePromotingModifications.IsChecked == true,
+                        TaskWindowSearchMode.Preserve(TheTask.CommonParameters.DigestionParams).SearchModeType)
+                    && UpdateGUISettings.UseOGlycoproteaseRecommendedSettings())
+                {
+                    CheckBoxRespectCleavagePromotingModifications.IsChecked = true;
                 }
             }
         }

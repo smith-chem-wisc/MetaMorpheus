@@ -166,6 +166,15 @@ public class FragmentationParamsViewModel : BaseViewModel
         }
     }
 
+    /// <summary>
+    /// Leaves one ion series ticked, which is what the semi- and non-specific searches save: the C-terminal one when it is
+    /// ticked, the N-terminal one otherwise.
+    /// </summary>
+    public void KeepOneIonSeries()
+    {
+        LeftSideFragmentIons = !RightSideFragmentIons;
+    }
+
     public double MaxFragmentMassDa
     {
         get => _maxFragmentMassDa;

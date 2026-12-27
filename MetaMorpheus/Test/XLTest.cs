@@ -703,8 +703,9 @@ namespace Test
             // PEP-derived, so these two were measured on CI rather than locally: a local replica of this test
             // reproduces the raw and the 1 % FDR blocks exactly but not this one, and a guessed value here
             // would have been indistinguishable from a real regression. Inter 53 -> 41, Intra 81 -> 78.
-            Assert.That(inter, Is.EqualTo(41));
-            Assert.That(intra, Is.EqualTo(78));
+            // Inter 41 -> 45 and Intra 78 -> 80 when a single tree's output was limited (PepAnalysisEngine.MaximumTreeOutput).
+            Assert.That(inter, Is.EqualTo(45));
+            Assert.That(intra, Is.EqualTo(80));
             Assert.That(unnasignedCrossType, Is.EqualTo(0));
 
             // We have pretty high peptide-level q values for crosslinks, so we need to up the cut-off is we want PEP to run

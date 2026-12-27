@@ -667,15 +667,15 @@ namespace Test
         }
 
         /// <summary>
-        /// Two samples, both biological replicate 1, with two factor columns: genotype (WT, KO) and treatment (DMSO for
-        /// both). Every grouping these tests state keeps the two samples in different conditions; one condition, or
-        /// treatment alone, would make them duplicates, which is refused (QP-S45).
+        /// Two samples, both biological replicate 1 unless <paramref name="koReplicate"/> says otherwise, with two factor columns:
+        /// genotype (WT, KO) and treatment (DMSO for both). With one replicate number, one condition or treatment alone would
+        /// make them duplicates, which is refused (QP-S45).
         /// </summary>
-        private static void WriteTwoFactorSdrf(string folder) =>
+        private static void WriteTwoFactorSdrf(string folder, string koReplicate = "1") =>
             WriteSdrf(folder, "deposit.sdrf.tsv", LabelFreeHeader.Append("factor value[treatment]").ToArray(), new[]
             {
                 new[] { "WT 1", "Mus musculus", "liver", "1", "run a1.raw", "label free sample", "1", "1", "a1.raw", "WT", "DMSO" },
-                new[] { "KO 1", "Mus musculus", "liver", "1", "run b1.raw", "label free sample", "1", "1", "b1.raw", "KO", "DMSO" },
+                new[] { "KO 1", "Mus musculus", "liver", koReplicate, "run b1.raw", "label free sample", "1", "1", "b1.raw", "KO", "DMSO" },
             });
 
         /// <summary>A grouping stated now replaces the one kept, and the marker keeps the new one.</summary>
@@ -1266,6 +1266,497 @@ namespace Test
             var savedTask = Toml.ReadFile<SearchTask>(saved, MetaMorpheusTask.tomlConfig);
             Assert.That(savedTask.SearchParameters.InputSdrfPath, Is.Null);
             Assert.That(savedTask.SearchParameters.WriteSdrf, Is.False);
+        }
+
+        // ---------------------------------------------------------------- the GUI: adding files, SDRF GROUPING, Run
+
+        private static readonly string[] TmtLabelHeader =
+            { "source name", "characteristics[biological replicate]", "comment[label]", "comment[data file]", "comment[plex]", "factor value[genotype]" };
+
+        /// <summary>One plex of p1.raw with the given labels, alternating WT and KO, each its own biological replicate in its group.</summary>
+        private static string WriteTmtSdrfWithLabels(string folder, params string[] labels) => WriteSdrf(folder, "deposit.sdrf.tsv",
+            TmtLabelHeader, labels.Select((l, i) => new[] { "S" + i, (i / 2 + 1).ToString(), l, "p1.raw", "P1", i % 2 == 0 ? "WT" : "KO" }).ToArray());
+
+        /// <summary>
+        /// Ruled 2026-11-13 (GUI 2a): with no search task loaded yet, the kit is the one with the fewest channels that holds
+        /// every label the SDRF names, as mzLib's label table reads them.
+        /// </summary>
+        [TestCase(new[] { "TMT126", "TMT127N", "TMT131" }, Omics.Modifications.IsobaricMassTagType.TMT10)]
+        [TestCase(new[] { "TMT126", "TMT127N", "TMT131C" }, Omics.Modifications.IsobaricMassTagType.TMT11)]
+        [TestCase(new[] { "TMT126", "TMT134N" }, Omics.Modifications.IsobaricMassTagType.TMT16)]
+        [TestCase(new[] { "TMT126", "TMT135N" }, Omics.Modifications.IsobaricMassTagType.TMT18)]
+        public static void TheKitIsTheSmallestThatHoldsEveryLabel(string[] labels, Omics.Modifications.IsobaricMassTagType expected)
+        {
+            string sdrf = WriteTmtSdrfWithLabels(NewFolder("GuiKit" + expected), labels);
+
+            Assert.That(SdrfAutomaticDesign.GuessIsobaricKit(sdrf, out var tag, out string undecided), Is.True, undecided);
+            Assert.That(tag.TagType, Is.EqualTo(expected));
+        }
+
+        /// <summary>
+        /// A label-free SDRF has no kit to guess; one that mixes the two, names a label no kit holds, or leaves every label cell
+        /// blank, cannot be told.
+        /// </summary>
+        [TestCase(new[] { "label free sample" }, true, null)]
+        [TestCase(new[] { "label free sample", "TMT126" }, false, "mixes label-free and labelled rows")]
+        [TestCase(new[] { "" }, false, "names no labels")]
+        [TestCase(new[] { "TMT126", "XYZ" }, false, "No isobaric kit holds every label")]
+        public static void AKitIsGuessedOnlyWhenTheLabelsTellIt(string[] labels, bool told, string why)
+        {
+            string sdrf = WriteTmtSdrfWithLabels(NewFolder("GuiKitUntold" + string.Concat(labels).Replace(" ", "")), labels);
+
+            Assert.That(SdrfAutomaticDesign.GuessIsobaricKit(sdrf, out var tag, out string undecided), Is.EqualTo(told));
+            Assert.That(tag, Is.Null);
+            Assert.That(undecided, why == null ? Is.Null : Does.Contain(why));
+        }
+
+        /// <summary>
+        /// Ruled 2026-11-13 (GUI 1): spectra files added beside an SDRF get their design at once, with its marker, so the
+        /// design windows open filled in; the condition is every factor value column until a grouping is stated.
+        /// </summary>
+        [Test]
+        public static void AddingFilesBesideAnSdrfWritesTheDesignAndItsMarker()
+        {
+            string folder = NewFolder("GuiAdd");
+            var spectra = Spectra(folder, "a1.mzML", "b1.mzML");
+            WriteTwoFactorSdrf(folder);
+
+            var outcome = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, null, null);
+
+            Assert.That((outcome.Refusal, outcome.DesignPath), Is.EqualTo(((string)null, DesignPath(folder))), string.Join("\n", outcome.Messages));
+            Assert.That(Conditions(folder, spectra), Is.EquivalentTo(new[] { "WT_DMSO", "KO_DMSO" }));
+            var marker = SdrfDesignMarker.ReadFrom(folder);
+            Assert.That(marker.DescribesUneditedDesignIn(folder), Is.True);
+            Assert.That(marker.StatesGrouping, Is.False);
+        }
+
+        /// <summary>
+        /// A TMT SDRF on adding files: TmtDesign.txt with the guessed kit and comment[plex] (GUI 2a, 2b). Run makes our design
+        /// again with the search task's label, and hands the SDRF to the run.
+        /// </summary>
+        [Test]
+        public static void AddingFilesBesideATmtSdrfWritesTheGuessedKitsDesignAndRunMakesItAgain()
+        {
+            string folder = NewFolder("GuiAddTmt");
+            var spectra = Spectra(folder, "p1.mzML");
+            string sdrf = WriteTmtSdrfWithLabels(folder, "TMT126", "TMT127N");
+
+            var added = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, null, null);
+
+            Assert.That(added.DesignPath, Is.EqualTo(Path.Combine(folder, GlobalVariables.TmtExperimentalDesignFileName)), string.Join("\n", added.Messages));
+            var files = TmtExperimentalDesign.Read(added.DesignPath, spectra, out var errors);
+            Assert.That(errors, Is.Empty);
+            Assert.That((files.Single().Plex, files.Single().Annotations.Count), Is.EqualTo(("P1", 2)));
+
+            var console = new List<string>();
+            Assert.That(Resolve(folder, spectra, SearchTasks(Tmt11Search()), console, out var runSdrf), Is.EqualTo(Continue), string.Join("\n", console));
+            Assert.That(console, Has.Some.EndWith("again for this run's spectra files."), "the design made on adding files is ours at Run");
+            Assert.That(runSdrf.SdrfPath, Is.EqualTo(Path.GetFullPath(sdrf)));
+        }
+
+        /// <summary>
+        /// Ruled 2026-11-13 (GUI 2a): at Run, a channel the search task's kit does not have is refused, and the design made on
+        /// adding files with the guessed kit is removed. TMT131 is TMT10's spelling, which a TMT11 task refuses.
+        /// </summary>
+        [Test]
+        public static void AtRunAChannelTheTasksKitLacksIsRefusedAndTheGuessedDesignRemoved()
+        {
+            string folder = NewFolder("GuiTmtKitDisagrees");
+            var spectra = Spectra(folder, "p1.mzML");
+            WriteTmtSdrfWithLabels(folder, "TMT126", "TMT127N", "TMT131");
+            string tmtDesign = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, null, null).DesignPath;
+            Assert.That(File.Exists(tmtDesign));
+
+            var console = new List<string>();
+            Assert.That(Resolve(folder, spectra, SearchTasks(Tmt11Search()), console), Is.EqualTo(Stop));
+
+            Assert.That(File.Exists(tmtDesign), Is.False);
+            Assert.That(File.Exists(SdrfDesignMarker.PathIn(folder)), Is.False);
+        }
+
+        /// <summary>A design the user wrote is never touched on adding files, and the SDRF is not read for it.</summary>
+        [Test]
+        public static void AddingFilesBesideAUsersDesignLeavesItAlone()
+        {
+            string folder = NewFolder("GuiAddUsers");
+            var spectra = Spectra(folder, "a1.mzML", "b1.mzML");
+            WriteTwoFactorSdrf(folder);
+            File.WriteAllText(DesignPath(folder), "the user's");
+
+            var outcome = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, null, null);
+
+            Assert.That((outcome.Refusal, outcome.DesignPath), Is.EqualTo(((string)null, (string)null)));
+            Assert.That(outcome.Messages, Has.One.Contains("is not read for the design"));
+            Assert.That(File.ReadAllText(DesignPath(folder)), Is.EqualTo("the user's"));
+            Assert.That(File.Exists(SdrfDesignMarker.PathIn(folder)), Is.False);
+        }
+
+        /// <summary>
+        /// A kit the labels cannot tell leaves the design to Run (GUI 2a). A grouping stated then is said not to be kept: it is
+        /// kept with a design, and none was written.
+        /// </summary>
+        [Test]
+        public static void AKitThatCannotBeToldLeavesTheDesignToRun()
+        {
+            string folder = NewFolder("GuiAddUntold");
+            var spectra = Spectra(folder, "p1.mzML");
+            WriteTmtSdrfWithLabels(folder, "TMT126", "XYZ");
+
+            var outcome = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, new SdrfDesignStatements { SingleCondition = "all" }, null);
+
+            Assert.That((outcome.Refusal, outcome.DesignPath), Is.EqualTo(((string)null, (string)null)));
+            Assert.That(outcome.Messages, Has.One.Contains("made from the SDRF at Run").And.Contains("is not kept"));
+            Assert.That(Directory.GetFiles(folder).Select(Path.GetFileName), Is.EquivalentTo(new[] { "p1.mzML", "deposit.sdrf.tsv" }));
+        }
+
+        /// <summary>
+        /// An SDRF whose labels cannot be read on adding files, because it is empty, has no comment[label] column, or is held
+        /// open by another program (a spreadsheet), leaves the design to Run and says why, as a kit the labels cannot tell
+        /// does. Once the SDRF can be read, adding files makes the design.
+        /// </summary>
+        [Test]
+        public static void AnSdrfWhoseLabelsCannotBeReadLeavesTheDesignToRun()
+        {
+            string folder = NewFolder("GuiAddLabelsUnread");
+            var spectra = Spectra(folder, "p1.mzML");
+            string sdrf = Path.Combine(folder, "deposit.sdrf.tsv");
+            const string toRun = " The experimental design is made from the SDRF at Run, with the search tasks' multiplex label.";
+            string noLabelColumn = $"The SDRF {Path.GetFullPath(sdrf)} has no comment[label] column, so its kit cannot be told." + toRun;
+
+            File.WriteAllText(sdrf, string.Empty);
+            Assert.That(LeftToRun(), Is.EqualTo(new[] { noLabelColumn }), "empty");
+
+            WriteSdrf(folder, "deposit.sdrf.tsv", new[] { "source name", "comment[data file]", "factor value[genotype]" },
+                new[] { new[] { "S1", "p1.raw", "WT" } });
+            Assert.That(LeftToRun(), Is.EqualTo(new[] { noLabelColumn }), "no comment[label] column");
+
+            WriteTmtSdrfWithLabels(folder, "TMT126", "TMT127N");
+            using (new FileStream(sdrf, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Assert.That(LeftToRun(), Has.One.StartWith($"The SDRF {Path.GetFullPath(sdrf)} cannot be read: ").And.EndWith(toRun), "locked");
+            }
+
+            var readable = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, null, null);
+            Assert.That(readable.DesignPath, Is.EqualTo(Path.Combine(folder, GlobalVariables.TmtExperimentalDesignFileName)),
+                string.Join("\n", readable.Messages));
+
+            IReadOnlyList<string> LeftToRun()
+            {
+                var outcome = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, null, null);
+                Assert.That((outcome.Refusal, outcome.DesignPath), Is.EqualTo(((string)null, (string)null)));
+                Assert.That(Directory.GetFiles(folder).Select(Path.GetFileName), Is.EquivalentTo(new[] { "p1.mzML", "deposit.sdrf.tsv" }));
+                return outcome.Messages.ToList();
+            }
+        }
+
+        /// <summary>
+        /// Spectra files with no SDRF beside them, the usual case, change nothing on adding files and say nothing; nor does an
+        /// empty list of files, for which the folder's SDRF is not read.
+        /// </summary>
+        [Test]
+        public static void AddingFilesBesideNoSdrfChangesNothing()
+        {
+            string folder = NewFolder("GuiAddNoSdrf");
+            var spectra = Spectra(folder, "a1.mzML");
+
+            var outcome = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, null, null);
+
+            Assert.That((outcome.Refusal, outcome.DesignPath, outcome.SdrfPath), Is.EqualTo(((string)null, (string)null, (string)null)));
+            Assert.That(outcome.Messages, Is.Empty);
+            Assert.That(Directory.GetFiles(folder).Select(Path.GetFileName), Is.EqualTo(new[] { "a1.mzML" }));
+
+            WriteTwoFactorSdrf(folder);
+            var noFiles = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, new List<string>(), null, null);
+
+            Assert.That((noFiles.Refusal, noFiles.DesignPath, noFiles.SdrfPath), Is.EqualTo(((string)null, (string)null, (string)null)));
+            Assert.That(noFiles.Messages, Is.Empty);
+            Assert.That(File.Exists(DesignPath(folder)), Is.False);
+        }
+
+        /// <summary>An SDRF that gives no design is a refusal on adding files too, for the GUI to show (GUI 1).</summary>
+        [Test]
+        public static void AnSdrfThatGivesNoDesignIsARefusalOnAddingFiles()
+        {
+            string folder = NewFolder("GuiAddRefused");
+            var spectra = Spectra(folder, "a1.mzML", "b1.mzML");
+            WriteSdrfWithNoFactorColumn(folder, ("a1.raw", 1), ("b1.raw", 2));
+
+            var outcome = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, null, GuiFunctions.SdrfGroupingViewModel.Wording);
+
+            Assert.That(outcome.Refusal, Does.Contain("no experimental design could be made from it"));
+            Assert.That(outcome.DesignPath, Is.Null);
+            Assert.That(File.Exists(DesignPath(folder)), Is.False);
+            Assert.That(outcome.Messages, Has.Some.Contains("In the GUI, a grouping is stated with SDRF GROUPING"), "the GUI names its own control");
+        }
+
+        /// <summary>
+        /// A TMT SDRF with no comment[plex] is refused on adding files, and the GUI says how a plex is given there: the command
+        /// line's plex switches have no GUI control, so the column or the TMT design window.
+        /// </summary>
+        [Test]
+        public static void ATmtSdrfWithNoCommentPlexIsARefusalOnAddingFilesThatSaysHowTheGuiGetsAPlex()
+        {
+            string folder = NewFolder("GuiAddTmtNoPlex");
+            var spectra = Spectra(folder, "p1.mzML");
+            WriteSdrf(folder, "deposit.sdrf.tsv", TmtLabelHeader.Where(h => h != SdrfAutomaticDesign.DefaultPlexColumn).ToArray(), new[]
+            {
+                new[] { "S1", "1", "TMT126", "p1.raw", "WT" },
+                new[] { "S2", "1", "TMT127N", "p1.raw", "KO" },
+            });
+
+            var outcome = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, null, GuiFunctions.SdrfGroupingViewModel.Wording);
+
+            Assert.That(outcome.Refusal, Does.Contain("no experimental design could be made from it"));
+            Assert.That(outcome.Messages, Has.One.Contains("The GUI reads the plex only from comment[plex]: add that column to the SDRF, "
+                + "or write the TMT design with SET TMT EXPERIMENTAL DESIGN."), string.Join("\n", outcome.Messages));
+            Assert.That(outcome.Messages, Has.None.Contains("In the GUI, a grouping is stated"), "a grouping cannot answer this refusal");
+            Assert.That(File.Exists(Path.Combine(folder, GlobalVariables.TmtExperimentalDesignFileName)), Is.False);
+        }
+
+        /// <summary>
+        /// SDRF GROUPING states a grouping as the command line's switches do: the design is made with it at once, the marker
+        /// keeps it, and Run, which states none, uses it again and says so.
+        /// </summary>
+        [Test]
+        public static void AGroupingStatedOnAddingFilesIsKeptForRun()
+        {
+            string folder = NewFolder("GuiGroupKept");
+            var spectra = Spectra(folder, "a1.mzML", "b1.mzML");
+            WriteTwoFactorSdrf(folder);
+
+            var stated = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra,
+                new SdrfDesignStatements { ConditionColumns = new[] { "genotype" } }, null);
+
+            Assert.That(stated.Refusal, Is.Null, string.Join("\n", stated.Messages));
+            Assert.That(Conditions(folder, spectra), Is.EquivalentTo(new[] { "WT", "KO" }));
+            Assert.That(SdrfDesignMarker.ReadFrom(folder).ConditionColumns, Is.EqualTo(new[] { "genotype" }));
+
+            var console = new List<string>();
+            Assert.That(Resolve(folder, spectra, SearchTasks(new SearchTask()), console), Is.EqualTo(Continue), string.Join("\n", console));
+            Assert.That(console, Has.Some.StartWith(UsedAgain));
+            Assert.That(Conditions(folder, spectra), Is.EquivalentTo(new[] { "WT", "KO" }));
+        }
+
+        /// <summary>
+        /// Every factor value column, chosen in SDRF GROUPING, replaces a grouping kept with the design: it is a grouping
+        /// stated, not nothing stated, which would use the kept one again (zhuoxinshi's and Alexander-Sol's reviews of #3038).
+        /// The marker then keeps none, so Run uses every column too.
+        /// </summary>
+        [TestCase("columns")]
+        [TestCase("one condition")]
+        [TestCase("unknown factors")]
+        public static void EveryFactorColumnChosenInTheWindowReplacesAKeptGrouping(string kept)
+        {
+            string folder = NewFolder("GuiGroupReset_" + kept.Replace(" ", ""));
+            var spectra = Spectra(folder, "a1.mzML", "b1.mzML");
+            WriteTwoFactorSdrf(folder, koReplicate: "2"); // one condition needs two replicates
+            SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, kept switch
+            {
+                "columns" => new SdrfDesignStatements { ConditionColumns = new[] { "genotype" } },
+                "one condition" => new SdrfDesignStatements { SingleCondition = "all" },
+                _ => new SdrfDesignStatements { UnknownFactorIsOwnCondition = true },
+            }, null);
+            Assert.That(SdrfDesignMarker.ReadFrom(folder)?.StatesGrouping, Is.True, "a grouping is kept to start from");
+
+            var window = GuiFunctions.SdrfGroupingViewModel.ForSpectraFolder(folder, out string whyNot);
+            Assert.That(window, Is.Not.Null, whyNot);
+            window.UsesEveryFactorColumn = true;
+            window.UnknownFactorIsOwnCondition = false;
+            Assert.That(window.Validate(out string error), Is.True, error);
+            var outcome = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, window.Statements, GuiFunctions.SdrfGroupingViewModel.Wording);
+
+            Assert.That(outcome.Refusal, Is.Null, string.Join("\n", outcome.Messages));
+            Assert.That(outcome.Messages, Has.None.StartWith(UsedAgain));
+            Assert.That(Conditions(folder, spectra), Is.EquivalentTo(new[] { "WT_DMSO", "KO_DMSO" }));
+            Assert.That(SdrfDesignMarker.ReadFrom(folder).StatesGrouping, Is.False);
+
+            var console = new List<string>();
+            Assert.That(Resolve(folder, spectra, SearchTasks(new SearchTask()), console), Is.EqualTo(Continue), string.Join("\n", console));
+            Assert.That(console, Has.None.StartWith(UsedAgain));
+            Assert.That(Conditions(folder, spectra), Is.EquivalentTo(new[] { "WT_DMSO", "KO_DMSO" }));
+        }
+
+        /// <summary>
+        /// SDRF GROUPING opens only on the one SDRF beside the spectra files and a design MetaMorpheus makes from it, starting
+        /// from the grouping kept with that design; otherwise it says why not.
+        /// </summary>
+        [Test]
+        public static void TheGroupingIsForTheOneSdrfAndOurDesign()
+        {
+            string folder = NewFolder("GuiGroupWhich");
+            var spectra = Spectra(folder, "a1.mzML", "b1.mzML");
+            Assert.That(SdrfAutomaticDesign.TryFindSdrfToGroup(folder, out _, out _, out string whyNot), Is.False);
+            Assert.That(whyNot, Does.StartWith("No SDRF is beside"));
+
+            WriteTwoFactorSdrf(folder);
+            Assert.That(SdrfAutomaticDesign.TryFindSdrfToGroup(folder, out string sdrf, out var kept, out whyNot), Is.True, whyNot);
+            Assert.That((Path.GetFileName(sdrf), kept), Is.EqualTo(("deposit.sdrf.tsv", (SdrfDesignMarker)null)));
+            Assert.That(SdrfAutomaticDesign.FactorValueColumnsIn(sdrf), Is.EqualTo(new[] { "genotype", "treatment" }));
+
+            SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, new SdrfDesignStatements { ConditionColumns = new[] { "genotype" } }, null);
+            Assert.That(SdrfAutomaticDesign.TryFindSdrfToGroup(folder, out _, out kept, out whyNot), Is.True, whyNot);
+            Assert.That(kept.ConditionColumns, Is.EqualTo(new[] { "genotype" }));
+            var window = GuiFunctions.SdrfGroupingViewModel.ForSpectraFolder(folder, out whyNot);
+            Assert.That(window.UsesChosenColumns, Is.True, "the window opens on the grouping kept with the design");
+            Assert.That(window.FactorColumns.Where(c => c.IsChosen).Select(c => c.Name), Is.EqualTo(new[] { "genotype" }));
+
+            File.AppendAllText(DesignPath(folder), "c1.mzML" + Environment.NewLine);
+            Assert.That(SdrfAutomaticDesign.TryFindSdrfToGroup(folder, out _, out _, out whyNot), Is.False);
+            Assert.That(whyNot, Does.Contain("so it is the design").And.EndWith("Delete it to make the design from the SDRF."));
+
+            File.Delete(DesignPath(folder));
+            File.Copy(Path.Combine(folder, "deposit.sdrf.tsv"), Path.Combine(folder, "other.sdrf.tsv"));
+            Assert.That(SdrfAutomaticDesign.TryFindSdrfToGroup(folder, out _, out _, out whyNot), Is.False);
+            Assert.That(whyNot, Does.StartWith("2 SDRF files are beside the spectra files"));
+            var added = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, null, null);
+            Assert.That(added.Refusal, Does.StartWith("2 SDRF files are beside the spectra files"), "adding files never chooses between them");
+            Assert.That(File.Exists(DesignPath(folder)), Is.False);
+        }
+
+        /// <summary>
+        /// A second SDRF beside the design made on adding files: that design no longer has one SDRF behind it, so adding files
+        /// again removes it with its marker, as Run does, rather than leaving the design windows to open on it.
+        /// </summary>
+        [Test]
+        public static void TwoSdrfsOnAddingFilesRemoveTheDesignMetaMorpheusWrote()
+        {
+            string folder = NewFolder("GuiTwoWithOurs");
+            var spectra = Spectra(folder, "a1.mzML", "b1.mzML");
+            WriteTwoFactorSdrf(folder);
+            Assert.That(SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, null, null).DesignPath, Is.EqualTo(DesignPath(folder)));
+            File.Copy(Path.Combine(folder, "deposit.sdrf.tsv"), Path.Combine(folder, "other.sdrf.tsv"));
+
+            var outcome = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, null, null);
+
+            Assert.That(outcome.Refusal, Does.StartWith("2 SDRF files are beside the spectra files (deposit.sdrf.tsv, other.sdrf.tsv)"));
+            Assert.That(outcome.Messages, Is.EqualTo(new[]
+            {
+                DesignPath(folder) + " was removed: MetaMorpheus wrote it from the SDRF before, and it no longer fits.",
+            }));
+            Assert.That(File.Exists(DesignPath(folder)), Is.False);
+            Assert.That(File.Exists(SdrfDesignMarker.PathIn(folder)), Is.False);
+        }
+
+        /// <summary>
+        /// A label-free and an isobaric design both beside the spectra: a run refuses both, so SDRF GROUPING does not open and
+        /// says to delete one, and adding files leaves both alone.
+        /// </summary>
+        [Test]
+        public static void BothKindsOfDesignBesideTheSpectraKeepSdrfGroupingClosed()
+        {
+            string folder = NewFolder("GuiBothDesigns");
+            var spectra = Spectra(folder, "a1.mzML");
+            WriteSdrf(folder, ("a1.raw", "WT", 1));
+            File.WriteAllText(DesignPath(folder), "label-free");
+            File.WriteAllText(Path.Combine(folder, GlobalVariables.TmtExperimentalDesignFileName), "isobaric");
+
+            Assert.That(GuiFunctions.SdrfGroupingViewModel.ForSpectraFolder(folder, out string whyNot), Is.Null);
+            Assert.That(whyNot, Is.EqualTo($"Both {GlobalVariables.ExperimentalDesignFileName} and {GlobalVariables.TmtExperimentalDesignFileName} "
+                + "are beside the spectra files, and a run refuses both; delete the one that does not describe them."));
+
+            var added = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, null, null);
+            Assert.That((added.Refusal, added.DesignPath), Is.EqualTo(((string)null, (string)null)));
+            Assert.That(File.ReadAllText(DesignPath(folder)), Is.EqualTo("label-free"));
+            Assert.That(File.ReadAllText(Path.Combine(folder, GlobalVariables.TmtExperimentalDesignFileName)), Is.EqualTo("isobaric"));
+        }
+
+        /// <summary>The GUI's Run button reads the automatic design's refusal as it reads a design file it cannot read.</summary>
+        [TestCase(null, false, false, ExperimentalDesignVerdict.Proceed)]
+        [TestCase("refused", false, false, ExperimentalDesignVerdict.AskToContinueWithoutDesign)]
+        [TestCase("refused", true, false, ExperimentalDesignVerdict.Refuse)]
+        [TestCase("refused", false, true, ExperimentalDesignVerdict.Refuse)]
+        public static void TheGuiRunVerdictIsTheDesignChecks(string refusal, bool normalize, bool stopsTheRun, ExperimentalDesignVerdict expected) =>
+            Assert.That(new SdrfDesignOutcome(new List<string>(), refusal, null, null, stopsTheRun: stopsTheRun).VerdictFor(normalize),
+                Is.EqualTo(expected));
+
+        /// <summary>Ruled 2026-11-13 (GUI 5): a dropped SDRF or design file is recognised, and used only beside the spectra.</summary>
+        [Test]
+        public static void ADroppedSdrfOrDesignFileIsRecognisedAndUsedOnlyBesideTheSpectra()
+        {
+            foreach (var (name, recognised) in new[]
+                     {
+                         ("x.sdrf.tsv", true), ("SDRF.TSV", true), ("ExperimentalDesign.tsv", true), ("TmtDesign.txt", true),
+                         ("DesignFromSdrf.txt", true), ("x.tsv", false), ("._x.sdrf.tsv", false),
+                     })
+            {
+                Assert.That(SdrfAutomaticDesign.IsDesignOrSdrfFile(name), Is.EqualTo(recognised), name);
+            }
+
+            string folder = NewFolder("GuiDropped");
+            string elsewhere = Directory.CreateDirectory(Path.Combine(folder, "elsewhere")).FullName;
+            Assert.That(SdrfAutomaticDesign.NoteForDroppedFile(Path.Combine(folder, "x.sdrf.tsv"), folder), Is.Null);
+            Assert.That(SdrfAutomaticDesign.NoteForDroppedFile(Path.Combine(elsewhere, "x.sdrf.tsv"), folder), Is.EqualTo(
+                "x.sdrf.tsv is not used: SDRF and experimental design files are read from the folder of the first spectra file "
+                + $"({folder}), and it is in {elsewhere}."));
+            Assert.That(SdrfAutomaticDesign.NoteForDroppedFile(Path.Combine(elsewhere, "x.sdrf.tsv"), null),
+                Does.EndWith("and no spectra file is checked."));
+        }
+
+        /// <summary>
+        /// Ruled 2026-11-13 (GUI 7, GUI 3): the label-free design window's Save keeps the Sample Type column mzLib writes when an
+        /// SDRF marks a pooled reference, so saving our design unchanged keeps it ours; a design without the column gets none.
+        /// </summary>
+        [Test]
+        public static void SavingTheDesignKeepsItsSampleTypeColumnAndKeepsItOurs()
+        {
+            string folder = NewFolder("GuiSaveSampleType");
+            var spectra = Spectra(folder, "a1.mzML", "b1.mzML", "c1.mzML");
+            WriteSdrf(folder, "deposit.sdrf.tsv", LabelFreeHeader.Append("characteristics[sample type]").ToArray(), new[]
+            {
+                new[] { "pool", "Mus musculus", "liver", "1", "run a1.raw", "label free sample", "1", "1", "a1.raw", "pool", "reference" },
+                new[] { "WT 1", "Mus musculus", "liver", "1", "run b1.raw", "label free sample", "1", "1", "b1.raw", "WT", "study sample" },
+                new[] { "KO 1", "Mus musculus", "liver", "1", "run c1.raw", "label free sample", "1", "1", "c1.raw", "KO", "study sample" },
+            });
+            var made = SdrfAutomaticDesign.ResolveOnAddingFiles(folder, spectra, null, null);
+            Assert.That(made.DesignPath, Is.Not.Null, string.Join("\n", made.Messages) + made.Refusal);
+            string written = File.ReadAllText(DesignPath(folder));
+            Assert.That(written, Does.Contain("Sample Type"));
+
+            // the window's Save: the design read back, then written by ExperimentalDesign
+            var design = ExperimentalDesign.ReadExperimentalDesign(DesignPath(folder), spectra, out var errors);
+            Assert.That(errors, Is.Empty);
+            ExperimentalDesign.WriteExperimentalDesignToFile(design);
+
+            Assert.That(SdrfDesignMarker.ReadFrom(folder).DescribesUneditedDesignIn(folder), Is.True, File.ReadAllText(DesignPath(folder)));
+
+            File.WriteAllLines(DesignPath(folder), new[] { Readers.SdrfLabelFreeDesign.ExperimentalDesignHeader });
+            ExperimentalDesign.WriteExperimentalDesignToFile(design);
+            Assert.That(File.ReadAllLines(DesignPath(folder)).First(), Is.EqualTo(Readers.SdrfLabelFreeDesign.ExperimentalDesignHeader));
+            Assert.That(File.ReadAllText(DesignPath(folder)), Does.Not.Contain("study sample"));
+        }
+
+        /// <summary>
+        /// A design edited by hand keeps its Sample Type marks on saving even with a blank line, a row that names no file, or a
+        /// row too short to reach the column; those rows mark nothing, so a file only they could mark is a study sample.
+        /// </summary>
+        [Test]
+        public static void SavingTheDesignSkipsRowsThatNameNoFileOrReachNoSampleType()
+        {
+            string folder = NewFolder("GuiSaveSampleTypeRagged");
+            var spectra = Spectra(folder, "a1.mzML", "b1.mzML");
+            string header = Readers.SdrfLabelFreeDesign.ExperimentalDesignHeader + "\t" + Readers.SdrfLabelFreeDesign.ExperimentalDesignSampleTypeColumn;
+            File.WriteAllLines(DesignPath(folder), new[]
+            {
+                header,
+                "a1.mzML\tpool\t1\t1\t1\treference",
+                "",
+                "\t\t\t\t\treference",
+                "b1.mzML\tWT\t1\t1\t1",
+            });
+            var design = new List<MassSpectrometry.SpectraFileInfo>
+            {
+                new(spectra[0], "pool", 0, 0, 0),
+                new(spectra[1], "WT", 0, 0, 0),
+            };
+
+            ExperimentalDesign.WriteExperimentalDesignToFile(design);
+
+            Assert.That(File.ReadAllLines(DesignPath(folder)), Is.EqualTo(new[]
+            {
+                header,
+                "a1.mzML\tpool\t1\t1\t1\treference",
+                "b1.mzML\tWT\t1\t1\t1\tstudy sample",
+            }));
         }
     }
 }

@@ -295,12 +295,10 @@ namespace TaskLayer
             }
 
             Dictionary<string, int> spectral_ids = new Dictionary<string, int>(); //key is datafile, value is datafile's id
-            Dictionary<string, SpectraFormat> spectra_formats = new Dictionary<string, SpectraFormat>(); //key is datafile
             int spectra_data_id = 0;
             foreach (string data_filepath in filenames)
             {
                 SpectraFormat format = SpectraFormat.Of(data_filepath);
-                spectra_formats.Add(data_filepath, format);
                 string spectral_data_id = "SD_" + spectra_data_id;
                 spectral_ids.Add(data_filepath, spectra_data_id);
                 _mzid.AnalysisCollection.SpectrumIdentification[0].InputSpectra[spectra_data_id] = new mzIdentML110.Generated.InputSpectraType()
@@ -409,7 +407,7 @@ namespace TaskLayer
                     {
                         id = "SIR_" + scan_result_scan_item.Item1,
                         spectraData_ref = "SD_" + spectral_ids[psm.FullFilePath].ToString(),
-                        spectrumID = spectra_formats[psm.FullFilePath].SpectrumIdOf(psm),
+                        spectrumID = psm.NativeId,
                         SpectrumIdentificationItem = new mzIdentML110.Generated.SpectrumIdentificationItemType[500],
                         cvParam = new mzIdentML110.Generated.CVParamType[1]
                         {
@@ -834,20 +832,13 @@ namespace TaskLayer
             public string IdFormatAccession { get; }
             public string IdFormatName { get; }
 
-            // mzLib gives an MGF spectrum no native ID, so it is named by its scan number instead
-            private readonly bool _idIsScanNumber;
-
-            private SpectraFormat(string fileFormatAccession, string fileFormatName, string idFormatAccession, string idFormatName,
-                bool idIsScanNumber = false)
+            private SpectraFormat(string fileFormatAccession, string fileFormatName, string idFormatAccession, string idFormatName)
             {
                 FileFormatAccession = fileFormatAccession;
                 FileFormatName = fileFormatName;
                 IdFormatAccession = idFormatAccession;
                 IdFormatName = idFormatName;
-                _idIsScanNumber = idIsScanNumber;
             }
-
-            public string SpectrumIdOf(SpectralMatch psm) => _idIsScanNumber ? "scan=" + psm.ScanNumber : psm.NativeId;
 
             public static SpectraFormat Of(string spectraFilePath)
             {
@@ -856,12 +847,10 @@ namespace TaskLayer
                     case ".raw":
                         return new SpectraFormat("MS:1000563", "Thermo RAW format", "MS:1000768", "Thermo nativeID format");
 
-                    // The scan number MetaMorpheus reports for an MGF spectrum: its SCANS value, or else its one-based
-                    // position in the file. PSI's own MGF IDs, index=<zero-based position>, need the position, which only
-                    // mzLib's reader knows.
+                    // mzLib names an MGF spectrum index=<its block's zero-based position in the file> (mzLib 1.0.600 on),
+                    // PSI's own MGF IDs. The scan number cannot stand in: it is the block's SCANS value when there is one.
                     case ".mgf":
-                        return new SpectraFormat("MS:1001062", "Mascot MGF format", "MS:1000776", "scan number only nativeID format",
-                            idIsScanNumber: true);
+                        return new SpectraFormat("MS:1001062", "Mascot MGF format", "MS:1000774", "multiple peak list nativeID format");
 
                     // mzLib names an msalign spectrum scan=<its SCANS value>
                     case ".msalign":

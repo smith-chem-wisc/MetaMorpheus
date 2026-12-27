@@ -151,8 +151,8 @@ namespace Test
         [TestCase("run1.Raw", "MS:1000563", "MS:1000768")]
         [TestCase("run1.mzML", "MS:1000584", "MS:1001530")]
         [TestCase("run1-calib.mzml", "MS:1000584", "MS:1001530")]
-        [TestCase("run1.mgf", "MS:1001062", "MS:1000776")]
-        [TestCase("run1.MGF", "MS:1001062", "MS:1000776")]
+        [TestCase("run1.mgf", "MS:1001062", "MS:1000774")]
+        [TestCase("run1.MGF", "MS:1001062", "MS:1000774")]
         [TestCase("run1_ms2.msalign", "MS:1002899", "MS:1000776")]
         public static void FileFormatFollowsTheExtensionInAnyCase(string fileName, string fileFormat, string spectrumIdFormat)
         {
@@ -163,14 +163,15 @@ namespace Test
         }
 
         [Test]
-        public static void MgfSpectrumIsNamedByItsScanNumber()
+        public static void MgfSpectrumIsNamedByItsNativeIdNotItsScanNumber()
         {
-            // mzLib's MGF reader gives a spectrum no native ID, and spectrumID is required: it was left out
+            // mzLib names an MGF spectrum index=<its block's zero-based position>, and the spectrumID is that native ID. It
+            // is never built from the scan number, which is the block's SCANS value when there is one
             var mod = Mod("Custom", null);
-            XDocument doc = Write(new List<Modification> { mod }, Psm(mod, "run1.mgf", nativeId: null, scanNumber: 7), "mgf.mzID");
+            XDocument doc = Write(new List<Modification> { mod }, Psm(mod, "run1.mgf", nativeId: "index=6", scanNumber: 7), "mgf.mzID");
 
             var result = doc.Descendants().Single(e => e.Name.LocalName == "SpectrumIdentificationResult");
-            Assert.That((string)result.Attribute("spectrumID"), Is.EqualTo("scan=7"));
+            Assert.That((string)result.Attribute("spectrumID"), Is.EqualTo("index=6"));
         }
 
         [Test]
