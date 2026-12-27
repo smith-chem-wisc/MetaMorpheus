@@ -103,6 +103,9 @@ namespace MetaMorpheusCommandLine
             GlobalVariables.WarnHandler += WarnHandler;
             GlobalVariables.SetUpGlobalVariables();
 
+            // problems in the modification files are found at startup, whatever the database format turns out to be
+            PrintErrorsReadingMods(settings.Verbosity);
+
             if (settings.Verbosity == CommandLineSettings.VerbosityType.minimal || settings.Verbosity == CommandLineSettings.VerbosityType.normal)
             {
                 Console.WriteLine(GlobalVariables.MetaMorpheusVersion);
@@ -218,16 +221,7 @@ namespace MetaMorpheusCommandLine
                 {
                     GlobalVariables.AddMods(UsefulProteomicsDatabases.ProteinDbLoader.GetPtmListFromProteinXml(db).OfType<Modification>(), true);
 
-                    // print any error messages reading the mods to the console
-                    foreach (var error in GlobalVariables.ErrorsReadingMods)
-                    {
-                        if (settings.Verbosity == CommandLineSettings.VerbosityType.minimal || settings.Verbosity == CommandLineSettings.VerbosityType.normal)
-                        {
-                            Console.WriteLine(error);
-                        }
-                    }
-
-                    GlobalVariables.ErrorsReadingMods.Clear();
+                    PrintErrorsReadingMods(settings.Verbosity);
                 }
             }
 
@@ -364,6 +358,23 @@ namespace MetaMorpheusCommandLine
             }
 
             return errorCode;
+        }
+
+        /// <summary>
+        /// Prints any error messages from reading modifications to the console, then clears them so that each is
+        /// printed once. At verbosity "none" they are only cleared.
+        /// </summary>
+        private static void PrintErrorsReadingMods(CommandLineSettings.VerbosityType verbosity)
+        {
+            if (verbosity == CommandLineSettings.VerbosityType.minimal || verbosity == CommandLineSettings.VerbosityType.normal)
+            {
+                foreach (var error in GlobalVariables.ErrorsReadingMods)
+                {
+                    Console.WriteLine(error);
+                }
+            }
+
+            GlobalVariables.ErrorsReadingMods.Clear();
         }
 
         /// <summary>
