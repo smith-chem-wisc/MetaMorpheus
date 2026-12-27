@@ -647,13 +647,7 @@ public class DiaLibrarySearchTaskTests
 
         string output = Search("output", library, fasta);
 
-        var precursors = SpectrumMatchTsvReader.ReadPsmTsv(Path.Combine(output, "AllDiaPrecursors.psmtsv"), out var warnings);
-        Assert.That(warnings, Is.Empty);
-        var precursorTable = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
-        precursorTable.LoadResults();
-        Assert.That(precursorTable.Results.Count, Is.GreaterThan(50));
-        Assert.That(precursors.Select(r => (r.FullSequence, r.PrecursorCharge, r.DecoyContamTarget, r.Ms2ScanNumber, r.QValue, r.Score)),
-            Is.EquivalentTo(precursorTable.Results.Select(r => (r.FullSequence, r.PrecursorCharge, r.Label, r.ApexScanNumber, Math.Round(r.QValuePrecursorGlobal, 6), Math.Round(r.Score, 3)))));
+        var (precursors, precursorTable) = SearchTablesHoldTheDiaTablesRows(output);
         Assert.That(precursors.Select(r => r.Score), Is.Ordered.Descending);
 
         // The synthetic library's m/z are not its sequences' masses, so the precursor seen is held to the library's m/z
@@ -673,18 +667,32 @@ public class DiaLibrarySearchTaskTests
         var ionErrors = cells.Skip(1).SelectMany(row => Regex.Matches(row[ppm], @":(-?[\d.]+)").Select(m => double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture))).ToList();
         Assert.That(ionErrors, Is.Not.Empty.And.All.InRange(-20.1, 20.1), "each ion's error is from its own mass");
 
+        var groups = File.ReadLines(Path.Combine(output, "AllDiaProteinGroups.tsv")).Select(line => line.Split('\t')).ToList();
+        int coverage = Array.IndexOf(groups[0], "Fragment Sequence Coverage");
+        Assert.That(groups.Skip(1).Count(row => row[coverage].Any(char.IsUpper)), Is.GreaterThan(groups.Count / 2));
+
+        Assert.That(Directory.GetFiles(Search("libraryOnly", library), "*.psmtsv"), Is.Empty);
+    }
+
+    /// <summary>The tables in the search task's format are read by mzLib without a warning, and hold the DIA tables' rows, run by run.</summary>
+    private static (List<PsmFromTsv> Precursors, DiaPrecursorFile Table) SearchTablesHoldTheDiaTablesRows(string output)
+    {
+        var precursors = SpectrumMatchTsvReader.ReadPsmTsv(Path.Combine(output, "AllDiaPrecursors.psmtsv"), out var warnings);
+        Assert.That(warnings, Is.Empty);
+        var precursorTable = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
+        precursorTable.LoadResults();
+        Assert.That(precursorTable.Results.Count, Is.GreaterThan(50));
+        Assert.That(precursors.Select(r => (r.FileNameWithoutExtension, r.FullSequence, r.PrecursorCharge, r.DecoyContamTarget, r.Ms2ScanNumber, r.QValue, r.Score)),
+            Is.EquivalentTo(precursorTable.Results.Select(r => (Path.GetFileNameWithoutExtension(r.FileName), r.FullSequence, r.PrecursorCharge, r.Label, r.ApexScanNumber,
+                Math.Round(r.QValuePrecursorGlobal, 6), Math.Round(r.Score, 3)))));
+
         var peptides = SpectrumMatchTsvReader.ReadPsmTsv(Path.Combine(output, "AllDiaPeptides.psmtsv"), out warnings);
         Assert.That(warnings, Is.Empty);
         var peptideTable = new DiaPeptideFile(Path.Combine(output, "AllDiaPeptides.tsv"));
         peptideTable.LoadResults();
         Assert.That(peptides.Select(r => (r.FullSequence, r.PrecursorCharge, r.DecoyContamTarget, r.QValue)),
             Is.EquivalentTo(peptideTable.Results.Select(r => (r.FullSequence, r.PrecursorCharge, r.Label, Math.Round(r.QValuePeptideGlobal, 6)))));
-
-        var groups = File.ReadLines(Path.Combine(output, "AllDiaProteinGroups.tsv")).Select(line => line.Split('\t')).ToList();
-        int coverage = Array.IndexOf(groups[0], "Fragment Sequence Coverage");
-        Assert.That(groups.Skip(1).Count(row => row[coverage].Any(char.IsUpper)), Is.GreaterThan(groups.Count / 2));
-
-        Assert.That(Directory.GetFiles(Search("libraryOnly", library), "*.psmtsv"), Is.Empty);
+        return (precursors, precursorTable);
     }
 
     /// <summary>
@@ -1862,6 +1870,9 @@ public class DiaLibrarySearchTaskTests
         Assert.That(Lines(apart, "AllDiaPrecursors.tsv"), Is.EqualTo(Lines(together, "AllDiaPrecursors.tsv")));
         Assert.That(Lines(apart, "AllDiaPeptides.tsv"), Is.EquivalentTo(Lines(together, "AllDiaPeptides.tsv")));
         Assert.That(Totals(apart), Is.Not.Empty.And.EqualTo(Totals(together)));
+        // Given proteins, the tables in the search task's format hold both groups' rows, with the q-values the groups share
+        if (!libraryGiven)
+            SearchTablesHoldTheDiaTablesRows(apart);
     }
 
     /// <summary>
@@ -2024,7 +2035,7 @@ public class DiaLibrarySearchTaskTests
         Assert.That(prose, Does.Contain("fixed modifications = Carbamidomethyl on C").And.Contain("variable modifications = Oxidation on M; ").And.Contain("dissociation type = HCD; "));
         Assert.That(prose, Does.Contain("precursor mass tolerance = ±5.0000 PPM; product mass tolerance = ±20.0000 PPM (plain.mzML, empty.mzML); precursor mass tolerance = ±5.0000 PPM; product mass tolerance = ±12.0000 PPM (tight.mzML). "));
         Assert.That(prose, Does.Contain("The combined search database contained 150 non-decoy protein entries including 0 contaminant sequences. "));
-        Assert.That(prose, Does.Contain("Precursors are reported at a q-value of at most 0.01 both in their run and across the runs of the same protease"));
+        Assert.That(prose, Does.Contain("Precursors are reported at a q-value of at most 0.01 both in their run and across the runs, and peptides"));
         Assert.That(prose, Does.Contain("Protein groups were inferred by parsimony"));
         Assert.That(prose, Does.Contain("empty.mzML could not be searched: "));
         foreach (string doi in new[] { "10.1038/s41592-019-0426-7", "10.1101/2025.11.07.687302", "10.1038/s41467-025-64870-5" })
