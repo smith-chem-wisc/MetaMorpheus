@@ -334,6 +334,12 @@ namespace MetaMorpheusGUI
             {
                 listOfModsFixed.AddRange(heh.Children.Where(b => b.Use).Select(b => (b.Parent.DisplayName, b.ModName)));
             }
+
+            if (!TaskValidator.FixedModCheck(listOfModsFixed))
+            {
+                return;
+            }
+
             Tolerance productMassTolerance;
             if (ProductMassToleranceComboBox.SelectedIndex == 0)
             {

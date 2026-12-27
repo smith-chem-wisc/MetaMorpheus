@@ -47,6 +47,9 @@ namespace TaskLayer
         /// <summary>The acquired files the run started from (see MetaMorpheusTask.AcquiredSpectraFiles), or null.</summary>
         public List<string> AcquiredSpectraFiles { get; set; }
 
+        /// <summary>Each averaged file searched and the file it was averaged from (see MetaMorpheusTask.UnaveragedSpectraFiles), or null.</summary>
+        public IReadOnlyDictionary<string, string> UnaveragedSpectraFiles { get; set; }
+
         /// <summary>The SDRF beside the run's spectra files, for this run only (see MetaMorpheusTask.RunSdrf), or null.</summary>
         public SdrfForRun RunSdrf { get; set; }
 

@@ -1992,12 +1992,13 @@ namespace Test
 
         /// <summary>
         /// TMT (B6.7): each channel row takes the input row of its file whose comment[label] is the channel's label,
-        /// whatever order the input lists them in and whatever the case. A channel the input has no row for refuses
-        /// the SDRF, naming the channel.
+        /// whatever order the input lists them in and whatever the case. A study channel the input has no row for refuses
+        /// the SDRF, naming the channel; the plex's empty channel, 131C, does not, and is written as empty.
         /// </summary>
-        [TestCase(false)]
-        [TestCase(true)]
-        public static void ATmtChannelRowCopiesTheInputRowWithItsLabel(bool inputLacksAChannel)
+        [TestCase(null)]
+        [TestCase("131N")]
+        [TestCase("131C")]
+        public static void ATmtChannelRowCopiesTheInputRowWithItsLabel(string channelTheInputLacks)
         {
             var input = new List<string[]>
             {
@@ -2015,16 +2016,16 @@ namespace Test
                     "run VA084TQ_6", "proteomic profiling by mass spectrometry", "VA084TQ_6.raw",
                     tag == "127N" ? "tmt127n" : "TMT" + tag, i % 2 == 0 ? "drug" : "vehicle"
                 })
-                .Where(r => !(inputLacksAChannel && r[7] == "TMT131C"))
+                .Where(r => r[7] != "TMT" + channelTheInputLacks)
                 .Reverse());
 
-            string root = RunTmtSearchWritingSdrf("SdrfOutput_TmtInput" + inputLacksAChannel, writeDesign: true,
+            string root = RunTmtSearchWritingSdrf("SdrfOutput_TmtInput" + channelTheInputLacks, writeDesign: true,
                 out string output, out _, inputSdrf: input);
 
-            if (inputLacksAChannel)
+            if (channelTheInputLacks == "131N")
             {
                 Assert.That(File.Exists(Path.Combine(output, SdrfFileName)), Is.False);
-                Assert.That(File.ReadAllText(Path.Combine(output, "SdrfWriter_crash.txt")), Does.Contain("TMT131C"));
+                Assert.That(File.ReadAllText(Path.Combine(output, "SdrfWriter_crash.txt")), Does.Contain("TMT131N"));
                 Directory.Delete(root, true);
                 return;
             }
@@ -2035,6 +2036,12 @@ namespace Test
             for (int i = 0; i < Tmt11Channels.Length; i++)
             {
                 SdrfRow row = document.Results.Single(r => r["comment[label]"] == "TMT" + Tmt11Channels[i]);
+                if (Tmt11Channels[i] == channelTheInputLacks)
+                {
+                    Assert.That(row["source name"], Is.EqualTo("Sample" + (i + 1)), "TmtDesign.txt's own name for the empty channel.");
+                    Assert.That(row["characteristics[individual]"], Is.EqualTo("not available"));
+                    continue;
+                }
                 Assert.That(row["source name"], Is.EqualTo("donor " + (i + 1)),
                     "The input's sample for this channel, not TmtDesign.txt's Sample" + (i + 1) + ".");
                 Assert.That(row["characteristics[individual]"], Is.EqualTo("D" + (i + 1)));
@@ -2193,6 +2200,86 @@ namespace Test
             Assert.That(refusal!.Message, Does.Contain("p1.mzML channel TMT131 has no row")
                 .And.Contain("'TMT134N'").And.Contain("TMT10"));
         }
+
+        /// <summary>
+        /// A channel TmtDesign.txt marks empty and the input SDRF leaves out is written, once per file, with one source name
+        /// in every fraction: sample type 'empty' where the input has that column, 'not available' everywhere else
+        /// (QuantProject 252, PXR-Q9). Its source name is numbered when the input gives that name to a sample. One warning
+        /// names it.
+        /// </summary>
+        [TestCase(true, "donor 1", "Plex1 127N")]
+        [TestCase(false, "donor 1", "Plex1 127N")]
+        [TestCase(true, "plex1 127n", "Plex1 127N (2)")]
+        public static void AnEmptyChannelWithoutAnInputRowIsWrittenAsEmpty(bool inputHasSampleType, string donor, string expectedName)
+        {
+            var input = TmtInputSdrf(("f1.raw", "TMT126", donor), ("f2.raw", "TMT126", donor));
+            if (inputHasSampleType)
+                input = input.Select((r, i) => r.Append(i == 0 ? "characteristics[sample type]" : "study sample").ToArray()).ToList();
+
+            var rows = IsobaricSdrfRows(
+                nameof(AnEmptyChannelWithoutAnInputRowIsWrittenAsEmpty) + inputHasSampleType + expectedName.Length,
+                new[] { "f1.mzML", "f2.mzML" },
+                folder => new[] { "f1.mzML", "f2.mzML" }.SelectMany((f, i) => new[]
+                {
+                    TmtDesignRow(folder, f, "Plex1", "S1", "126", "Ctrl", 1, i + 1),
+                    EmptyChannelDesignRow(folder, f, "127N", i + 1)
+                }),
+                out var warnings, input);
+
+            var document = SdrfBuilder.Build(rows, new SdrfBuilderOptions { RequireSampleMetadata = false, LabelForm = SdrfLabelForm.Bare });
+            var empty = document.Results.Where(r => r["comment[label]"] == "TMT127N").ToList();
+            Assert.That(document.Results.Count, Is.EqualTo(4));
+            Assert.That(empty.Select(r => r["comment[data file]"]), Is.EqualTo(new[] { "f1.mzML", "f2.mzML" }));
+            foreach (var row in empty)
+            {
+                Assert.That(row["source name"], Is.EqualTo(expectedName));
+                foreach (string column in new[] { "characteristics[organism]", "characteristics[individual]",
+                             "characteristics[biological replicate]", "factor value[treatment]" })
+                    Assert.That(row[column], Is.EqualTo("not available"), column);
+                if (inputHasSampleType)
+                    Assert.That(row["characteristics[sample type]"], Is.EqualTo("empty"));
+            }
+            Assert.That(document.Header.Contains("characteristics[sample type]"), Is.EqualTo(inputHasSampleType));
+            Assert.That(warnings.Count(w => w.Contains("marks empty") && w.Contains("TMT127N (plex Plex1).")), Is.EqualTo(1),
+                string.Join(" | ", warnings));
+        }
+
+        /// <summary>
+        /// Still refused: a study channel with no input row, an empty channel with two, and an empty channel with none in a
+        /// file that has a row labelled outside the kit, which may be the channel's.
+        /// </summary>
+        [TestCase("study sample", new[] { "TMT126" }, "channel TMT127N has no row")]
+        [TestCase("empty", new[] { "TMT126", "TMT127N", "TMT127N" }, "channel TMT127N has 2 rows")]
+        [TestCase("empty", new[] { "TMT126", "TMT134N" }, "'TMT134N'")]
+        public static void OnlyAnEmptyChannelWithNoInputRowIsWrittenWithoutOne(string sampleType, string[] labels, string reason)
+        {
+            var refusal = Assert.Throws<InvalidDataException>(() => IsobaricSdrfRows(
+                nameof(OnlyAnEmptyChannelWithNoInputRowIsWrittenWithoutOne) + sampleType.Length + labels.Length, new[] { "p1.mzML" },
+                folder => new[]
+                {
+                    TmtDesignRow(folder, "p1.mzML", "Plex1", "S1", "126", "Ctrl", 1, 1),
+                    EmptyChannelDesignRow(folder, "p1.mzML", "127N", 1, sampleType)
+                },
+                out _, TmtInputSdrf(labels.Select((l, i) => ("p1.raw", l, "donor " + (i + 1))).ToArray()), "TMT10"));
+
+            Assert.That(refusal!.Message, Does.Contain(reason));
+        }
+
+        /// <summary>Before the run, an empty channel the input leaves out is not named as a refusal.</summary>
+        [Test]
+        public static void AnEmptyChannelWithoutAnInputRowIsNotNamedAsARefusalBeforeTheRun()
+        {
+            var warnings = WarningsBeforeAnIsobaricSearch(nameof(AnEmptyChannelWithoutAnInputRowIsNotNamedAsARefusalBeforeTheRun),
+                "TMT11", spectra => TmtDesignOf(spectra, new[] { "126" }).Concat(TmtDesignOf(spectra, new[] { "127N" }, "empty")
+                    .Select(r => r.Replace("\tS1\t", "\t\t").Replace("\tCtrl\t1\t", "\t\t2\t"))).ToArray(),
+                TmtInputSdrf(("PrunedDbSpectra.raw", "TMT126", "donor 1")));
+
+            Assert.That(warnings.Any(w => w.Contains("no " + SdrfFileName)), Is.False, string.Join(" | ", warnings));
+        }
+
+        /// <summary>A TmtDesign.txt row of Plex1 for an unnamed channel, empty unless <paramref name="sampleType"/> says otherwise.</summary>
+        private static string EmptyChannelDesignRow(string folder, string file, string channel, int fraction, string sampleType = "empty") =>
+            string.Join("\t", Path.Combine(folder, file), "Plex1", "", channel, "", 2, fraction, 1, sampleType);
 
         /// <summary>
         /// Before a TMT search whose TmtDesign.txt cannot give channel rows (QuantProject 067 R1): the SDRF can then

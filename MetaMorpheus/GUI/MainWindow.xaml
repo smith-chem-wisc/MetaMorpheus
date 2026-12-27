@@ -217,6 +217,18 @@
                         </Style>
                     </MenuItem.Style>
                 </MenuItem>
+                <MenuItem Header="Add new DIA library search task" Click="AddDiaLibrarySearchTask_Click" >
+                    <MenuItem.Style>
+                        <Style TargetType="MenuItem">
+                            <Setter Property="Visibility" Value="Visible"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Source={x:Static guiFunctions:GuiGlobalParamsViewModel.Instance}, Path=IsRnaMode}" Value="True">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </MenuItem.Style>
+                </MenuItem>
                 <Separator/>
                 <MenuItem Header="Load task from .toml file" Click="LoadTask_Click" />
             </ContextMenu>
@@ -477,6 +489,17 @@
                                Visibility="{Binding Source={x:Static guiFunctions:GuiGlobalParamsViewModel.Instance}, Path=IsRnaMode, Converter={StaticResource CollapseOnRnaModeConverter}}">
                         <Run Text="● The " />
 
+                        <Hyperlink NavigateUri="https://github.com/smith-chem-wisc/MetaMorpheus/wiki/DIA-Library-Search-Task"
+                                   RequestNavigate="Hyperlink_RequestNavigate">
+                            DIA search
+                        </Hyperlink>
+
+                        <Run Text=" task identifies peptides in data-independent acquisition data, with a spectral library or one it predicts;" />
+
+                        <LineBreak />
+
+                        <Run Text="● The " />
+
                         <Hyperlink NavigateUri="https://pubs.acs.org/doi/10.1021/acs.jproteome.8b00141"
                                    RequestNavigate="Hyperlink_RequestNavigate">
                             XL search
@@ -665,7 +688,7 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="50"/>
                         <RowDefinition Height="50"/>
-                        <RowDefinition Height="25"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="1*"/>
                     </Grid.RowDefinitions>
 
@@ -677,30 +700,23 @@
                         Add MetaMorpheus tasks to construct a workflow. Tasks can be saved/loaded as .toml files for repeat use.
                     </TextBlock>
 
-                    <!--Button to add tasks-->
-                    <Grid Grid.Row="2" Background="{StaticResource BackgroundColor}" Margin="0,0,10,0" HorizontalAlignment="Right">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="140"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="140"/>
-                            <ColumnDefinition Width="140"/>
-                            <ColumnDefinition Width="140"/>
-                            <ColumnDefinition Width="140"/>
-                        </Grid.ColumnDefinitions>
-
-                        <Button Name="AddCalibTaskButton" Grid.Column="0" Content="+ADD CALIBRATION" HorizontalAlignment="Right" Click="AddCalibrateTaskButton_Click" 
-                            Style="{StaticResource ImportantButtonStyle}" Margin="0,0,1,0" Width="140"/>
-                        <Button Name="AddAveragingTaskButton" Grid.Column="1" Content="+AVERAGE SPECTRA" HorizontalAlignment="Right" Click="AddAveragingTaskButton_OnClick" 
-                                Style="{StaticResource ImportantButtonStyle}" Margin="0, 0, 1, 0" Width="140" FontSize="11" Visibility="Visible"/>
-                        <Button Name="AddGptmdTaskButton" Grid.Column="2" Content="+ADD PTM DISCOVERY" HorizontalAlignment="Right" Click="AddGPTMDTaskButton_Click" 
-                            Style="{StaticResource ImportantButtonStyle}" Margin="0,0,1,0" Width="140"/>
-                        <Button Name="AddSearchTaskButton" Grid.Column="3" Content="+ADD SEARCH" HorizontalAlignment="Right" Click="AddSearchTaskButton_Click" 
-                            Style="{StaticResource ImportantButtonStyle}" Margin="0,0,1,0" Width="140"/>
-                        <Button Name="AddXlTaskButton" Grid.Column="4" Content="+ADD XL SEARCH" HorizontalAlignment="Right" Click="AddCrosslinkTask_Click" 
-                            Style="{StaticResource ImportantButtonStyleNotForRna}" Margin="0,0,1,0" Width="140"/>
-                        <Button Name="AddGlycoTaskButton" Grid.Column="5" Content="+ADD GLYCO SEARCH" HorizontalAlignment="Right" Click="AddGlycoSearchTask_Click" 
-                            Style="{StaticResource ImportantButtonStyleNotForRna}" Margin="0,0,0,0" Width="140"/>
-                    </Grid>
+                    <!--Buttons to add tasks: onto a second line where the window is too narrow for all seven-->
+                    <WrapPanel Grid.Row="2" HorizontalAlignment="Right" ItemHeight="26" Margin="0,0,10,0">
+                        <Button Name="AddCalibTaskButton" Content="+ADD CALIBRATION" Click="AddCalibrateTaskButton_Click"
+                            Style="{StaticResource ImportantButtonStyle}" Margin="0,0,1,1" Width="140"/>
+                        <Button Name="AddAveragingTaskButton" Content="+AVERAGE SPECTRA" Click="AddAveragingTaskButton_OnClick"
+                            Style="{StaticResource ImportantButtonStyle}" Margin="0,0,1,1" Width="140" FontSize="11"/>
+                        <Button Name="AddGptmdTaskButton" Content="+ADD PTM DISCOVERY" Click="AddGPTMDTaskButton_Click"
+                            Style="{StaticResource ImportantButtonStyle}" Margin="0,0,1,1" Width="140"/>
+                        <Button Name="AddSearchTaskButton" Content="+ADD SEARCH" Click="AddSearchTaskButton_Click"
+                            Style="{StaticResource ImportantButtonStyle}" Margin="0,0,1,1" Width="140"/>
+                        <Button Name="AddXlTaskButton" Content="+ADD XL SEARCH" Click="AddCrosslinkTask_Click"
+                            Style="{StaticResource ImportantButtonStyleNotForRna}" Margin="0,0,1,1" Width="140"/>
+                        <Button Name="AddGlycoTaskButton" Content="+ADD GLYCO SEARCH" Click="AddGlycoSearchTask_Click"
+                            Style="{StaticResource ImportantButtonStyleNotForRna}" Margin="0,0,1,1" Width="140"/>
+                        <Button Name="AddDiaLibrarySearchTaskButton" Content="+ADD DIA SEARCH" Click="AddDiaLibrarySearchTask_Click"
+                            Style="{StaticResource ImportantButtonStyleNotForRna}" Margin="0,0,1,1" Width="140"/>
+                    </WrapPanel>
 
                     <!--List of tasks-->
                     <TreeView x:Name="tasksTreeView" Grid.Row="3" ItemsSource="{Binding}" MouseDoubleClick="TasksTreeView_MouseDoubleClick" 

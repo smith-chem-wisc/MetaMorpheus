@@ -186,6 +186,14 @@ namespace EngineLayer.Indexing
         }
 
         /// <summary>
+        /// About how many peptides, modified forms included, these proteins give under a digestion, for sizing something
+        /// other than an index: <see cref="EstimateIndexSize"/>'s sample, without its fragments.
+        /// </summary>
+        public static long EstimatePeptides(IReadOnlyList<IBioPolymer> proteins, CommonParameters commonParameters, DigestionParams digestionParams,
+            List<Modification> fixedModifications, List<Modification> variableModifications) =>
+            EstimateIndexSize(proteins, commonParameters, digestionParams, fixedModifications, variableModifications, null, null, maxFragmentSize: 0).Peptides;
+
+        /// <summary>
         /// Digests a stride-spaced sample to get peptides per residue for the configured settings, then
         /// scales by the whole database's residue count. Sampling rather than assuming a fixed yield is
         /// what makes this hold up across proteases, missed-cleavage counts and variable-mod loads.

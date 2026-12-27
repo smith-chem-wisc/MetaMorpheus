@@ -213,6 +213,12 @@ namespace EngineLayer
         public IRetentionTimePredictor RetentionTimePredictor { get; }
 
         /// <summary>
+        /// The retention-time predictor the search asked for, when this engine was given none and uses SSRCalc3 in its
+        /// place; null when the engine got the predictor it was meant to have. The results text reports it.
+        /// </summary>
+        private readonly string _replacedRetentionTimePredictor;
+
+        /// <summary>
         /// Each hypothesis's prediction from the round being scored. Written to the hypotheses only after the loop
         /// has decided which round to keep (<see cref="RecordHypothesisPeps"/>), so a rejected round leaves no trace.
         /// </summary>
@@ -247,6 +253,7 @@ namespace EngineLayer
             // 32-thread Parallel.ForEach -- spends the run queueing rather than predicting. Warming here
             // leaves every later call a dictionary lookup.
             IRetentionTimePredictor basePredictor = rtPredictor ?? new SSRCalc3RetentionTimePredictor();
+            _replacedRetentionTimePredictor = rtPredictor == null ? fileSpecificParameters.First().fileSpecificParameters.RTPredictorName : null;
             RetentionTimePredictor = TrainingVariables.Contains("HydrophobicityZScore")
                 ? PrewarmedRetentionTimePredictor.Warm(basePredictor, PeptidesToPredict(psms), MaxThreadsForWarming(fileSpecificParameters))
                 : basePredictor;
@@ -524,14 +531,22 @@ namespace EngineLayer
                           + "folds can split one sequence between training and held-out data. PEP was trained once.";
             }
 
-            // Surface how many distinct peptidoforms the retention-time model was actually asked about.
-            // Without it the batching is invisible in the log and a regression -- someone reintroducing a
+            // Surface which retention-time model PEP used, and how many distinct peptidoforms it was asked about.
+            // Without the count the batching is invisible in the log and a regression -- someone reintroducing a
             // per-peptide call -- would show up only as the run getting slower again.
             if (RetentionTimePredictor is PrewarmedRetentionTimePredictor prewarmed)
             {
                 output += Environment.NewLine
-                          + "Retention times predicted for " + prewarmed.WarmedSequenceCount
+                          + "Retention times predicted by " + prewarmed.PredictorName + " for " + prewarmed.WarmedSequenceCount
                           + " distinct peptidoforms, in batches, and " + prewarmed.MissCount + " one at a time";
+                // The warning raised when a predictor cannot be loaded goes to the console once per process. This says
+                // it in the results of every search it affected.
+                if (_replacedRetentionTimePredictor != null)
+                {
+                    output += Environment.NewLine
+                              + "Warning: the retention-time predictor this search asked for, " + _replacedRetentionTimePredictor
+                              + ", could not be used. PEP used " + prewarmed.PredictorName + " instead and may be less accurate.";
+                }
                 if (prewarmed.FailedChunkCount > 0)
                 {
                     output += Environment.NewLine
