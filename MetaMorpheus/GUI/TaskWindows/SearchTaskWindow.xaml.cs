@@ -302,6 +302,7 @@ namespace MetaMorpheusGUI
             CheckBoxNoQuant.IsChecked = !task.SearchParameters.DoLabelFreeQuantification;
             CheckBoxLFQ.IsChecked = task.SearchParameters.DoLabelFreeQuantification;
             CheckBoxUseSharedPeptidesForQuant.IsChecked = task.SearchParameters.UseSharedPeptidesForLFQ;
+            CheckBoxQuantifyUnaveragedSpectra.IsChecked = task.SearchParameters.QuantifyUnaveragedSpectra;
             CheckBoxMultiplex.IsChecked = task.SearchParameters.DoMultiplexQuantification;
             MultiplexComboBox.SelectedItem = task.SearchParameters.MultiplexModId ?? _defaultMultiplexType;
             PeakFindingToleranceTextBox.Text = task.SearchParameters.QuantifyPpmTol.ToString(CultureInfo.InvariantCulture);
@@ -378,6 +379,8 @@ namespace MetaMorpheusGUI
             WriteContaminantCheckBox.IsChecked = task.SearchParameters.WriteContaminants;
             WriteIndividualResultsCheckBox.IsChecked = task.SearchParameters.WriteIndividualFiles;
             WriteSpectralLibraryCheckBox.IsChecked = task.SearchParameters.WriteSpectralLibrary;
+            SpectralLibraryFormatComboBox.SelectedValue = task.SearchParameters.SpectralLibraryFormat;
+            SpectralLibraryRetentionTimeComboBox.SelectedValue = task.SearchParameters.SpectralLibraryRetentionTime;
             UpdateSpectralLibraryCheckBox.IsChecked = task.SearchParameters.UpdateSpectralLibrary;
             CompressIndividualResultsCheckBox.IsChecked = task.SearchParameters.CompressIndividualFiles;
             IncludeMotifInModNamesCheckBox.IsChecked = task.SearchParameters.IncludeModMotifInMzid;
@@ -602,6 +605,11 @@ namespace MetaMorpheusGUI
                 listOfModsFixed.AddRange(heh.Children.Where(b => b.Use).Select(b => (b.Parent.DisplayName, b.ModName)));
             }
 
+            if (!TaskValidator.FixedModCheck(listOfModsFixed))
+            {
+                return;
+            }
+
             if (!TaskValidator.VariableModCheck(listOfModsVariable))
             {
                 return;
@@ -722,6 +730,7 @@ namespace MetaMorpheusGUI
             TheTask.SearchParameters.NoOneHitWonders = CheckBoxNoOneHitWonders.IsChecked.Value;
             TheTask.SearchParameters.DoLabelFreeQuantification = !CheckBoxNoQuant.IsChecked.Value;
             TheTask.SearchParameters.UseSharedPeptidesForLFQ = CheckBoxUseSharedPeptidesForQuant.IsChecked.Value;
+            TheTask.SearchParameters.QuantifyUnaveragedSpectra = CheckBoxQuantifyUnaveragedSpectra.IsChecked.Value;
             TheTask.SearchParameters.DoMultiplexQuantification = CheckBoxMultiplex.IsChecked.Value;
             TheTask.SearchParameters.MultiplexModId = (string)MultiplexComboBox.SelectedItem;
             TheTask.SearchParameters.Normalize = CheckBoxNormalize.IsChecked.Value;
@@ -737,6 +746,8 @@ namespace MetaMorpheusGUI
             TheTask.SearchParameters.WriteContaminants = WriteContaminantCheckBox.IsChecked.Value;
             TheTask.SearchParameters.WriteIndividualFiles = WriteIndividualResultsCheckBox.IsChecked.Value;
             TheTask.SearchParameters.WriteSpectralLibrary = WriteSpectralLibraryCheckBox.IsChecked.Value;
+            TheTask.SearchParameters.SpectralLibraryFormat = (SpectralLibraryFormat)SpectralLibraryFormatComboBox.SelectedValue;
+            TheTask.SearchParameters.SpectralLibraryRetentionTime = (SpectralLibraryRetentionTime)SpectralLibraryRetentionTimeComboBox.SelectedValue;
             TheTask.SearchParameters.UpdateSpectralLibrary = UpdateSpectralLibraryCheckBox.IsChecked.Value;
             TheTask.SearchParameters.CompressIndividualFiles = CompressIndividualResultsCheckBox.IsChecked.Value;
             TheTask.SearchParameters.IncludeModMotifInMzid = IncludeMotifInModNamesCheckBox.IsChecked.Value;
@@ -1035,7 +1046,8 @@ namespace MetaMorpheusGUI
                 }
 
                 if (TaskWindowCleavagePromoting.RecommendTickingTheBox((DigestionAgent)ProteaseComboBox.SelectedItem,
-                        CheckBoxRespectCleavagePromotingModifications.IsChecked == true, GetSearchModeType())
+                        CheckBoxRespectCleavagePromotingModifications.IsChecked == true,
+                        TaskWindowSearchMode.ForSearchTypeChoice(GetSearchModeType(), _loadedSemiSpecificClassicOrModern, (DigestionAgent)ProteaseComboBox.SelectedItem)) // the mode Save writes
                     && UpdateGUISettings.UseOGlycoproteaseRecommendedSettings())
                 {
                     CheckBoxRespectCleavagePromotingModifications.IsChecked = true;

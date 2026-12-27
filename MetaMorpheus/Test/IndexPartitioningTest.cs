@@ -655,9 +655,9 @@ namespace Test
         // ------------------------------------------------------- deterministic digestion
 
         /// <summary>
-        /// The peptide index used to depend on which digestion thread finished first, which changed reported
-        /// Delta Scores between otherwise identical runs. Two runs must now agree element for element,
-        /// including order.
+        /// The peptide index used to depend on which digestion thread finished first, and then on how many threads
+        /// digested, which changed reported Delta Scores between otherwise identical runs. Runs must now agree element
+        /// for element, including order, whatever the thread count.
         /// </summary>
         [Test]
         public static void IndexingEngine_PeptideIndexOrderIsReproducible()
@@ -665,22 +665,24 @@ namespace Test
             var proteins = MakeProteins(300);
             var parameters = new CommonParameters(maxThreadsToUsePerFile: 4, scoreCutoff: 1,
                 digestionParams: new DigestionParams(protease: "trypsin", minPeptideLength: 5));
-            var fsp = new List<(string, CommonParameters)> { ("", parameters) };
 
-            List<string> RunOnce()
+            List<string> RunOnce(int threads)
             {
+                var withThreads = parameters.CloneWithNewMaxThreadsToUsePerFile(threads);
                 var engine = new IndexingEngine(proteins, new List<Modification>(), new List<Modification>(), null, null, null,
-                    0, DecoyType.Reverse, parameters, fsp, 30000, false, new List<FileInfo>(),
+                    0, DecoyType.Reverse, withThreads, new List<(string, CommonParameters)> { ("", withThreads) }, 30000, false, new List<FileInfo>(),
                     TargetContaminantAmbiguity.RemoveContaminant, new List<string>());
                 var results = (IndexingResults)engine.Run();
                 return results.PeptideIndex.Select(p => p.FullSequence + "@" + p.Parent.Accession + ":" + p.OneBasedStartResidue).ToList();
             }
 
-            var first = RunOnce();
-            var second = RunOnce();
+            var first = RunOnce(4);
+            var second = RunOnce(4);
 
             Assert.That(first.Count, Is.GreaterThan(100), "need enough peptides that thread interleaving could differ");
             Assert.That(second, Is.EqualTo(first), "peptide index order must not depend on thread completion order");
+            Assert.That(RunOnce(1), Is.EqualTo(first), "peptide index order must not depend on the thread count");
+            Assert.That(RunOnce(7), Is.EqualTo(first), "peptide index order must not depend on the thread count");
         }
 
         /// <summary>

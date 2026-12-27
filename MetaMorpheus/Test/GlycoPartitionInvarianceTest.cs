@@ -275,14 +275,14 @@ namespace Test
         }
 
         /// <summary>
-        /// Round 2 of a partitioned glyco search holds only peptide ids from round 1. The index cache key does not
-        /// include the thread count, but the order of equal-mass peptides does depend on it. So a run can read, in
-        /// round 1, a cache written by a run with another thread count; if that cache is then unreadable in round 2,
-        /// the rebuild orders equal-mass peptides differently and the ids point at other peptides. That must stop
-        /// the search, not report wrong glycopeptides.
+        /// Round 2 of a partitioned glyco search holds only peptide ids from round 1. If round 1 read a cache that was
+        /// changed on disk, and that cache is then unreadable in round 2, the rebuild orders equal-mass peptides as the
+        /// settings say, the cache did not, and the ids point at other peptides. That must stop the search, not report
+        /// wrong glycopeptides.
         ///
-        /// Reproduced exactly: a 1-thread run writes the cache; a 7-thread run reads it in round 1; the cache is
-        /// deleted as round 1 finishes, so round 2 rebuilds with 7 threads.
+        /// Reproduced: a 1-thread run writes the cache; two equal-mass peptides change places in it; a 7-thread run
+        /// reads it in round 1; the cache is deleted as round 1 finishes, so round 2 rebuilds with 7 threads. The thread
+        /// count no longer orders the index, so only the swap makes the two rounds differ.
         /// </summary>
         [Test]
         [NonParallelizable] // subscribes to a process-wide task event
@@ -293,19 +293,11 @@ namespace Test
             {
                 string database = WriteGlycoproteinsPlusHela(root);
 
-                // premise: on this database, 1 and 7 threads order at least one partition's index differently
-                List<Protein> proteins = ProteinDbLoader.LoadProteinFasta(database, true, DecoyType.None, false, out _);
-                bool orderDependsOnThreads = Enumerable.Range(0, 2).Any(p =>
-                {
-                    List<Protein> slice = proteins.GetRange(p * proteins.Count / 2, (p + 1) * proteins.Count / 2 - p * proteins.Count / 2);
-                    return IndexingEngine.PeptideOrderFingerprint(BuildIndex(slice, p, LoadGlycoSnipTask(root, 1, 2, maxThreads: 1).CommonParameters).PeptideIndex)
-                        != IndexingEngine.PeptideOrderFingerprint(BuildIndex(slice, p, LoadGlycoSnipTask(root, 1, 2, maxThreads: 7).CommonParameters).PeptideIndex);
-                });
-                Assert.That(orderDependsOnThreads, "premise: the thread count must change the peptide order on this database");
-
                 RunGlycoSnip(root, Path.Combine(root, "seed"), database, topN: 1, totalPartitions: 2, maxThreads: 1);
                 string cache = Path.Combine(root, MetaMorpheusTask.IndexFolderName);
                 Assert.That(Directory.Exists(cache), "premise: the seeding run must leave a cache for the next run to read");
+                GenerateIndexesPeptideOnlyTest.SwapTwoEqualMassPeptides(cache,
+                    ProteinDbLoader.LoadProteinFasta(database, true, DecoyType.Reverse, false, out _));
 
                 bool deleted = false;
                 EventHandler<ProgressEventArgs> deleteCacheAfterRoundOne = (_, e) =>
