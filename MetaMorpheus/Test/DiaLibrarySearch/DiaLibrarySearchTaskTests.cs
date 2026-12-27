@@ -1788,6 +1788,7 @@ public class DiaLibrarySearchTaskTests
         string[] Totals(string output) => Lines(output, "results.txt").Where(line => line.StartsWith("All target ")).ToArray();
         Assert.That(string.Join("\n", Lines(apart, "results.txt")), Does.Contain(
             libraryGiven ? "in 3 groups: runA.mzML (trypsin); runB.mzML (trypsin); runC.mzML (elastase|P)." : "in 2 groups: runA.mzML (trypsin); runB.mzML (trypsin)."));
+        Assert.That(string.Join("\n", Lines(apart, "results.txt")), Does.Contain("compare quantities within a group"), "each group chooses its own fragments");
         var table = new DiaPrecursorFile(Path.Combine(together, "AllDiaPrecursors.tsv"));
         table.LoadResults();
         bool OwnQValue(DiaPrecursorFromTsv row) => row.QValuePrecursorGlobal == row.QValuePrecursorRun;

@@ -584,7 +584,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             MyTaskResults.AddTaskSummaryText($"{fileName}: skipped. {reason}");
         if (groups.Count > 1)
             MyTaskResults.AddTaskSummaryText($"The files' own settings differ, so the runs were searched in {groups.Count} groups: {string.Join("; ", groups.Select(group => group.Name))}. " +
-                "Global q-values were made for each protease, over all of its runs.");
+                "Global q-values were made for each protease, over all of its runs. Each group chose its own fragments to quantify, so compare quantities within a group, not between groups.");
         foreach (string line in librarySummaries)
             MyTaskResults.AddTaskSummaryText(line);
         return MyTaskResults;
@@ -694,7 +694,8 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// <summary>
     /// A file for each group: the name given for one group, and for several, the name with each one's protease, and a number
     /// where that is taken. A custom protease can have any name, so what a file name cannot hold (a '/' too) becomes '_'
-    /// before it joins the path, and the number is part of the ending, which a name too long for a path keeps.
+    /// before it joins the path, and the number is part of the ending, which a name too long for a path keeps. What only
+    /// Windows refuses becomes '_' everywhere, so a library made on Linux or macOS can be copied to Windows under its name.
     /// </summary>
     private static List<string> PathsFor(string outputFolder, string baseName, List<RunGroup> groups)
     {
@@ -702,7 +703,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         foreach (var group in groups)
         {
             string stem = Path.Combine(outputFolder, Path.GetFileNameWithoutExtension(baseName) +
-                (groups.Count == 1 ? "" : "_" + string.Join('_', group.Protease.Split(Path.GetInvalidFileNameChars()))));
+                (groups.Count == 1 ? "" : "_" + string.Join('_', group.Protease.Split([.. Path.GetInvalidFileNameChars(), .. "\\/:*?\"<>|"]))));
             string path = PathSafety.MakeSafeOutputPath(stem, ".msl");
             for (int n = 2; paths.Contains(path, StringComparer.OrdinalIgnoreCase); n++)
                 path = PathSafety.MakeSafeOutputPath(stem, $"_{n}.msl");
