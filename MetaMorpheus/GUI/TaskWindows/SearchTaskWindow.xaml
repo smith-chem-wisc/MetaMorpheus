@@ -711,7 +711,7 @@
                                             Off by default, and turning it on changes q-values. Peptide searches with HCD or CID fragmentation only; anything else is skipped with a note in the results.
                                             <LineBreak/>
                                             <LineBreak/>
-                                            It needs a 14 MB file of model weights, downloaded once and kept for every later version of MetaMorpheus. Without it the angles come from Koina over the internet instead.
+                                            It needs a 14 MB file of model weights, downloaded once and kept for every later version of MetaMorpheus that uses the same weights. Without it, or if the model cannot run on this computer, the angles come from Koina over the internet instead.
                                         </TextBlock>
                                     </CheckBox.ToolTip>
                                 </CheckBox>

@@ -2303,7 +2303,76 @@ namespace Test
 
             Assert.That(nothingToRun, Is.False, "a run without the flag must not be stopped");
             Assert.That(output.ToString(), Is.Empty);
-            Assert.That(Directory.GetFiles(ScratchDataDirectory), Is.Empty);
+            Assert.That(Directory.GetFileSystemEntries(ScratchDataDirectory), Is.Empty);
+        }
+
+        /// <summary>
+        /// Both setup flags at once, in either order, as when setting up a container: both steps are done. The licence
+        /// step used to stop the program first, with exit code 0 and no weights.
+        /// </summary>
+        [TestCase("--acceptThermoLicence", "--downloadPredictionWeights")]
+        [TestCase("--downloadPredictionWeights", "--acceptThermoLicence")]
+        [NonParallelizable]
+        public static void TestDownloadPredictionWeightsWithTheLicenceFlagDoesBothThroughMain(string first, string second)
+        {
+            string settingsPath = Path.Combine(GlobalVariables.DataDir, @"settings.toml");
+            string settingsBackup = File.Exists(settingsPath) ? File.ReadAllText(settingsPath) : null;
+            LocalModelWeights.FolderForTests = ScratchDataDirectory;
+            LocalModelWeights.HandlerForTests = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.OK, LocalModelWeightsTests.Publish(64));
+
+            try
+            {
+                Assert.That(Program.Main(new[] { first, second }), Is.EqualTo(0));
+
+                Assert.That(File.Exists(LocalModelWeights.FilePath), Is.True);
+                Assert.That(Toml.ReadFile<GlobalSettings>(settingsPath).UserHasAgreedToThermoRawFileReaderLicence, Is.True);
+            }
+            finally
+            {
+                if (settingsBackup == null)
+                    File.Delete(settingsPath);
+                else
+                    File.WriteAllText(settingsPath, settingsBackup);
+            }
+        }
+
+        /// <summary>
+        /// --test is a run, though its task, database and spectra are only filled in later, so neither setup flag may
+        /// stop before it.
+        /// </summary>
+        [Test]
+        public static void TestSetupFlagsContinueIntoTheTestRun()
+        {
+            GlobalVariables.GlobalSettings = new GlobalSettings { UserHasAgreedToThermoRawFileReaderLicence = true };
+            LocalModelWeights.FolderForTests = ScratchDataDirectory;
+            LocalModelWeights.HandlerForTests = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.OK, LocalModelWeightsTests.Publish(64));
+            var settings = new CommandLineSettings
+            {
+                DownloadPredictionWeights = true,
+                AcceptThermoLicence = true,
+                RunMicroVignette = true,
+                OutputFolder = ScratchDataDirectory
+            };
+            settings.ValidateCommandLineSettings();
+
+            Assert.That(Program.AgreeToThermoLicence(settings, ScratchDataDirectory, new StringWriter()), Is.False);
+            Assert.That(Program.FetchPredictionWeights(settings, new StringWriter()), Is.False);
+        }
+
+        /// <summary>-g writes the default tomls and stops, so the download is refused rather than silently dropped.</summary>
+        [Test]
+        public static void TestDownloadPredictionWeightsCannotBeGivenWithGenerateDefaultTomls()
+        {
+            var settings = new CommandLineSettings
+            {
+                DownloadPredictionWeights = true,
+                GenerateDefaultTomls = true,
+                OutputFolder = ScratchDataDirectory
+            };
+
+            var thrown = Assert.Throws<MetaMorpheusException>(() => settings.ValidateCommandLineSettings());
+
+            Assert.That(thrown.Message, Does.Contain("-g").And.Contain("--downloadPredictionWeights"));
         }
 
         /// <summary>

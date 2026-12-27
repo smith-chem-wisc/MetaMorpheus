@@ -41,10 +41,12 @@ namespace EngineLayer
         public const string FileName = "Prosit2026MetaMorpheusPTM.dat";
 
         /// <summary>The published version this build is pinned to, for messages and for the citation it carries.</summary>
-        public const string VersionDoi = "10.5281/zenodo.25064622";
+        public const string VersionDoi = "10.5281/zenodo." + PinnedRecordId;
 
         /// <summary>The Zenodo record of <see cref="VersionDoi"/>. Its "all versions" DOI is not an API record.</summary>
-        private const string RecordId = "25064622";
+        internal const string PinnedRecordId = "25064622";
+
+        private static string RecordId => PublishedForTests?.RecordId ?? PinnedRecordId;
 
         /// <summary>
         /// Zenodo answers 403 to a request that names no client, and HttpClient sends no User-Agent of its own, so
@@ -60,16 +62,22 @@ namespace EngineLayer
         /// Set by tests to stand a made-up file in for the published one, which is not redistributed with this
         /// repository. Null in production.
         /// </summary>
-        internal static (long Bytes, string Sha256)? PublishedForTests { get; set; }
+        internal static (string RecordId, long Bytes, string Sha256)? PublishedForTests { get; set; }
 
         /// <summary>Set by tests to answer in Zenodo's place, so they never use the network. Null in production.</summary>
         internal static HttpMessageHandler HandlerForTests { get; set; }
 
-        /// <summary>Where the weights are kept: per user, so a new build of MetaMorpheus finds the ones already fetched.</summary>
-        public static string Folder => FolderForTests ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MetaMorpheus", "Models");
+        /// <summary>
+        /// Where the weights are kept: per user, so a new build of MetaMorpheus finds the ones already fetched, and under
+        /// their Zenodo record, so builds pinned to different versions do not overwrite each other's file.
+        /// DoNotVerify because a new Linux account has no ~/.local/share yet, and the default then returns an empty
+        /// string, which would make this relative to wherever the command was run.
+        /// </summary>
+        public static string Folder => Path.Combine(FolderForTests ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify),
+            "MetaMorpheus", "Models"), RecordId);
 
-        /// <summary>Set by tests so they never read or write the real per-user folder. Null in production.</summary>
+        /// <summary>Set by tests, in place of the per-user Models folder, so they never read or write it. Null in production.</summary>
         internal static string FolderForTests { get; set; }
 
         /// <summary>The weights file, whether or not it is there yet.</summary>
@@ -124,15 +132,22 @@ namespace EngineLayer
         }
 
         /// <summary>
+        /// How long a download may deliver nothing before it is abandoned. Each read gets a fresh window, so a slow
+        /// transfer that keeps delivering runs as long as it needs to. Settable for tests.
+        /// </summary>
+        internal static TimeSpan StallTimeout = TimeSpan.FromMinutes(1);
+
+        /// <summary>
         /// Fetches the weights into <see cref="FilePath"/> and returns where they landed. The body is streamed to a
         /// neighbouring partial file, checked, and only then moved into place, so an interrupted or corrupted download
         /// never leaves something that <see cref="Check"/> would later trust -- the same write-then-move rule
         /// <see cref="CustomDataFile"/> follows, which matters more here because the file is large enough to be
-        /// interrupted in the ordinary course of things.
+        /// interrupted in the ordinary course of things. The partial file's name is this download's own, so downloads
+        /// that overlap, as cluster jobs started together do, each finish.
         /// </summary>
         /// <param name="report">Called with the bytes received so far and the total, for a progress bar. May be null.</param>
         /// <exception cref="MetaMorpheusException">
-        /// The download failed, or what arrived was not the published file. The partial file is removed first.
+        /// The download failed, delivered nothing for <see cref="StallTimeout"/>, or what arrived was not the published file. The partial file is removed first.
         /// </exception>
         /// <exception cref="OperationCanceledException">The caller cancelled.</exception>
         public static string Download(Action<long, long> report = null, CancellationToken cancellationToken = default)
@@ -149,13 +164,12 @@ namespace EngineLayer
         /// </summary>
         internal static string Download(HttpClient client, Action<long, long> report = null, CancellationToken cancellationToken = default)
         {
-            string partial = FilePath + CustomDataFile.PartialFileExtension;
+            string partial = $"{FilePath}.{Guid.NewGuid():N}{CustomDataFile.PartialFileExtension}";
             try
             {
                 Directory.CreateDirectory(Folder);
-                TryDelete(partial);
-                using (var response = client.Send(
-                    new HttpRequestMessage(HttpMethod.Get, ContentUrl), HttpCompletionOption.ResponseHeadersRead, cancellationToken))
+                using (var response = WithinStallTimeout(token => client.Send(
+                    new HttpRequestMessage(HttpMethod.Get, ContentUrl), HttpCompletionOption.ResponseHeadersRead, token), cancellationToken))
                 {
                     if (!response.IsSuccessStatusCode)
                     {
@@ -169,7 +183,9 @@ namespace EngineLayer
                     var buffer = new byte[81920];
                     long received = 0;
                     int read;
-                    while ((read = body.Read(buffer, 0, buffer.Length)) > 0)
+                    // ReadAsync, because a blocked Read never looks at the token.
+                    while ((read = WithinStallTimeout(token => body.ReadAsync(buffer.AsMemory(), token).AsTask().GetAwaiter().GetResult(),
+                        cancellationToken)) > 0)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         file.Write(buffer, 0, read);
@@ -184,7 +200,16 @@ namespace EngineLayer
                     throw new MetaMorpheusException(problem);
                 }
 
-                File.Move(partial, FilePath, overwrite: true);
+                try
+                {
+                    File.Move(partial, FilePath, overwrite: true);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException && Check(out _) == State.Ready)
+                {
+                    // Another download finished first and its file is being read, which on Windows refuses the
+                    // replacement. It is the same verified file, so there is nothing to replace.
+                    TryDelete(partial);
+                }
                 return FilePath;
             }
             catch (MetaMorpheusException)
@@ -201,6 +226,22 @@ namespace EngineLayer
             {
                 TryDelete(partial);
                 throw new MetaMorpheusException($"Could not download the prediction weights from {ContentUrl}: {e.Message}", e);
+            }
+        }
+
+        /// <summary>Runs one step of a download, giving up when it takes longer than <see cref="StallTimeout"/>.</summary>
+        private static T WithinStallTimeout<T>(Func<CancellationToken, T> step, CancellationToken cancellationToken)
+        {
+            using var window = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            window.CancelAfter(StallTimeout);
+            try
+            {
+                return step(window.Token);
+            }
+            catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new MetaMorpheusException(
+                    $"The download from {ContentUrl} delivered nothing for {StallTimeout.TotalSeconds:N0} seconds, so it was abandoned.", e);
             }
         }
 

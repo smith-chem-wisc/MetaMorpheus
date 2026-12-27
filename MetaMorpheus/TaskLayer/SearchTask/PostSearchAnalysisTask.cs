@@ -326,7 +326,8 @@ namespace TaskLayer
         {
             public string Model;
             /// <summary>Where the model ran.</summary>
-            public string Source = $"at {HTTP.ModelsURL}";
+            public string Source = Koina;
+            public static readonly string Koina = $"at {HTTP.ModelsURL}";
             public int Considered, FromLibrary, Requested, Predicted, Rejected, Scored;
             public string Failure;
 
@@ -460,7 +461,9 @@ namespace TaskLayer
 
         /// <summary>
         /// Which prediction the search will use: the local weights when they are present and are the ones this build
-        /// is pinned to, otherwise Koina. Said in results.txt either way, since the two give different angles.
+        /// is pinned to, otherwise Koina. Koina also stands in when the local model throws: Torch's native library does
+        /// not load on every platform, and one peptide's modification can fail the conversion to library spectra.
+        /// Said in results.txt either way, since the two give different angles.
         /// </summary>
         private Func<List<FragmentIntensityPredictionInput>, List<LibrarySpectrum>> ChoosePredictor()
         {
@@ -473,11 +476,26 @@ namespace TaskLayer
                     Warn($"A newer version of the prediction weights is published ({newer}); this build is pinned to "
                         + $"https://doi.org/{LocalModelWeights.VersionDoi} and will keep using it.");
                 }
-                return PredictLocally;
+                return inputs =>
+                {
+                    try
+                    {
+                        return PredictLocally(inputs);
+                    }
+                    catch (Exception e)
+                    {
+                        Exception cause = e.GetBaseException();
+                        string failure = $"the local model failed ({cause.GetType().Name}: {cause.Message.Trim()}).";
+                        Warn($"Predicted spectral angles will come from Koina rather than the local model: {failure}");
+                        Parameters.SearchTaskResults.AddTaskSummaryText($"The local prediction weights were not used: {failure}");
+                        _predictionReport.Source = PredictionReport.Koina;
+                        return PredictWithProsit(inputs);
+                    }
+                };
             }
 
             string fetch = " Run MetaMorpheus once with --downloadPredictionWeights to fetch them; they are kept per user, "
-                + "so every later version finds them.";
+                + "so every later version that uses the same weights finds them.";
             Warn($"Predicted spectral angles will come from Koina rather than the local model. {problem}{fetch}");
             Parameters.SearchTaskResults.AddTaskSummaryText(
                 $"The local prediction weights were not used: {problem}");

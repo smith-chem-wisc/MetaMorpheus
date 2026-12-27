@@ -151,19 +151,13 @@ namespace MetaMorpheusCommandLine
             // outside a Windows installation SetUpDataDirectory() leaves DataDir at the application
             // folder rather than a per-user one, so the agreement is recorded per extracted copy and
             // every new download, conda environment and container layer starts unagreed.
-            if (AgreeToThermoLicence(settings, GlobalVariables.DataDir, Console.Out))
-            {
-                return errorCode;
-            }
+            bool setupOnly = AgreeToThermoLicence(settings, GlobalVariables.DataDir, Console.Out);
 
             // The weights predicted spectral angles need are published separately and are not shipped with
             // MetaMorpheus, so fetching them is an affirmative step the user takes once, like the licence above.
             try
             {
-                if (FetchPredictionWeights(settings, Console.Out))
-                {
-                    return errorCode;
-                }
+                setupOnly |= FetchPredictionWeights(settings, Console.Out);
             }
             catch (MetaMorpheusException e)
             {
@@ -173,6 +167,12 @@ namespace MetaMorpheusCommandLine
                 }
                 errorCode = 2;
 
+                return errorCode;
+            }
+
+            // Both setup steps are done before stopping, so that giving the two flags together does both.
+            if (setupOnly)
+            {
                 return errorCode;
             }
 
@@ -854,9 +854,15 @@ namespace MetaMorpheusCommandLine
                 }
             }
 
-            // On its own the flag is a setup step, so there is no run to continue into.
-            return settings.Tasks.Count + settings.Databases.Count + settings.Spectra.Count == 0;
+            return HasNothingToRun(settings);
         }
+
+        /// <summary>
+        /// Whether a setup flag was given on its own, so there is no run to continue into. --test is a run, although its
+        /// task, database and spectra are only filled in later.
+        /// </summary>
+        private static bool HasNothingToRun(CommandLineSettings settings) =>
+            !settings.RunMicroVignette && settings.Tasks.Count + settings.Databases.Count + settings.Spectra.Count == 0;
 
         /// <summary>
         /// Carries out --acceptThermoLicence: prints the licence, records the agreement, and reports
@@ -888,8 +894,7 @@ namespace MetaMorpheusCommandLine
                     + Path.Combine(dataDirectory, @"settings.toml"));
             }
 
-            // On its own the flag is a setup step, so there is no run to continue into.
-            return settings.Tasks.Count + settings.Databases.Count + settings.Spectra.Count == 0;
+            return HasNothingToRun(settings);
         }
 
         /// <summary>

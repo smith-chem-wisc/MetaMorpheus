@@ -123,8 +123,8 @@ namespace TaskLayer
         public SpectralLibraryRetentionTime SpectralLibraryRetentionTime { get; set; } = SpectralLibraryRetentionTime.Experimental;
         /// <summary>
         /// Opt in to filling missing spectral angles with Prosit-predicted spectra, from the local
-        /// model when its weights are on this computer (<see cref="LocalModelWeights"/>). Off by
-        /// default because without them it is a call to a third-party web service (Koina) on every search:
+        /// model when its weights are on this computer (<see cref="LocalModelWeights"/>) and it runs. Off by
+        /// default because otherwise it is a call to a third-party web service (Koina) on every search:
         /// a search that would otherwise run offline should not start depending on someone
         /// else's uptime unless the user asked for it. Turning it on changes q-values: the
         /// spectral angle is a PEP feature, which a search without a spectral library otherwise

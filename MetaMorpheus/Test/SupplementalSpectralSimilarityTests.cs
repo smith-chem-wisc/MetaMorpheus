@@ -66,8 +66,8 @@ namespace Test
 
             // No weights unless a test puts some here, whatever the machine running this has downloaded.
             _weightsFolder = Path.Combine(TestContext.CurrentContext.TestDirectory, "Weights_" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(_weightsFolder);
             LocalModelWeights.FolderForTests = _weightsFolder;
+            Directory.CreateDirectory(LocalModelWeights.Folder);
         }
 
         [TearDown]
@@ -601,7 +601,7 @@ namespace Test
                 network.save(LocalModelWeights.FilePath);
             }
             byte[] weights = File.ReadAllBytes(LocalModelWeights.FilePath);
-            LocalModelWeights.PublishedForTests = (weights.Length, Convert.ToHexString(SHA256.HashData(weights)));
+            LocalModelWeights.PublishedForTests = (LocalModelWeights.PinnedRecordId, weights.Length, Convert.ToHexString(SHA256.HashData(weights)));
             LocalModelWeights.HandlerForTests = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.OK,
                 Encoding.UTF8.GetBytes($"{{\"doi\":\"{latestDoi}\"}}"));
         }
@@ -661,6 +661,29 @@ namespace Test
             Assert.That(_warnings, Has.Exactly(1).Contains("will come from Koina").And.Contains(reason).And.Contains("--downloadPredictionWeights"));
             Assert.That(task.Parameters.SearchTaskResults.ToString(), Does.Contain("The local prediction weights were not used: ")
                 .And.Contain(reason).And.Contain($"model Prosit_2020_intensity_HCD at {HTTP.ModelsURL}").And.Contain("1 rejected"));
+        }
+
+        /// <summary>
+        /// The weights are the published ones but the local model cannot run, as where Torch's native library does not
+        /// load: the search falls back to Koina's model, as it would with no weights, and says why. Koina's model
+        /// refuses the peptide, so nothing is sent.
+        /// </summary>
+        [Test]
+        public void WhenTheLocalModelFailsKoinaPredictsAndTheSearchSaysSo()
+        {
+            File.WriteAllBytes(LocalModelWeights.FilePath, LocalModelWeightsTests.Publish(64));
+            LocalModelWeights.HandlerForTests = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.ServiceUnavailable, Array.Empty<byte>());
+            var psm = PhosphoPsm();
+            var task = TaskWith(psm);
+            task.SpectrumPredictor = null;
+
+            task.ComputeSpectrumSimilarity(null);
+
+            Assert.That(psm.SpectralAngle, Is.EqualTo(-1));
+            Assert.That(_warnings, Has.Exactly(1).Contains("will come from Koina").And.Contains("the local model failed"));
+            Assert.That(task.Parameters.SearchTaskResults.ToString(), Does.Contain("The local prediction weights were not used: the local model failed (")
+                .And.Contain($"model Prosit_2020_intensity_HCD at {HTTP.ModelsURL}").And.Contain("1 rejected")
+                .And.Not.Contain("on this computer").And.Not.Contain("request failed"));
         }
 
         /// <summary>

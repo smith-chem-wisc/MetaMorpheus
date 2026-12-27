@@ -1448,7 +1448,7 @@ namespace MetaMorpheusGUI
         {
             bool ready = LocalModelWeights.Check(out _) == LocalModelWeights.State.Ready;
             PredictionWeightsStatusTextBlock.Text = ready
-                ? "Model weights are on this computer; angles are predicted here, and no peptide is sent anywhere."
+                ? "Model weights are on this computer; angles are predicted here. Only if the model fails do they come from Koina over the internet."
                 : "Model weights are not on this computer. Without them the angles come from Koina over the internet.";
             DownloadPredictionWeightsButton.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
         }
