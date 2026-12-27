@@ -5,7 +5,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.IO.Compression;
 using EngineLayer;
+using UsefulProteomicsDatabases;
+using Proteomics;
+using Omics.Modifications;
+using Chemistry;
 using MetaMorpheusCommandLine;
 using Nett;
 using TaskLayer;
@@ -2282,5 +2287,47 @@ namespace Test
         }
 
         #endregion
+
+        /// <summary>
+        /// A toml can name a modification that only an XML database defines, so the command line registers
+        /// those modifications before reading the tomls. A compressed or upper-case .xml must count too.
+        /// </summary>
+        [Test]
+        [TestCase(".xml.gz")]
+        [TestCase(".XML")]
+        public static void TestModsDefinedOnlyInAnXmlDatabaseAreRegisteredBeforeTomlsAreRead(string extension)
+        {
+            string modId = "CmdXmlOnlyMod" + extension.Replace(".", "_");
+            ModificationMotif.TryGetMotif("M", out ModificationMotif motif);
+            Modification mod = new Modification(_originalId: modId, _modificationType: "CmdXmlOnly", _target: motif,
+                _chemicalFormula: ChemicalFormula.ParseFormula("O1"), _locationRestriction: "Anywhere.");
+            Protein protein = new Protein("PEPTMIDEK", "CmdXmlOnlyProtein",
+                oneBasedModifications: new Dictionary<int, List<Modification>> { { 5, new List<Modification> { mod } } });
+
+            string xml = Path.Combine(ScratchDataDirectory, "db.xml");
+            ProteinDbWriter.WriteXmlDatabase(new Dictionary<string, HashSet<Tuple<int, Modification>>>(), new List<Protein> { protein }, xml);
+
+            string database = Path.Combine(ScratchDataDirectory, "db" + extension);
+            if (extension.EndsWith(".gz"))
+            {
+                using (FileStream input = File.OpenRead(xml))
+                using (FileStream output = File.Create(database))
+                using (GZipStream gzip = new GZipStream(output, CompressionMode.Compress))
+                {
+                    input.CopyTo(gzip);
+                }
+            }
+            else
+            {
+                File.Move(xml, database);
+            }
+
+            Assert.That(GlobalVariables.AllModsKnown.Any(m => m.IdWithMotif == mod.IdWithMotif), Is.False);
+
+            Program.LoadModsFromXmlDatabases(new[] { database }, printErrors: false);
+
+            Assert.That(GlobalVariables.AllModsKnown.Any(m => m.IdWithMotif == mod.IdWithMotif), Is.True,
+                $"modification defined in a {extension} database was not registered");
+        }
     }
 }

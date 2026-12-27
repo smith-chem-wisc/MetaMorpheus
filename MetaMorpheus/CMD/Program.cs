@@ -212,24 +212,8 @@ namespace MetaMorpheusCommandLine
                 }
             }
 
-            foreach (var db in settings.Databases)
-            {
-                if (Path.GetExtension(db).Equals(".xml"))
-                {
-                    GlobalVariables.AddMods(UsefulProteomicsDatabases.ProteinDbLoader.GetPtmListFromProteinXml(db).OfType<Modification>(), true);
-
-                    // print any error messages reading the mods to the console
-                    foreach (var error in GlobalVariables.ErrorsReadingMods)
-                    {
-                        if (settings.Verbosity == CommandLineSettings.VerbosityType.minimal || settings.Verbosity == CommandLineSettings.VerbosityType.normal)
-                        {
-                            Console.WriteLine(error);
-                        }
-                    }
-
-                    GlobalVariables.ErrorsReadingMods.Clear();
-                }
-            }
+            LoadModsFromXmlDatabases(settings.Databases,
+                settings.Verbosity == CommandLineSettings.VerbosityType.minimal || settings.Verbosity == CommandLineSettings.VerbosityType.normal);
 
             List<(string, MetaMorpheusTask)> taskList = new List<(string, MetaMorpheusTask)>();
 
@@ -364,6 +348,32 @@ namespace MetaMorpheusCommandLine
             }
 
             return errorCode;
+        }
+
+        /// <summary>
+        /// Registers the modifications defined in any XML database, compressed or not, before the task
+        /// tomls are read, so a toml can name a modification that only the database defines.
+        /// </summary>
+        public static void LoadModsFromXmlDatabases(IEnumerable<string> databases, bool printErrors)
+        {
+            foreach (var db in databases)
+            {
+                if (GlobalVariables.GetFileExtension(db).Equals(".xml", StringComparison.OrdinalIgnoreCase))
+                {
+                    GlobalVariables.AddMods(UsefulProteomicsDatabases.ProteinDbLoader.GetPtmListFromProteinXml(db).OfType<Modification>(), true);
+
+                    // print any error messages reading the mods to the console
+                    foreach (var error in GlobalVariables.ErrorsReadingMods)
+                    {
+                        if (printErrors)
+                        {
+                            Console.WriteLine(error);
+                        }
+                    }
+
+                    GlobalVariables.ErrorsReadingMods.Clear();
+                }
+            }
         }
 
         /// <summary>
