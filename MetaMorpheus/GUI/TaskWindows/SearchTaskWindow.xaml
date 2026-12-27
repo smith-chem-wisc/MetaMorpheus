@@ -649,6 +649,73 @@
                         </StackPanel>
                     </GroupBox>
 
+                    <!-- Spectral library options -->
+                    <GroupBox Header="Spectral Library" DockPanel.Dock="Top">
+                        <StackPanel Margin="5">
+                            <CheckBox x:Name="WriteSpectralLibraryCheckBox" Content="Write spectral library" />
+                            <StackPanel Orientation="Horizontal" Margin="20,0,0,0" IsEnabled="{Binding IsChecked, ElementName=WriteSpectralLibraryCheckBox}"
+                                        Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
+                                <Label Content="Format:" />
+                                <ComboBox x:Name="SpectralLibraryFormatComboBox" SelectedValuePath="Tag" VerticalAlignment="Center" MinWidth="90"
+                                          ToolTip="An .msl library is smaller and faster to open. Other programs read .msp. Both hold only the spectra this search measured, with no decoys, so a DIA library search does not accept them.">
+                                    <ComboBoxItem Content=".msp" Tag="{x:Static taskLayer:SpectralLibraryFormat.Msp}" />
+                                    <ComboBoxItem Content=".msl" Tag="{x:Static taskLayer:SpectralLibraryFormat.Msl}" />
+                                    <ComboBoxItem Content="both" Tag="{x:Static taskLayer:SpectralLibraryFormat.MspAndMsl}" />
+                                </ComboBox>
+                                <Label Content="Retention times:" Margin="10,0,0,0" />
+                                <ComboBox x:Name="SpectralLibraryRetentionTimeComboBox" SelectedValuePath="Tag" VerticalAlignment="Center" MinWidth="150"
+                                          ToolTip="Experimental: each spectrum's scan time, in minutes. It holds only for the run the spectrum came from. Biognosys iRT: each measured time converted to the iRT scale of the Biognosys kit, so times from different runs compare. It runs on this computer, and the kit does not have to be in the samples. A peptide without a trustworthy measured time is given none.">
+                                    <ComboBoxItem Content="experimental (minutes)" Tag="{x:Static taskLayer:SpectralLibraryRetentionTime.Experimental}" />
+                                    <ComboBoxItem Content="Biognosys iRT" Tag="{x:Static taskLayer:SpectralLibraryRetentionTime.BiognosysIrt}" />
+                                </ComboBox>
+                                <TextBlock x:Name="SpectralLibraryMinutesNote" Text="Minutes hold for one run only" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="DarkRed">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <MultiDataTrigger>
+                                                    <MultiDataTrigger.Conditions>
+                                                        <Condition Binding="{Binding SelectedValue, ElementName=SpectralLibraryFormatComboBox}" Value="{x:Static taskLayer:SpectralLibraryFormat.Msl}" />
+                                                        <Condition Binding="{Binding SelectedValue, ElementName=SpectralLibraryRetentionTimeComboBox}" Value="{x:Static taskLayer:SpectralLibraryRetentionTime.Experimental}" />
+                                                    </MultiDataTrigger.Conditions>
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </MultiDataTrigger>
+                                                <MultiDataTrigger>
+                                                    <MultiDataTrigger.Conditions>
+                                                        <Condition Binding="{Binding SelectedValue, ElementName=SpectralLibraryFormatComboBox}" Value="{x:Static taskLayer:SpectralLibraryFormat.MspAndMsl}" />
+                                                        <Condition Binding="{Binding SelectedValue, ElementName=SpectralLibraryRetentionTimeComboBox}" Value="{x:Static taskLayer:SpectralLibraryRetentionTime.Experimental}" />
+                                                    </MultiDataTrigger.Conditions>
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </MultiDataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
+                            <CheckBox x:Name="UpdateSpectralLibraryCheckBox" Content="Update spectral library" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}" />
+                            <CheckBox x:Name="UsePredictedSpectraCheckBox" Content="Fill missing spectral angles with predicted spectra" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
+                                <CheckBox.ToolTip>
+                                    <TextBlock>
+                                        Gives every match a spectral angle, which PEP uses as a feature: a library spectrum where one exists, otherwise a spectrum predicted on this computer.
+                                        <LineBreak/>
+                                        <LineBreak/>
+                                        Off by default, and turning it on changes q-values. Peptide searches with HCD or CID fragmentation only; anything else is skipped with a note in the results.
+                                        <LineBreak/>
+                                        <LineBreak/>
+                                        It needs a 14 MB file of model weights, downloaded once and kept for every later version of MetaMorpheus that uses the same weights. Without it, or if the model cannot run on this computer, the angles come from Koina over the internet instead.
+                                    </TextBlock>
+                                </CheckBox.ToolTip>
+                            </CheckBox>
+                            <StackPanel Orientation="Horizontal" Margin="20,0,0,0" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}"
+                                        IsEnabled="{Binding IsChecked, ElementName=UsePredictedSpectraCheckBox}">
+                                <TextBlock x:Name="PredictionWeightsStatusTextBlock" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="420" />
+                                <Button x:Name="DownloadPredictionWeightsButton" Content="Download weights" Margin="10,0,0,0" Padding="6,1"
+                                        Click="DownloadPredictionWeightsButton_Click"
+                                        ToolTip="Fetches the model weights from Zenodo (about 14 MB) and checks them against the published file. They are kept per user, so this is done once." />
+                            </StackPanel>
+                        </StackPanel>
+                    </GroupBox>
+
                     <!-- Output Options -->
                     <GroupBox Header="Output Options" DockPanel.Dock="Top" ScrollViewer.CanContentScroll="True">
 
@@ -691,24 +758,6 @@
                                         </ToolTip>
                                     </CheckBox.ToolTip>
                                 </CheckBox>
-                                <CheckBox x:Name="WriteSpectralLibraryCheckBox" Content="Write spectral library" />
-                                <StackPanel Orientation="Horizontal" Margin="20,0,0,0" IsEnabled="{Binding IsChecked, ElementName=WriteSpectralLibraryCheckBox}">
-                                    <Label Content="Format:" />
-                                    <ComboBox x:Name="SpectralLibraryFormatComboBox" SelectedValuePath="Tag" VerticalAlignment="Center" MinWidth="90"
-                                              ToolTip="An .msl library is smaller and faster to open, and is the format the DIA library search and 'Update spectral library' work with. Other programs read .msp.">
-                                        <ComboBoxItem Content=".msp" Tag="{x:Static taskLayer:SpectralLibraryFormat.Msp}" />
-                                        <ComboBoxItem Content=".msl" Tag="{x:Static taskLayer:SpectralLibraryFormat.Msl}" />
-                                        <ComboBoxItem Content="both" Tag="{x:Static taskLayer:SpectralLibraryFormat.MspAndMsl}" />
-                                    </ComboBox>
-                                    <Label Content="Retention times:" Margin="10,0,0,0" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}" />
-                                    <ComboBox x:Name="SpectralLibraryRetentionTimeComboBox" SelectedValuePath="Tag" VerticalAlignment="Center" MinWidth="150"
-                                              Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}"
-                                              ToolTip="Experimental: each spectrum's scan time, in minutes. It holds only for the run the spectrum came from. Biognosys iRT: each measured time converted to the iRT scale of the Biognosys kit, so times from different runs compare, and a DIA library search can use them. It runs on this computer, and the kit does not have to be in the samples. A peptide without a trustworthy measured time is given none.">
-                                        <ComboBoxItem Content="experimental (minutes)" Tag="{x:Static taskLayer:SpectralLibraryRetentionTime.Experimental}" />
-                                        <ComboBoxItem Content="Biognosys iRT" Tag="{x:Static taskLayer:SpectralLibraryRetentionTime.BiognosysIrt}" />
-                                    </ComboBox>
-                                </StackPanel>
-                                <CheckBox x:Name="UpdateSpectralLibraryCheckBox" Content="Update spectral library" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}" />
                                 <CheckBox x:Name="CompressIndividualResultsCheckBox" Content="Compress individual file results" IsEnabled="{Binding IsChecked, ElementName=WriteIndividualResultsCheckBox}"/>
                                 <CheckBox x:Name="WriteTargetDecoyFastaCheckBox" Content="Write target-decoy FASTA file">
                                     <CheckBox.ToolTip>
