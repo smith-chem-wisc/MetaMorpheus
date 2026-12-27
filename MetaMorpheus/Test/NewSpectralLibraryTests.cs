@@ -13,6 +13,8 @@ using Omics.SpectrumMatch;
 using Proteomics;
 using Proteomics.ProteolyticDigestion;
 using Readers.SpectralLibrary;
+using Transcriptomics.Digestion;
+using UsefulProteomicsDatabases;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
@@ -70,6 +72,7 @@ namespace Test
                 Directory.Delete(_folder, true);
             Directory.CreateDirectory(_folder);
             _warnings.Clear();
+            GlobalVariables.AnalyteType = AnalyteType.Peptide; // another fixture may have left RNA mode on
             MetaMorpheusTask.WarnHandler += CaptureWarning;
         }
 
@@ -136,13 +139,72 @@ namespace Test
                 Assert.That(entries.Values.Select(e => e.DissociationType), Is.All.EqualTo(DissociationType.CID), "file A's own setting");
                 Assert.That(entries[Peptides[5].Sequence].RtStatus,
                     Is.EqualTo(irt ? MslFormat.RetentionTimeStatus.ObservedOnce : MslFormat.RetentionTimeStatus.None));
-                if (irt)
-                    Assert.DoesNotThrow(() => DiaLibrarySearchTask.OpenLibrary(path).Dispose(), "the DIA library search opens it");
+                Assert.That(entries.Values.Select(e => e.ProteinAccession), Is.All.EqualTo("accession"));
+                Assert.That(entries.Values.Any(e => e.IsDecoy), Is.False);
             }
+            if (format == SpectralLibraryFormat.MspAndMsl)
+                Assert.That(Directory.GetFiles(_folder).Select(Path.GetFileNameWithoutExtension).Distinct().Count(), Is.EqualTo(1), "a pair, by name");
             string summary = task.Parameters.SearchTaskResults.ToString();
             Assert.That(summary, Does.Contain($"Spectral library written as {string.Join(" and ", expected.Reverse())}: {Peptides.Count + 1} spectra."));
             Assert.That(summary, Does.Contain(irt ? "Biognosys iRT; 2 of 2 files calibrated; 150 spectra have a time and 1 have none" : "experimental, in minutes"));
+            Assert.That(summary.Contains("The .msl holds no decoys, so a DIA library search refuses it."), Is.EqualTo(format != SpectralLibraryFormat.Msp));
             Assert.That(_warnings, Is.Empty);
+        }
+
+        /// <summary>
+        /// The library holds measured targets only, and decoys beside measured spectra do not give a DIA search an honest FDR,
+        /// so that search refuses it, with iRT too. results.txt says so before anyone tries.
+        /// </summary>
+        [Test]
+        public void TheDiaLibrarySearch_RefusesTheLibrary_AsTheResultsSay()
+        {
+            var task = Task(new SearchParameters
+            {
+                SpectralLibraryFormat = SpectralLibraryFormat.Msl,
+                SpectralLibraryRetentionTime = SpectralLibraryRetentionTime.BiognosysIrt
+            }, TwoFiles());
+            task.SpectralLibraryGeneration();
+            string library = Directory.GetFiles(_folder, "*.msl").Single();
+            string output = Directory.CreateDirectory(Path.Combine(_folder, "dia")).FullName;
+            string spectra = Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", "SmallCalibratible_Yeast.mzML");
+
+            var refusal = Assert.Throws<MetaMorpheusException>(() => new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters())
+                .RunTask(output, new List<DbForTask> { new(library, false) }, new List<string> { spectra }, "Task1"));
+
+            Assert.That(refusal.Message, Does.Contain($"{Path.GetFileName(library)} holds no decoys"));
+            Assert.That(task.Parameters.SearchTaskResults.ToString(), Does.Contain("The .msl holds no decoys, so a DIA library search refuses it."));
+        }
+
+        /// <summary>RNA matches are often negatively charged, which an .msl cannot hold: the search writes the .msp and says why.</summary>
+        [TestCase(SpectralLibraryFormat.Msl)]
+        [TestCase(SpectralLibraryFormat.MspAndMsl)]
+        public void AnRnaSearch_WritesTheMspAlone_AndSaysWhy(SpectralLibraryFormat format)
+        {
+            GlobalVariables.AnalyteType = AnalyteType.Oligo;
+            string data = Path.Combine(TestContext.CurrentContext.TestDirectory, "Transcriptomics", "TestData");
+            var task = new SearchTask
+            {
+                // As SearchTaskWithRna searches this file
+                CommonParameters = new CommonParameters(dissociationType: DissociationType.CID, deconvolutionMaxAssumedChargeState: -20,
+                    deconvolutionIntensityRatio: 3, deconvolutionMassTolerance: new PpmTolerance(20), precursorMassTolerance: new PpmTolerance(10),
+                    productMassTolerance: new PpmTolerance(5), scoreCutoff: 5, totalPartitions: 1, maxThreadsToUsePerFile: 1,
+                    doPrecursorDeconvolution: true, useProvidedPrecursorInfo: false, digestionParams: new RnaDigestionParams()),
+                SearchParameters = new RnaSearchParameters
+                {
+                    DecoyType = DecoyType.Reverse, MassDiffAcceptorType = MassDiffAcceptorType.Custom, CustomMdac = "Custom interval [-5,5]",
+                    WriteSpectralLibrary = true, SpectralLibraryFormat = format
+                }
+            };
+            string output = Directory.CreateDirectory(Path.Combine(_folder, "rna")).FullName;
+
+            task.RunTask(output, new List<DbForTask> { new(Path.Combine(data, "6mer.fasta"), false) },
+                new List<string> { Path.Combine(data, "GUACUG_NegativeMode_Sliced.mzML") }, "Task1");
+
+            string library = Directory.GetFiles(output, "SpectralLibrary*").Single(); // and no SpectralLibraryGeneration_crash.txt
+            Assert.That(Path.GetExtension(library), Is.EqualTo(".msp"));
+            Assert.That(File.ReadLines(library).First(), Does.Match(@"^Name: .+/-\d+$"), "a negative charge, as the test needs");
+            Assert.That(_warnings, Has.One.Contains("An .msl library cannot hold negative charges"));
+            Assert.That(File.ReadAllText(Path.Combine(output, "results.txt")), Does.Contain("Spectral library written as .msp:"));
         }
 
         /// <summary>
