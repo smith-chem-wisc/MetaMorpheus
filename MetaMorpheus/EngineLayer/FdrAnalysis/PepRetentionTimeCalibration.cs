@@ -68,9 +68,6 @@ namespace EngineLayer.FdrAnalysis
         /// <summary>Files calibrated plainly only, or with covariates as well.</summary>
         internal int FilesCalibrated => _byFile.Count;
 
-        /// <summary>Peptidoforms with covariates.</summary>
-        internal int PeptidoformsWithCovariates => _covariates.Count;
-
         /// <summary>
         /// Each peptidoform's covariates, keyed on full sequence, for those the model gives them; a peptidoform it refuses or
         /// whose class is switched off is left out. Calls the model in batches, holding it for each call: it is not
@@ -109,7 +106,7 @@ namespace EngineLayer.FdrAnalysis
                 }
                 foreach (var (values, peptide, _) in batch)
                 {
-                    if (values != null && values.All(double.IsFinite) && !string.IsNullOrEmpty(peptide?.FullSequence))
+                    if (values != null && values.All(double.IsFinite))
                     {
                         covariates[peptide.FullSequence] = values;
                     }
@@ -126,9 +123,10 @@ namespace EngineLayer.FdrAnalysis
         internal static PepRetentionTimeCalibration Fit(IEnumerable<SpectralMatch> psms, IRetentionTimePredictor predictor,
             IReadOnlyDictionary<string, IReadOnlyList<double>> covariates, double qValueThreshold = 0.01)
         {
+            ArgumentNullException.ThrowIfNull(psms);
             ArgumentNullException.ThrowIfNull(predictor);
             ArgumentNullException.ThrowIfNull(covariates);
-            var anchorsByFile = (psms ?? Enumerable.Empty<SpectralMatch>())
+            var anchorsByFile = psms
                 .Where(p => !p.IsDecoy && p.FdrInfo?.QValue <= qValueThreshold && p.FullSequence != null && p.FullFilePath != null
                             && double.IsFinite(p.ScanRetentionTime))
                 .GroupBy(p => (File: Path.GetFileName(p.FullFilePath), p.FullSequence))

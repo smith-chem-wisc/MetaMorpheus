@@ -180,6 +180,95 @@ namespace Test
         }
 
         [Test]
+        public static void ModifiedPeptidoformsAreJudgedByTheirOwnSpread()
+        {
+            // Every other match becomes an oxidised peptidoform, whose times scatter four times as widely about the calibration
+            var commonParameters = ParallelSearchTestContextFactory.CreateCommonParameters();
+            var oxidation = GlobalVariables.AllModsKnownDictionary["Oxidation on M"];
+            var psms = Anchors(_psms).Select((unmodified, i) =>
+            {
+                var psm = ParallelSearchTestContextFactory.CreateSpectralMatch(commonParameters, isDecoy: false, score: 100, psmQValue: 0.001,
+                    peptideQValue: 0.001, scanNumber: i + 1, baseSequence: unmodified.BaseSequence.Insert(1, "M"), retentionTime: unmodified.ScanRetentionTime);
+                if (i % 2 == 1)
+                {
+                    var oxidised = PeptideOf(psm).Protein.Digest(new DigestionParams(minPeptideLength: 1), [], [oxidation]).First(p => p.NumMods == 1);
+                    psm.AddOrReplace(oxidised, 101, 0, true, []);
+                    psm.ResolveAllAmbiguities();
+                }
+                return psm;
+            }).ToList();
+            bool Modified(SpectralMatch p) => p.FullSequence != p.BaseSequence;
+            Assert.That(psms.Count(Modified), Is.EqualTo(psms.Count / 2));
+            var values = psms.ToDictionary(p => p.FullSequence,
+                p => 2 * p.ScanRetentionTime + 10 + (Modified(p) ? 4 : 1) * (Uniform(p.FullSequence, 2) - 0.5));
+
+            // The same match, as far from the calibration under a modified hypothesis as under an unmodified one
+            var plainHypothesis = psms[100];
+            var modifiedHypothesis = psms[101];
+            var predictor = new StubPredictor(values);
+            var calibration = PepRetentionTimeCalibration.Fit(psms, predictor, new Dictionary<string, IReadOnlyList<double>>());
+            values[plainHypothesis.FullSequence] = values[modifiedHypothesis.FullSequence] = 2 * psms[100].ScanRetentionTime + 30;
+
+            Assert.That(calibration.TryGetZScore(psms[100], PeptideOf(plainHypothesis), out double unmodifiedZ), Is.True);
+            Assert.That(calibration.TryGetZScore(psms[100], PeptideOf(modifiedHypothesis), out double modifiedZ), Is.True);
+            Assert.That(unmodifiedZ / modifiedZ, Is.EqualTo(4).Within(1.5));
+        }
+
+        [Test]
+        public static void AConfidentMatchThePredictorCannotPlaceIsNoAnchor()
+        {
+            var anchors = Anchors(_psms);
+            var values = Values(anchors);
+            var unpredicted = anchors[0];
+            var notFinite = anchors[1];
+            values.Remove(unpredicted.FullSequence);
+            values[notFinite.FullSequence] = double.NaN;
+
+            var all = PepRetentionTimeCalibration.Fit(_psms, new StubPredictor(values), CovariatesOf(anchors));
+            var placed = PepRetentionTimeCalibration.Fit(_psms.Where(p => p.FullSequence != unpredicted.FullSequence && p.FullSequence != notFinite.FullSequence),
+                new StubPredictor(values), CovariatesOf(anchors));
+
+            Assert.That(all.FilesWithCovariates, Is.EqualTo(1), "the file is calibrated on the matches the predictor places");
+            foreach (var psm in anchors.Skip(2))
+            {
+                Assert.That(all.TryGetZScore(psm, PeptideOf(psm), out double z), Is.True);
+                Assert.That(placed.TryGetZScore(psm, PeptideOf(psm), out double expected), Is.True);
+                Assert.That(z, Is.EqualTo(expected), "the match the predictor cannot place changed the calibration");
+            }
+            Assert.That(all.TryGetZScore(notFinite, PeptideOf(notFinite), out _), Is.False);
+        }
+
+        [Test]
+        public static void OnlyPeptidoformsTheSteepnessModelPlacesHaveCovariates()
+        {
+            using var steepness = PeptideSteepnessPredictor.CreatePtm();
+            var placed = new PeptideWithSetModifications("PEPTIDEK", GlobalVariables.AllModsKnownDictionary);
+            var refused = new PeptideWithSetModifications("PEPTIDEU", GlobalVariables.AllModsKnownDictionary); // selenocysteine is outside its alphabet
+
+            var covariates = PepRetentionTimeCalibration.PredictCovariates(steepness, new[] { placed, null, refused, placed }, out int failedChunks);
+
+            Assert.That(covariates.Keys, Is.EqualTo(new[] { placed.FullSequence }));
+            Assert.That(failedChunks, Is.Zero, "a refused peptidoform is not a failed batch");
+            Assert.That(PepRetentionTimeCalibration.PredictCovariates(steepness, null, out _), Is.Empty);
+        }
+
+        [Test]
+        public static void ASteepnessModelThatThrowsLeavesPepWithPlainCalibrationsAndTheResultsSaySo()
+        {
+            var (psms, fsp) = PrewarmedRetentionTimePredictorTest.SearchForPep("HPLC");
+            using var predictor = ChronologerRetentionTimePredictor.CreatePtm();
+            var steepness = PeptideSteepnessPredictor.CreatePtm();
+            steepness.Dispose(); // every batch now throws
+
+            var engine = new PepAnalysisEngine(psms, "standard", fsp, PrewarmedRetentionTimePredictorTest.PepOutputFolder(), predictor, steepness);
+            string log = engine.ComputePEPValuesForAllPSMs();
+
+            Assert.That(engine.TrainingFailed, Is.False);
+            Assert.That(log, Does.Contain("steepness covariates in 0 of 1 files and plainly in 1; 0 peptidoforms had covariates"));
+            Assert.That(log, Does.Contain("Warning: 1 batch(es) of steepness covariates failed; their peptidoforms were calibrated plainly"));
+        }
+
+        [Test]
         public static void PepTakesItsRetentionTimeZScoresFromTheCalibrationWhenGivenASteepnessModel()
         {
             var (psms, fsp) = PrewarmedRetentionTimePredictorTest.SearchForPep("HPLC");
