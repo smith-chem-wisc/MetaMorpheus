@@ -14,7 +14,7 @@ namespace EngineLayer
         /// <summary>
         /// One message for each fixed modification that loses its place to another; empty when all of them can be applied.
         /// </summary>
-        /// <param name="fixedModifications">In the order they are given to digestion, which uses the last one that fits a residue.</param>
+        /// <param name="fixedModifications">In the order they are given to digestion, which uses the last one that fits a residue or a terminus.</param>
         /// <remarks>
         /// A protein terminus and a peptide terminus are not compared: digestion prefers the protein's on purpose.
         /// Modifications of equal mass are not reported, because the search is the same whichever is used.
@@ -26,7 +26,7 @@ namespace EngineLayer
             for (int i = 0; i < mods.Count; i++)
             {
                 Modification mod = mods[i];
-                var rivals = mods.Skip(i + 1).Where(m => m.LocationRestriction == mod.LocationRestriction).ToList();
+                var rivals = mods.Skip(i + 1).Where(m => HaveTheSameKindOfPlace(m, mod)).ToList();
                 for (int j = 0; j < rivals.Count; j++)
                 {
                     Modification winner = rivals[j];
@@ -39,10 +39,10 @@ namespace EngineLayer
                         continue;
                     }
 
-                    messages.Add(mod.LocationRestriction == "Anywhere."
-                        ? $"Fixed modification {Name(mod)} will not be applied to {motif}. {Name(winner)} will be used there instead, because a residue can carry only one fixed modification. Remove the one your sample does not have or, if a residue carries both, replace them with one custom modification of their combined mass."
-                        // which one is used depends on whether the peptide is at the end of its protein, so neither is named as the one
-                        : $"Fixed modifications {Name(mod)} and {Name(winner)} fit the same terminus ({mod.LocationRestriction.TrimEnd('.')}). Only one of them will be applied, because a terminus can carry only one fixed modification. Remove the one your sample does not have or, if a terminus carries both, replace them with one custom modification of their combined mass.");
+                    bool anywhere = mod.LocationRestriction == "Anywhere.";
+                    string place = anywhere ? motif : $"{motif} ({mod.LocationRestriction.TrimEnd('.')})";
+                    string carrier = anywhere ? "residue" : "terminus";
+                    messages.Add($"Fixed modification {Name(mod)} will not be applied to {place}. {Name(winner)} will be used there instead, because a {carrier} can carry only one fixed modification. Remove the one your sample does not have or, if a {carrier} carries both, replace them with one custom modification of their combined mass.");
                 }
             }
             return messages;
@@ -50,16 +50,24 @@ namespace EngineLayer
 
         /// <summary>
         /// The fixed modifications that can be applied somewhere, for describing a search: one is left out when a later one with the
-        /// same location restriction fits everywhere it fits, as two on C do.
+        /// same kind of place fits everywhere it fits, as two on C do.
         /// </summary>
         /// <param name="fixedModifications">In the order they are given to digestion, which uses the last one that fits a residue or a terminus.</param>
         /// <remarks>One of a protein terminus and one of a peptide terminus are both kept: each is used on some peptides.</remarks>
         public static List<Modification> WithoutNeverApplied(IEnumerable<Modification> fixedModifications)
         {
             var mods = fixedModifications.ToList();
-            return mods.Where((mod, i) => !mods.Skip(i + 1).Any(later => later.LocationRestriction == mod.LocationRestriction
+            return mods.Where((mod, i) => !mods.Skip(i + 1).Any(later => HaveTheSameKindOfPlace(later, mod)
                     && SharedMotif(mod.Target.Motif, later.Target.Motif) == mod.Target.Motif)).ToList();
         }
+
+        /// <summary>
+        /// Whether digestion puts both on a residue, or both on the same terminus. A protease's own modification, such as CNBr's
+        /// homoserine lactone, has the location restriction of a terminus but goes on the residue at the cut, beside one of the terminus.
+        /// </summary>
+        private static bool HaveTheSameKindOfPlace(Modification first, Modification second) =>
+            first.LocationRestriction == second.LocationRestriction
+            && (first.ModificationType == "Protease") == (second.ModificationType == "Protease");
 
         private static string Name(Modification mod) => $"{mod.IdWithMotif} ({mod.ModificationType})";
 

@@ -21,10 +21,10 @@ namespace Test
     [NonParallelizable] // subscribes to the static MetaMorpheusTask.WarnHandler
     public static class FixedModificationConflictsTests
     {
-        private static Modification Mod(string motif, string location, string formula, string id = null)
+        private static Modification Mod(string motif, string location, string formula, string id = null, string type = "Test")
         {
             ModificationMotif.TryGetMotif(motif, out var target);
-            return new Modification(_originalId: id ?? formula, _modificationType: "Test", _target: target,
+            return new Modification(_originalId: id ?? formula, _modificationType: type, _target: target,
                 _locationRestriction: location, _chemicalFormula: ChemicalFormula.ParseFormula(formula));
         }
 
@@ -91,7 +91,7 @@ namespace Test
             Assert.That(messages, conflict
                 ? Is.EqualTo(new[]
                 {
-                    $"Fixed modifications O1 on X (Test) and C6H7N1O2 on X (Test) fit the same terminus ({firstLocation.TrimEnd('.')}). Only one of them will be applied, " +
+                    $"Fixed modification O1 on X (Test) will not be applied to X ({firstLocation.TrimEnd('.')}). C6H7N1O2 on X (Test) will be used there instead, " +
                     "because a terminus can carry only one fixed modification. Remove the one your sample does not have or, if a terminus carries both, replace them with one custom modification of their combined mass."
                 })
                 : Is.Empty);
@@ -121,6 +121,44 @@ namespace Test
             Assert.That(warned, Is.EquivalentTo(lostTo));
         }
 
+        /// <summary>The same for a terminus: of those with one location restriction, digestion uses the last that fits.</summary>
+        [Test, Combinatorial]
+        public static void OfThreeModificationsOfATerminusTheWarningsNameTheOneDigestionUses(
+            [Values("Peptide N-terminal.", "N-terminal.")] string location,
+            [Values("X X X", "X M X", "X M M", "M X M", "X X M", "M M X")] string motifs)
+        {
+            var mods = new[] { "First", "Middle", "Last" }
+                .Zip(motifs.Split(' '), new[] { "O1", "O2", "O3" }).Select(m => Mod(m.Second, location, m.Third, m.First)).ToArray();
+
+            var together = Digest(mods);
+            var lostTo = mods.SelectMany(mod => Digest(mod).Keys.Where(place => together[place] != mod).Select(place => (mod.OriginalId, together[place].OriginalId))).Distinct();
+
+            var warned = FixedModificationConflicts.Describe(mods)
+                .Select(message => Regex.Match(message, @"^Fixed modification (\w+) on \w+ \(Test\) will not be applied to \w+ \((Peptide )?N-terminal\)\. (\w+) on \w+ \(Test\) will be used"))
+                .Select(match => (match.Groups[1].Value, match.Groups[3].Value));
+            Assert.That(warned, Is.EquivalentTo(lostTo));
+            Assert.That(FixedModificationConflicts.WithoutNeverApplied(mods), Is.EquivalentTo(together.Values.Distinct()));
+        }
+
+        /// <summary>
+        /// A protease's own modification (CNBr's homoserine lactone) has the location restriction of a terminus, but digestion puts it
+        /// on the residue at the cut, so one of the terminus itself is applied beside it. Neither is a conflict or left out.
+        /// </summary>
+        [Test]
+        public static void AProteaseModificationDoesNotCompeteWithOneOfTheTerminus(
+            [Values("Peptide N-terminal.", "Peptide C-terminal.")] string location, [Values] bool proteaseFirst)
+        {
+            var mods = new List<Modification> { Mod("X", location, "O1", type: "Protease"), Mod("X", location, "O2") };
+            if (!proteaseFirst)
+            {
+                mods.Reverse();
+            }
+
+            Assert.That(Digest(mods.ToArray()).Values.Distinct(), Is.EquivalentTo(mods), "premise: digestion applies both");
+            Assert.That(FixedModificationConflicts.WithoutNeverApplied(mods), Is.EqualTo(mods));
+            Assert.That(FixedModificationConflicts.Describe(mods), Is.Empty);
+        }
+
         /// <summary>Every peptide gets First or Last, which have the same mass, so only Middle is lost.</summary>
         [Test]
         public static void OfThreeModificationsOfATerminusOnlyTheOneNeverUsedIsReported()
@@ -129,7 +167,7 @@ namespace Test
             {
                 Mod("X", "Peptide N-terminal.", "O1", "First"), Mod("X", "Peptide N-terminal.", "O2", "Middle"), Mod("X", "Peptide N-terminal.", "O1", "Last")
             });
-            Assert.That(messages.Single(), Does.StartWith("Fixed modifications Middle on X (Test) and Last on X (Test) fit the same terminus"));
+            Assert.That(messages.Single(), Does.StartWith("Fixed modification Middle on X (Test) will not be applied to X (Peptide N-terminal). Last on X (Test) will be used there instead"));
         }
 
         [Test]

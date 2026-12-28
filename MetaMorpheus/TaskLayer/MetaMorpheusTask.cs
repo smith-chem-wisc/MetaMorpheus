@@ -1313,7 +1313,8 @@ namespace TaskLayer
             {
                 Warn(conflict);
             }
-            // digestion would not use the others, and the files that describe the search list what is returned here
+            // Digestion would not use the others. The files that describe the search list what is returned here, and GPTMD takes the
+            // masses of the modifications it can replace from it.
             fixedModifications = FixedModificationConflicts.WithoutNeverApplied(fixedModifications);
         }
 
