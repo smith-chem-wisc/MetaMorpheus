@@ -262,7 +262,25 @@ public class DiaLibrarySearchTaskTests
         Assert.That(trimmed.Sum(s => s.MassSpectrum.Size), Is.LessThan(all.Sum(s => s.MassSpectrum.Size)), "the default filter would have trimmed");
     }
 
-    /// <summary>The task loads a run on its own number of threads, and every scan is the same on one thread and on many.</summary>
+    /// <summary>
+    /// The task gives the reader its own thread setting. A setting of 0, which the reader refuses, stops the task while it
+    /// loads the run; were the setting not passed, the run would load and a later step would refuse it.
+    /// </summary>
+    [Test]
+    public void TheTaskLoadsARunOnItsOwnThreadSetting()
+    {
+        var (mzml, library, _) = WriteInputs("threadSetting");
+        string output = Path.Combine(_directory, "threadSettingOut");
+        Directory.CreateDirectory(output);
+        var task = new DiaLibrarySearchTask { CommonParameters = new CommonParameters(maxThreadsToUsePerFile: 0) };
+
+        var refused = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            task.RunTask(output, [new DbForTask(library, false)], [mzml], "Task1"));
+
+        Assert.That(refused.StackTrace, Does.Contain(nameof(MsDataFile.LoadAllStaticData)));
+    }
+
+    /// <summary>Every scan of a run is the same on one thread and on many.</summary>
     [Test]
     public void DiaScansAreTheSameOnAnyNumberOfThreads()
     {
