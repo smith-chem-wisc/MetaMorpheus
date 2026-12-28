@@ -146,6 +146,14 @@ namespace EngineLayer
         public double BestPeptidePepQValue { get; set; }
 
         /// <summary>
+        /// The lowest peptide-level estimated PEP (<see cref="FdrAnalysis.FdrInfo.EstimatedPep"/>) over the same peptides,
+        /// each read off the same match; the lowest PSM-level one when no peptide has an estimate (every match is
+        /// ambiguous, say); null when nothing was estimated. The "Best Peptide PEP" column reports it; ranking keeps using
+        /// <see cref="BestPeptidePEP"/> and <see cref="BestPeptidePepQValue"/>.
+        /// </summary>
+        public double? BestPeptideEstimatedPEP { get; set; }
+
+        /// <summary>
         /// True when FlashLFQ returned results for this run. Gates the IntensityOccupancy columns in both
         /// the header and the row, and is assigned uniformly so every group carries the same schema.
         /// </summary>
@@ -474,8 +482,8 @@ namespace EngineLayer
             sb.Append(BestPeptideQValue);
             sb.Append("\t");
 
-            // best peptide PEP
-            sb.Append(BestPeptidePEP);
+            // best peptide PEP: the estimated one where it exists (see BestPeptideEstimatedPEP)
+            sb.Append(BestPeptideEstimatedPEP ?? BestPeptidePEP);
 
             return sb.ToString();
         }

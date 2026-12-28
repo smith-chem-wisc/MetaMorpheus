@@ -304,29 +304,27 @@ namespace TaskLayer
             }
         }
 
+        /// <summary>
+        /// The precursor mass shifts the search before GPTMD allows: none, each GPTMD modification, each pair in the
+        /// combos file, and each GPTMD modification in place of a fixed one (acetyl on a lysine that then carries no TMT,
+        /// -187.152). <paramref name="variableMods"/> add none: the peptide without a variable modification is searched too.
+        /// </summary>
         public static IEnumerable<double> GetAcceptableMassShifts(List<Modification> fixedMods, List<Modification> variableMods, List<Modification> gptmdMods, IEnumerable<Tuple<double, double>> combos)
         {
             IEnumerable<double> gptmdNotches = gptmdMods.Where(b => b.ValidModification == true).Select(b => (double)b.MonoisotopicMass);
-            IEnumerable<double> gptmdMinusOtherModsNotches = GetObservedMasses(variableMods.Concat(fixedMods), gptmdMods);
+            IEnumerable<double> gptmdMinusFixedModNotches = GetReplacementMasses(fixedMods, gptmdMods);
             IEnumerable<double> multipleGptmdNotches = combos.Select(b => b.Item1 + b.Item2);
             IEnumerable<double> zeroNotch = new List<double> { 0 };
 
-            IEnumerable<double> allNotches = gptmdNotches.Concat(gptmdMinusOtherModsNotches).Concat(multipleGptmdNotches).Concat(zeroNotch);
+            IEnumerable<double> allNotches = gptmdNotches.Concat(gptmdMinusFixedModNotches).Concat(multipleGptmdNotches).Concat(zeroNotch);
             return allNotches.GroupBy(b => Math.Round(b, 5)).Select(b => b.FirstOrDefault()).OrderBy(b => b);
         }
 
-        private static IEnumerable<double> GetObservedMasses(IEnumerable<Modification> enumerable, List<Modification> gptmdModifications)
+        private static IEnumerable<double> GetReplacementMasses(List<Modification> fixedMods, List<Modification> gptmdMods)
         {
-            foreach (var modOnPeptide in enumerable.Where(b => b.ValidModification == true))
-            {
-                foreach (var modToLocalize in gptmdModifications.Where(b => b.ValidModification == true))
-                {
-                    if (modOnPeptide.Target.Equals(modToLocalize.Target))
-                    {
-                        yield return (double)modToLocalize.MonoisotopicMass - (double)modOnPeptide.MonoisotopicMass;
-                    }
-                }
-            }
+            foreach (var fixedMod in fixedMods.Where(b => b.ValidModification == true))
+                foreach (var gptmdMod in gptmdMods.Where(b => b.ValidModification == true && GptmdEngine.CanReplaceFixedModification(b, fixedMod)))
+                    yield return (double)gptmdMod.MonoisotopicMass - (double)fixedMod.MonoisotopicMass;
         }
     }
 }

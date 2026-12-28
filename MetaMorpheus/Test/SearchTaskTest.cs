@@ -132,12 +132,13 @@ namespace Test
             Assert.That(output.Length == 3);
 
             var mzId = File.ReadAllLines(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestSemiSpecificSmall\tinySemi.mzID"));
-            // the spectra are an MGF, which has no native IDs, so each is named by its scan number
+            // the spectra are an MGF, so each is named index=<its block's zero-based position>, PSI's MGF native ID. The
+            // file has two blocks and no SCANS lines: their scan numbers are 1 and 2, their native IDs index=0 and index=1
             Assert.That(mzId[115].Equals("          <cvParam name=\"Mascot MGF format\" cvRef=\"PSI-MS\" accession=\"MS:1001062\" />"));
-            Assert.That(mzId[118].Equals("          <cvParam name=\"scan number only nativeID format\" cvRef=\"PSI-MS\" accession=\"MS:1000776\" />"));
-            var results = mzId.Where(line => line.Contains("<SpectrumIdentificationResult ")).ToList();
-            Assert.That(results, Is.Not.Empty);
-            Assert.That(results, Has.All.Contains("spectrumID=\"scan="));
+            Assert.That(mzId[118].Equals("          <cvParam name=\"multiple peak list nativeID format\" cvRef=\"PSI-MS\" accession=\"MS:1000774\" />"));
+            var spectrumIds = mzId.Where(line => line.Contains("<SpectrumIdentificationResult "))
+                .Select(line => System.Text.RegularExpressions.Regex.Match(line, "spectrumID=\"([^\"]*)\"").Groups[1].Value).ToList();
+            Assert.That(spectrumIds, Is.EquivalentTo(new[] { "index=0", "index=1" }));
             Assert.That(mzId[97].Equals("        <cvParam name=\"pep:FDR threshold\" value=\"0.01\" cvRef=\"PSI-MS\" accession=\"MS:1001448\" />"));
 
         }

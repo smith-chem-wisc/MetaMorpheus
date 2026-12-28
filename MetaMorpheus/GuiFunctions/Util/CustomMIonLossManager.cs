@@ -108,7 +108,7 @@ public static class CustomMIonLossManager
 
             lines.AddRange(losses.Select(loss => loss.Serialize()));
 
-            File.WriteAllLines(filePath, lines);
+            CustomDataFile.ReplaceAllLines(filePath, lines);
             
             // Update cache
             _cachedLosses = new List<CustomMIonLoss>(losses);

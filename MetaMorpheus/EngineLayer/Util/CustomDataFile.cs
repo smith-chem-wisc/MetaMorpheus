@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -74,6 +75,12 @@ namespace EngineLayer
     public static class CustomDataFile
     {
         /// <summary>
+        /// What a file is called while it is being written, before it is moved into place. A write that is
+        /// killed can leave one behind, so a reader that sweeps a whole folder has to skip these.
+        /// </summary>
+        internal const string PartialFileExtension = ".tmp";
+
+        /// <summary>
         /// Creates <paramref name="path"/> from <paramref name="buildTemplate"/> if, and only if, it does
         /// not already exist. An existing file -- which is to say, one the user may have edited -- is left
         /// exactly as it is.
@@ -114,17 +121,7 @@ namespace EngineLayer
                 // -- a full disk is the realistic one -- leaves a partial file that rule 1 then protects on
                 // every later startup, and nothing ever repairs it. The move is the only step that creates
                 // the real path, and it is a rename within one folder.
-                string partialPath = path + ".tmp";
-                try
-                {
-                    File.WriteAllText(partialPath, template);
-                    File.Move(partialPath, path);
-                }
-                catch
-                {
-                    TryDelete(partialPath);
-                    throw;
-                }
+                WriteThenMove(path, partialPath => File.WriteAllText(partialPath, template), overwrite: false);
             }
             catch (Exception e)
             {
@@ -134,7 +131,32 @@ namespace EngineLayer
         }
 
         /// <summary>
-        /// Best-effort removal of the half-written file left by a failed seed. It is already the unhappy
+        /// Writes <paramref name="lines"/> as the whole of a custom file, for a window that has read the
+        /// user's file and is saving it back with an entry added. If the write fails, the user's file is
+        /// left as it was and the exception reaches the caller.
+        /// </summary>
+        public static void ReplaceAllLines(string path, IEnumerable<string> lines)
+        {
+            WriteThenMove(path, partialPath => File.WriteAllLines(partialPath, lines), overwrite: true);
+        }
+
+        private static void WriteThenMove(string path, Action<string> write, bool overwrite)
+        {
+            string partialPath = path + PartialFileExtension;
+            try
+            {
+                write(partialPath);
+                File.Move(partialPath, path, overwrite);
+            }
+            catch
+            {
+                TryDelete(partialPath);
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Best-effort removal of the half-written file left by a failed write. It is already the unhappy
         /// path, so a failure to clean up must not replace the error that got us here.
         /// </summary>
         private static void TryDelete(string path)

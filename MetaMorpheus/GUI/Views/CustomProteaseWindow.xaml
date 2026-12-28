@@ -1,0 +1,63 @@
+<Window x:Class="MetaMorpheusGUI.CustomProteaseWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Add custom protease" Width="470" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterScreen">
+    <StackPanel Margin="10">
+
+        <TextBlock TextWrapping="Wrap" Margin="5,0,5,8">
+            Adds a protease to your own list. The task windows offer it beside the ones MetaMorpheus ships.
+        </TextBlock>
+
+        <StackPanel Orientation="Horizontal">
+            <Label Content="Name" Width="140"/>
+            <Label Content="*" Width="20" Foreground="Red" FontWeight="Bold"/>
+            <TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Width="260" Height="22" VerticalContentAlignment="Center"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal">
+            <Label Content="Cleavage motif" Width="140"/>
+            <Label Content="*" Width="20" Foreground="Red" FontWeight="Bold"/>
+            <TextBox Text="{Binding Motif, UpdateSourceTrigger=PropertyChanged}" Width="260" Height="22" VerticalContentAlignment="Center"/>
+        </StackPanel>
+
+        <Grid Margin="165,4,5,8">
+            <Grid.Resources>
+                <Style TargetType="TextBlock">
+                    <Setter Property="Foreground" Value="#555555"/>
+                </Style>
+            </Grid.Resources>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="85"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" FontFamily="Consolas" LineHeight="17">
+                K|<LineBreak/>|D<LineBreak/>K|,R|<LineBreak/>K[P]|<LineBreak/>[P]|D<LineBreak/>N[C]|,N[F]|<LineBreak/>TX|S
+            </TextBlock>
+            <TextBlock Grid.Column="1" LineHeight="17">
+                cuts after K<LineBreak/>cuts before D<LineBreak/>cuts after K and after R<LineBreak/>after K, unless P follows<LineBreak/>before D, unless P comes first<LineBreak/>after N, unless C or F follows<LineBreak/>inside TXS (X: any residue)
+            </TextBlock>
+        </Grid>
+
+        <StackPanel Orientation="Horizontal">
+            <Label Content="Cleavage modification" Width="160"/>
+            <ComboBox ItemsSource="{Binding CleavageModifications}" SelectedItem="{Binding CleavageModification}" Width="260" Height="22"
+                      ToolTip="What the protease leaves on the residue where it cuts, as CNBr does on M. Leave empty for none."/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal">
+            <Label Content="PSI-MS accession" Width="160"/>
+            <TextBox Text="{Binding PsiMsAccession, UpdateSourceTrigger=PropertyChanged}" Width="260" Height="22" VerticalContentAlignment="Center"
+                     ToolTip="Written to mzIdentML, example: MS:1001313 for trypsin"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal">
+            <Label Content="PSI-MS name" Width="160"/>
+            <TextBox Text="{Binding PsiMsName, UpdateSourceTrigger=PropertyChanged}" Width="260" Height="22" VerticalContentAlignment="Center"
+                     ToolTip="Written to mzIdentML, example: Trypsin"/>
+        </StackPanel>
+
+        <TextBlock Text="{Binding ValidationMessage}" Foreground="DarkRed" TextWrapping="Wrap" Margin="5,8,5,0" MinHeight="34"/>
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+            <Button Content="Save protease" FontSize="13" Margin="5" Width="120" Command="{Binding SaveCommand}" IsEnabled="{Binding CanSave}"/>
+            <Button Content="Cancel" FontSize="13" Margin="5" Width="100" Command="{Binding CancelCommand}"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

@@ -67,8 +67,7 @@ namespace MetaMorpheusGUI
 
             try
             {                                 
-                File.Delete(customCrosslinkPath);
-                File.WriteAllLines(customCrosslinkPath, customCrosslinkerText);
+                CustomDataFile.ReplaceAllLines(customCrosslinkPath, customCrosslinkerText);
             }
             catch (Exception ex)
             {

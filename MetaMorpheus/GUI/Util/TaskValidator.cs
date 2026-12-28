@@ -2,8 +2,10 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Windows;
+using EngineLayer;
 using TaskLayer;
 using GuiFunctions.Util;
 
@@ -90,11 +92,12 @@ namespace MetaMorpheusGUI
         /// <summary>
         /// Checks, before a run, that a task's digestion settings do not ask for seed peptides the task cannot use (see
         /// <see cref="MetaMorpheusTask.GetSeedDigestionRefusal"/>). Unlike the checks above, this takes the task itself: a task
-        /// loaded from a settings file never passes through a task window.
+        /// loaded from a settings file never passes through a task window. Each spectra file's file-specific digestion is
+        /// checked as well.
         /// </summary>
-        public static bool CheckDigestionSearchMode(MetaMorpheusTask task, string taskName)
+        public static bool CheckDigestionSearchMode(MetaMorpheusTask task, string taskName, IReadOnlyList<string> spectraFilePaths)
         {
-            string refusal = task.GetSeedDigestionRefusal(taskName);
+            string refusal = task.GetSeedDigestionRefusal(taskName, spectraFilePaths);
             if (refusal != null)
             {
                 MessageBox.Show(refusal);
@@ -364,6 +367,24 @@ namespace MetaMorpheusGUI
             if (listOfModsVariable.Count > 1)
             {
                 var dialogResult = MessageBox.Show("More than 1 modification has been selected as variable. Using the GPTMD task to discover modifications is recommended instead. \n\nContinue anyway?", "Multiple Variable Mods Detected", MessageBoxButton.OKCancel);
+                if (dialogResult == MessageBoxResult.Cancel)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Asks before saving a task whose fixed modifications compete for the same residue or terminus, since only one is applied
+        /// </summary>
+        public static bool FixedModCheck(List<(string, string)> listOfModsFixed)
+        {
+            var modsKnown = GlobalVariables.AnalyteType == AnalyteType.Oligo ? GlobalVariables.AllRnaModsKnown : GlobalVariables.AllModsKnown;
+            var conflicts = FixedModificationConflicts.Describe(modsKnown.Where(b => listOfModsFixed.Contains((b.ModificationType, b.IdWithMotif))));
+            if (conflicts.Count > 0)
+            {
+                var dialogResult = MessageBox.Show(string.Join("\n\n", conflicts) + "\n\nContinue anyway?", "Conflicting Fixed Mods Detected", MessageBoxButton.OKCancel);
                 if (dialogResult == MessageBoxResult.Cancel)
                 {
                     return false;

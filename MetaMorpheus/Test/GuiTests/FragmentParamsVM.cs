@@ -457,6 +457,28 @@ public class FragmentParamsVM
         Assert.That(vm.RightSideFragmentIons, Is.True);
     }
 
+    /// <summary>
+    /// The Search window keeps one ion series for a semi- or non-specific search, and the saved terminus follows from it. The
+    /// two were swapped when the window moved to this view model (#2627): a search with both series ticked was saved with
+    /// terminus N instead of C, and a C-terminal one was saved with Both.
+    /// </summary>
+    [Test]
+    [NonParallelizable]
+    [TestCase(FragmentationTerminus.Both, false, true)]
+    [TestCase(FragmentationTerminus.C, false, true)]
+    [TestCase(FragmentationTerminus.N, true, false)]
+    [TestCase(FragmentationTerminus.None, true, false)] // no series ticked
+    public void KeepOneIonSeries_PrefersTheCTerminalSeries(FragmentationTerminus loaded, bool nTerminal, bool cTerminal)
+    {
+        GuiGlobalParamsViewModel.Instance.IsRnaMode = false;
+        var vm = new FragmentationParamsViewModel(new CommonParameters(digestionParams: new DigestionParams(fragmentationTerminus: loaded)), new());
+
+        vm.KeepOneIonSeries();
+
+        Assert.That(vm.LeftSideFragmentIons, Is.EqualTo(nTerminal));
+        Assert.That(vm.RightSideFragmentIons, Is.EqualTo(cTerminal));
+    }
+
     [Test]
     [NonParallelizable]
     public void SettersForTestCoverage()

@@ -434,5 +434,76 @@ namespace Test
 
             Assert.That(File.Exists(path + ".tmp"), Is.False, "a half-written file must not be left behind");
         }
+
+        /// <summary>
+        /// The GUI adds an entry by writing the user's whole file back, so a save that fails partway must
+        /// leave the file as it was. The custom crosslinker and modification windows deleted it first (#2831).
+        /// </summary>
+        [Test]
+        public static void ReplaceAllLines_KeepsTheUsersFileWhenTheSaveIsCutShort()
+        {
+            string path = Path.Combine(_dir, "CustomCrosslinkers.tsv");
+            const string userContent = "header\nthe user's own entry\n";
+            File.WriteAllText(path, userContent);
+
+            // stands in for a disk that fills up after the first line
+            static IEnumerable<string> LinesThatFailPartway()
+            {
+                yield return "header";
+                throw new IOException("There is not enough space on the disk.");
+            }
+
+            Assert.Throws<IOException>(() => CustomDataFile.ReplaceAllLines(path, LinesThatFailPartway()));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(File.Exists(path) ? File.ReadAllText(path) : "(no file)", Is.EqualTo(userContent));
+                Assert.That(Directory.GetFiles(_dir), Has.Length.EqualTo(1), "a half-written file must not be left behind");
+            });
+        }
+
+        [Test]
+        public static void ReplaceAllLines_WritesTheLinesWhetherOrNotTheFileExists()
+        {
+            string path = Path.Combine(_dir, "CustomCrosslinkers.tsv");
+
+            CustomDataFile.ReplaceAllLines(path, new[] { "header", "a longer first entry" });
+            Assert.That(File.ReadAllLines(path), Is.EqualTo(new[] { "header", "a longer first entry" }));
+
+            CustomDataFile.ReplaceAllLines(path, new[] { "header", "entry" });
+            Assert.That(File.ReadAllLines(path), Is.EqualTo(new[] { "header", "entry" }));
+        }
+
+        /// <summary>
+        /// Startup reads every file in Mods\, so the partial file of a save that was killed before its move
+        /// would be read as a second modification file.
+        /// </summary>
+        [Test]
+        public static void Startup_IgnoresThePartialFileOfAKilledSave()
+        {
+            string partialPath = Path.Combine(GlobalVariables.DataDir, "Mods", "CustomModifications.txt.tmp");
+            try
+            {
+                File.WriteAllLines(partialPath, new[]
+                {
+                    "Custom Modifications",
+                    "ID   HalfSavedMod",
+                    "TG   K",
+                    "PP   Anywhere.",
+                    "MT   HalfSaved",
+                    "MM   12.5",
+                    "//",
+                });
+
+                GlobalVariables.SetUpGlobalVariables();
+
+                Assert.That(GlobalVariables.AllModsKnown.Select(m => m.OriginalId), Does.Not.Contain("HalfSavedMod"));
+            }
+            finally
+            {
+                File.Delete(partialPath);
+                GlobalVariables.SetUpGlobalVariables();
+            }
+        }
     }
 }

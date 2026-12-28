@@ -17,6 +17,8 @@ using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -39,13 +41,14 @@ namespace MetaMorpheusGUI
         private readonly ObservableCollection<ModTypeForLoc> LocalizeModTypeForTreeViewObservableCollection = new ObservableCollection<ModTypeForLoc>();
         private readonly ObservableCollection<ModTypeForGrid> ModSelectionGridItems = new ObservableCollection<ModTypeForGrid>();
         private readonly ObservableCollection<SilacInfoForDataGrid> StaticSilacLabelsObservableCollection = new ObservableCollection<SilacInfoForDataGrid>();
-        private bool AutomaticallyAskAndOrUpdateParametersBasedOnProtease = true;
+        private bool AutomaticallyAskAndOrUpdateParametersBasedOnProtease = true; // false only while the constructor shows the task's own settings
         private CustomFragmentationWindow CustomFragmentationWindow;
         private MassDifferenceAcceptorSelectionViewModel _massDifferenceAcceptorViewModel;
         private FragmentationParamsViewModel _fragmentationParamsViewModel;
         private RnaTerminalCapsViewModel _rnaTerminalCapsViewModel;
         private string _defaultMultiplexType = "TMT10";
         private DeconHostViewModel DeconHostViewModel;
+        private bool _loadedSemiSpecificClassicOrModern; // read on load: a save that stops half way has already changed TheTask's SearchType
 
         internal SearchTask TheTask { get; private set; }
 
@@ -288,6 +291,7 @@ namespace MetaMorpheusGUI
             {
                 ProteaseComboBox.SelectedItem = task.CommonParameters.DigestionParams.DigestionAgent;
             }
+            _loadedSemiSpecificClassicOrModern = TaskWindowSearchMode.IsSemiSpecificClassicOrModern(task);
             ClassicSearchRadioButton.IsChecked = task.SearchParameters.SearchType == SearchType.Classic;
             ModernSearchRadioButton.IsChecked = task.SearchParameters.SearchType == SearchType.Modern;
             
@@ -300,6 +304,7 @@ namespace MetaMorpheusGUI
             CheckBoxNoQuant.IsChecked = !task.SearchParameters.DoLabelFreeQuantification;
             CheckBoxLFQ.IsChecked = task.SearchParameters.DoLabelFreeQuantification;
             CheckBoxUseSharedPeptidesForQuant.IsChecked = task.SearchParameters.UseSharedPeptidesForLFQ;
+            CheckBoxQuantifyUnaveragedSpectra.IsChecked = task.SearchParameters.QuantifyUnaveragedSpectra;
             CheckBoxMultiplex.IsChecked = task.SearchParameters.DoMultiplexQuantification;
             MultiplexComboBox.SelectedItem = task.SearchParameters.MultiplexModId ?? _defaultMultiplexType;
             PeakFindingToleranceTextBox.Text = task.SearchParameters.QuantifyPpmTol.ToString(CultureInfo.InvariantCulture);
@@ -376,7 +381,11 @@ namespace MetaMorpheusGUI
             WriteContaminantCheckBox.IsChecked = task.SearchParameters.WriteContaminants;
             WriteIndividualResultsCheckBox.IsChecked = task.SearchParameters.WriteIndividualFiles;
             WriteSpectralLibraryCheckBox.IsChecked = task.SearchParameters.WriteSpectralLibrary;
+            SpectralLibraryFormatComboBox.SelectedValue = task.SearchParameters.SpectralLibraryFormat;
+            SpectralLibraryRetentionTimeComboBox.SelectedValue = task.SearchParameters.SpectralLibraryRetentionTime;
             UpdateSpectralLibraryCheckBox.IsChecked = task.SearchParameters.UpdateSpectralLibrary;
+            UsePredictedSpectraCheckBox.IsChecked = task.SearchParameters.UsePredictedSpectraForSpectralAngle;
+            ShowPredictionWeightsState();
             CompressIndividualResultsCheckBox.IsChecked = task.SearchParameters.CompressIndividualFiles;
             IncludeMotifInModNamesCheckBox.IsChecked = task.SearchParameters.IncludeModMotifInMzid;
             WriteTargetDecoyFastaCheckBox.IsChecked = task.SearchParameters.WriteTargetDecoyFasta;
@@ -560,7 +569,7 @@ namespace MetaMorpheusGUI
                     protease.Name, maxMissedCleavages, minPeptideLengthValue, maxPeptideLengthValue, maxModificationIsoformsValue,
                     maxModsForPeptides: maxModsForPeptideValue,
                     initiatorMethionineBehavior: initiatorMethionineBehavior,
-                    searchMode: (searchModeType, fragmentationTerminus),
+                    searchMode: (TaskWindowSearchMode.ForSearchTypeChoice(searchModeType, _loadedSemiSpecificClassicOrModern, protease), fragmentationTerminus),
                     generateUnlabeledProteinsForSilac: CheckBoxQuantifyUnlabeledForSilac.IsChecked.Value,
                     respectCleavageBlockingModifications: CheckBoxRespectCleavageBlockingModifications.IsChecked.Value,
                     respectCleavagePromotingModifications: CheckBoxRespectCleavagePromotingModifications.IsChecked.Value);
@@ -598,6 +607,11 @@ namespace MetaMorpheusGUI
             foreach (var heh in FixedModTypeForTreeViewObservableCollection)
             {
                 listOfModsFixed.AddRange(heh.Children.Where(b => b.Use).Select(b => (b.Parent.DisplayName, b.ModName)));
+            }
+
+            if (!TaskValidator.FixedModCheck(listOfModsFixed))
+            {
+                return;
             }
 
             if (!TaskValidator.VariableModCheck(listOfModsVariable))
@@ -720,6 +734,7 @@ namespace MetaMorpheusGUI
             TheTask.SearchParameters.NoOneHitWonders = CheckBoxNoOneHitWonders.IsChecked.Value;
             TheTask.SearchParameters.DoLabelFreeQuantification = !CheckBoxNoQuant.IsChecked.Value;
             TheTask.SearchParameters.UseSharedPeptidesForLFQ = CheckBoxUseSharedPeptidesForQuant.IsChecked.Value;
+            TheTask.SearchParameters.QuantifyUnaveragedSpectra = CheckBoxQuantifyUnaveragedSpectra.IsChecked.Value;
             TheTask.SearchParameters.DoMultiplexQuantification = CheckBoxMultiplex.IsChecked.Value;
             TheTask.SearchParameters.MultiplexModId = (string)MultiplexComboBox.SelectedItem;
             TheTask.SearchParameters.Normalize = CheckBoxNormalize.IsChecked.Value;
@@ -735,7 +750,10 @@ namespace MetaMorpheusGUI
             TheTask.SearchParameters.WriteContaminants = WriteContaminantCheckBox.IsChecked.Value;
             TheTask.SearchParameters.WriteIndividualFiles = WriteIndividualResultsCheckBox.IsChecked.Value;
             TheTask.SearchParameters.WriteSpectralLibrary = WriteSpectralLibraryCheckBox.IsChecked.Value;
+            TheTask.SearchParameters.SpectralLibraryFormat = (SpectralLibraryFormat)SpectralLibraryFormatComboBox.SelectedValue;
+            TheTask.SearchParameters.SpectralLibraryRetentionTime = (SpectralLibraryRetentionTime)SpectralLibraryRetentionTimeComboBox.SelectedValue;
             TheTask.SearchParameters.UpdateSpectralLibrary = UpdateSpectralLibraryCheckBox.IsChecked.Value;
+            TheTask.SearchParameters.UsePredictedSpectraForSpectralAngle = UsePredictedSpectraCheckBox.IsChecked.Value;
             TheTask.SearchParameters.CompressIndividualFiles = CompressIndividualResultsCheckBox.IsChecked.Value;
             TheTask.SearchParameters.IncludeModMotifInMzid = IncludeMotifInModNamesCheckBox.IsChecked.Value;
             TheTask.SearchParameters.WriteDigestionProductCountFile = WriteDigestCountCheckBox.IsChecked.Value;
@@ -904,6 +922,11 @@ namespace MetaMorpheusGUI
 
         private void NonSpecificUsingNonSpecific(object sender, RoutedEventArgs e)
         {
+            if (!AutomaticallyAskAndOrUpdateParametersBasedOnProtease)
+            {
+                return; // opening a task: show its own settings, not this search type's defaults
+            }
+
             if (NonSpecificSearchRadioButton.IsChecked.Value)
             {
                 ProteaseComboBox.SelectedItem = ProteaseDictionary.Dictionary["non-specific"];
@@ -1026,6 +1049,14 @@ namespace MetaMorpheusGUI
                     default:
                         break;
                 }
+
+                if (TaskWindowCleavagePromoting.RecommendTickingTheBox((DigestionAgent)ProteaseComboBox.SelectedItem,
+                        CheckBoxRespectCleavagePromotingModifications.IsChecked == true,
+                        TaskWindowSearchMode.ForSearchTypeChoice(GetSearchModeType(), _loadedSemiSpecificClassicOrModern, (DigestionAgent)ProteaseComboBox.SelectedItem)) // the mode Save writes
+                    && UpdateGUISettings.UseOGlycoproteaseRecommendedSettings())
+                {
+                    CheckBoxRespectCleavagePromotingModifications.IsChecked = true;
+                }
             }
         }
 
@@ -1058,7 +1089,8 @@ namespace MetaMorpheusGUI
                 }
             }
 
-            if (!ClassicSearchRadioButton.IsChecked.Value && MaxPeptideLengthTextBox.Text.Length != 0)
+            if (AutomaticallyAskAndOrUpdateParametersBasedOnProtease // not while opening a task, whose own MaxFragmentSize is shown
+                && !ClassicSearchRadioButton.IsChecked.Value && MaxPeptideLengthTextBox.Text.Length != 0)
             {
                 //trim maxFragmentMass to reduce index size ( reduces index size on disc and makes reading/writing faster)
                 int maxLength = Convert.ToInt32(MaxPeptideLengthTextBox.Text);
@@ -1071,6 +1103,11 @@ namespace MetaMorpheusGUI
 
         private void SemiSpecificUpdate(object sender, RoutedEventArgs e)
         {
+            if (!AutomaticallyAskAndOrUpdateParametersBasedOnProtease)
+            {
+                return; // opening a task: show its own settings, not this search type's defaults
+            }
+
             _fragmentationParamsViewModel.GenerateComplementaryIons = SemiSpecificSearchRadioButton.IsChecked.Value;
             if (SemiSpecificSearchRadioButton.IsChecked.Value)
             {
@@ -1223,7 +1260,7 @@ namespace MetaMorpheusGUI
                 {
                     searchModeType = CleavageSpecificity.None; //prevents an accidental semi attempt of a non-specific protease
 
-                    if (_fragmentationParamsViewModel.LeftSideFragmentIons)
+                    if (_fragmentationParamsViewModel.RightSideFragmentIons)
                     {
                         Protease singleC = ProteaseDictionary.Dictionary["singleC"];
                         ProteaseComboBox.SelectedItem = singleC;
@@ -1239,14 +1276,7 @@ namespace MetaMorpheusGUI
                     MessageBox.Show("Warning: Complementary ions are strongly recommended when using this algorithm.");
                 }
                 //only use N or C termini, not both
-                if (_fragmentationParamsViewModel.LeftSideFragmentIons)
-                {
-                    _fragmentationParamsViewModel.RightSideFragmentIons = false;
-                }
-                else
-                {
-                    _fragmentationParamsViewModel.LeftSideFragmentIons = true;
-                }
+                _fragmentationParamsViewModel.KeepOneIonSeries();
             }
         }
 
@@ -1418,6 +1448,58 @@ namespace MetaMorpheusGUI
             var prefix = GuiGlobalParamsViewModel.Instance.IsRnaMode ? "Rna" : "";
             Toml.WriteFile(TheTask, Path.Combine(GlobalVariables.DataDir, "DefaultParameters", $"{prefix}SearchTaskDefault.toml"), MetaMorpheusTask.tomlConfig);
         }
+        /// <summary>
+        /// Says whether the weights the local model needs are on this computer, and offers the button only when they
+        /// are not. Called when the window opens and after a download, so the line is never stale.
+        /// </summary>
+        private void ShowPredictionWeightsState()
+        {
+            bool ready = LocalModelWeights.Check(out _) == LocalModelWeights.State.Ready;
+            PredictionWeightsStatusTextBlock.Text = ready
+                ? "Model weights are on this computer; angles are predicted here. Only if the model fails do they come from Koina over the internet."
+                : "Model weights are not on this computer. Without them the angles come from Koina over the internet.";
+            DownloadPredictionWeightsButton.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        /// <summary>
+        /// Fetches the weights on a background task, reporting into the line beside the button. Deliberately not a
+        /// separate progress window: the status line is where the user is already looking, and there is no second
+        /// window whose own closing rules could leave it on screen if the download fails.
+        /// </summary>
+        private void DownloadPredictionWeightsButton_Click(object sender, RoutedEventArgs e)
+        {
+            DownloadPredictionWeightsButton.IsEnabled = false;
+            PredictionWeightsStatusTextBlock.Text = "Downloading the model weights...";
+
+            long reportedMegabytes = -1;
+            Task.Run(() => LocalModelWeights.Download((received, total) =>
+            {
+                // Once per megabyte: the download reports every 80 kB, and marshalling each one would be 180 hops
+                // across to the UI thread for a line that cannot show the difference.
+                long megabytes = received / 1_000_000;
+                if (megabytes == reportedMegabytes)
+                {
+                    return;
+                }
+
+                reportedMegabytes = megabytes;
+                Dispatcher.Invoke(() => PredictionWeightsStatusTextBlock.Text =
+                    $"Downloading the model weights... {megabytes} of {total / 1_000_000} MB");
+            })).ContinueWith(task =>
+            {
+                DownloadPredictionWeightsButton.IsEnabled = true;
+                ShowPredictionWeightsState();
+
+                if (task.Exception != null)
+                {
+                    // Said in the window as well as in a box, so the reason is still there after the box is dismissed.
+                    string message = task.Exception.GetBaseException().Message;
+                    PredictionWeightsStatusTextBlock.Text = "The model weights could not be downloaded. " + message;
+                    MessageBox.Show(message, "The model weights could not be downloaded",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+            }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.FromCurrentSynchronizationContext());
+        }
     }
 
     public class DataContextForSearchTaskWindow : INotifyPropertyChanged
@@ -1474,5 +1556,7 @@ namespace MetaMorpheusGUI
         {
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
         }
+
+
     }
 }
