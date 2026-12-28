@@ -151,7 +151,27 @@ namespace MetaMorpheusCommandLine
             // outside a Windows installation SetUpDataDirectory() leaves DataDir at the application
             // folder rather than a per-user one, so the agreement is recorded per extracted copy and
             // every new download, conda environment and container layer starts unagreed.
-            if (AgreeToThermoLicence(settings, GlobalVariables.DataDir, Console.Out))
+            bool setupOnly = AgreeToThermoLicence(settings, GlobalVariables.DataDir, Console.Out);
+
+            // The weights predicted spectral angles need are published separately and are not shipped with
+            // MetaMorpheus, so fetching them is an affirmative step the user takes once, like the licence above.
+            try
+            {
+                setupOnly |= FetchPredictionWeights(settings, Console.Out);
+            }
+            catch (MetaMorpheusException e)
+            {
+                if (settings.Verbosity != CommandLineSettings.VerbosityType.none)
+                {
+                    Console.WriteLine("The prediction weights could not be downloaded:" + Environment.NewLine + e.Message);
+                }
+                errorCode = 2;
+
+                return errorCode;
+            }
+
+            // Both setup steps are done before stopping, so that giving the two flags together does both.
+            if (setupOnly)
             {
                 return errorCode;
             }
@@ -792,6 +812,59 @@ namespace MetaMorpheusCommandLine
         }
 
         /// <summary>
+        /// Carries out --downloadPredictionWeights: fetches the weights unless the right ones are already on this
+        /// computer, and reports whether this was the flag on its own, in which case the caller has no run to continue
+        /// into. Does nothing and reports false when the flag was not given.
+        /// The output writer is a parameter rather than reached for through Console so that this can be exercised
+        /// directly, Run() being private - as for AgreeToThermoLicence below. What happens when the download itself
+        /// goes wrong is LocalModelWeights' own contract, and is tested there over a supplied client.
+        /// </summary>
+        public static bool FetchPredictionWeights(CommandLineSettings settings, TextWriter output)
+        {
+            if (!settings.DownloadPredictionWeights)
+            {
+                return false;
+            }
+
+            bool quiet = settings.Verbosity == CommandLineSettings.VerbosityType.none;
+            if (LocalModelWeights.Check(out _) == LocalModelWeights.State.Ready)
+            {
+                if (!quiet)
+                {
+                    output.WriteLine($"The prediction weights are already here: {LocalModelWeights.FilePath}");
+                }
+            }
+            else
+            {
+                if (!quiet)
+                {
+                    output.WriteLine($"Downloading the prediction weights from https://doi.org/{LocalModelWeights.VersionDoi} "
+                        + $"to {LocalModelWeights.FilePath}");
+                }
+
+                // A failure here throws MetaMorpheusException, which Run() reports like any other settings
+                // problem: nothing has been searched yet, so there is no half-finished output to protect. A run given
+                // alongside the flag is stopped by it, which is the point: better than searching for an hour and
+                // finding at the end that the angles could not be computed.
+                LocalModelWeights.Download();
+
+                if (!quiet)
+                {
+                    output.WriteLine("Done. Searches that turn on predicted spectral angles will use them.");
+                }
+            }
+
+            return HasNothingToRun(settings);
+        }
+
+        /// <summary>
+        /// Whether a setup flag was given on its own, so there is no run to continue into. --test is a run, although its
+        /// task, database and spectra are only filled in later.
+        /// </summary>
+        private static bool HasNothingToRun(CommandLineSettings settings) =>
+            !settings.RunMicroVignette && settings.Tasks.Count + settings.Databases.Count + settings.Spectra.Count == 0;
+
+        /// <summary>
         /// Carries out --acceptThermoLicence: prints the licence, records the agreement, and reports
         /// whether this was the flag on its own, in which case the caller has no run to continue into.
         /// Does nothing and reports false when the flag was not given.
@@ -821,8 +894,7 @@ namespace MetaMorpheusCommandLine
                     + Path.Combine(dataDirectory, @"settings.toml"));
             }
 
-            // On its own the flag is a setup step, so there is no run to continue into.
-            return settings.Tasks.Count + settings.Databases.Count + settings.Spectra.Count == 0;
+            return HasNothingToRun(settings);
         }
 
         /// <summary>
