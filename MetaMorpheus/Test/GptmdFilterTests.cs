@@ -452,6 +452,86 @@ public class GptmdFilterTests
         Assert.That(new GptmdParameters().GetFilterLimitWarnings([NamedMod("Common Biological", "Citrullination on R")]), Is.Empty);
     }
 
+    // With the option on, the pass over the database's modifications judges UniProt's name for one the task tries
+    [TestCase("4-hydroxyproline on P", true, false)]
+    [TestCase("4-hydroxyproline on P", false, true)]
+    [TestCase("4-hydroxyprolin on P", true, true)]
+    [TestCase("Phosphoserine on S", true, true, Description = "a UniProt name, but of nothing this task tries")]
+    public void GptmdFilterLimitWarnings_ADatabaseNameIsReportedOnlyWhereItJudgesNothing(string uniProtName, bool alternativeSites, bool warned)
+    {
+        var parameters = new GptmdParameters { GptmdFilters = [new FlankingIonCoverageFilter()], AddAlternativeSitesForDatabaseMods = alternativeSites };
+        parameters.GptmdFilterModifications["FlankingIonCoverageFilter"] = [("UniProt", uniProtName)];
+
+        var tried = GlobalVariables.AllModsKnown.Where(m => m.ModificationType == "Common Biological" && m.IdWithMotif == "Hydroxylation on P").ToList();
+        Assert.That(tried, Has.Count.EqualTo(1));
+        Assert.That(parameters.GetFilterLimitWarnings(tried), Has.Count.EqualTo(warned ? 1 : 0));
+    }
+
+    // One tab between two modifications, or a comma, runs them together. Neither is dropped in silence: the piece is reported
+    // when the file is read, and again by the limit, which then names nothing the task tries.
+    [TestCase(@"Common Biological\tCitrullination on R\t\tCommon Biological\tHydroxylation on P", 0)]
+    [TestCase(@"Common Biological\tCitrullination on R\tCommon Biological\tHydroxylation on P", 1)]
+    [TestCase(@"Common Biological\tCitrullination on R, Common Biological\tHydroxylation on P", 1)]
+    [TestCase(@"Citrullination on R\t\tCommon Biological\tHydroxylation on P", 1)]
+    public void GptmdFilterModifications_ModificationsRunTogetherInTheTaskFileAreReported(string limit, int unreadable)
+    {
+        string path = Path.Combine(TestContext.CurrentContext.TestDirectory, "GptmdFilterModificationsRunTogether.toml");
+        File.WriteAllText(path, "TaskType = \"Gptmd\"\n[GptmdParameters]\nGptmdFilters = \"FlankingIonCoverageFilter\"\n" +
+            $"[GptmdParameters.GptmdFilterModifications]\nFlankingIonCoverageFilter = \"{limit}\"\n");
+        var warned = new List<string>();
+        EventHandler<StringEventArgs> listen = (_, e) => warned.Add(e.S);
+        MetaMorpheusTask.WarnHandler += listen;
+        GptmdTask task;
+        try
+        {
+            task = Toml.ReadFile<GptmdTask>(path, MetaMorpheusTask.tomlConfig);
+        }
+        finally
+        {
+            MetaMorpheusTask.WarnHandler -= listen;
+            File.Delete(path);
+        }
+
+        Assert.That(warned, Has.Count.EqualTo(unreadable));
+        Assert.That(warned, Has.All.StartsWith("A modification list in the task file cannot be read at \"").And.All.Contains("Citrullination on R"));
+        var warnings = task.GptmdParameters.GetFilterLimitWarnings([NamedMod("Common Biological", "Citrullination on R"), NamedMod("Common Biological", "Hydroxylation on P")]);
+        Assert.That(warnings, Has.Count.EqualTo(unreadable));
+    }
+
+    // The limit has to reach the engine through the task: Flanking limited to one modification lets through sites it rejects when it judges all
+    [Test]
+    public void GptmdTask_AppliesTheFilterLimits()
+    {
+        string[] SitesAdded(params (string, string)[] limitedTo)
+        {
+            var task = new GptmdTask();
+            task.GptmdParameters.GptmdFilters = [new ImprovedScoreFilter(), new FlankingIonCoverageFilter()];
+            task.GptmdParameters.GptmdFilterModifications["FlankingIonCoverageFilter"] = limitedTo.ToList();
+            string outputFolder = Path.Combine(TestContext.CurrentContext.TestDirectory, "GptmdTaskFilterLimits");
+            Directory.CreateDirectory(outputFolder);
+            try
+            {
+                task.RunTask(outputFolder, [new DbForTask(Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\hela_snip_for_unitTest.fasta"), false)],
+                    [Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\TaGe_SA_HeLa_04_subset_longestSeq.mzML")], "test");
+                return UsefulProteomicsDatabases.ProteinDbLoader.LoadProteinXML(Path.Combine(outputFolder, "hela_snip_for_unitTestGPTMD.xml"), true,
+                        UsefulProteomicsDatabases.DecoyType.None, GlobalVariables.AllModsKnown, false, [], out _)
+                    .SelectMany(p => p.OneBasedPossibleLocalizedModifications.SelectMany(site => site.Value.Select(mod => $"{p.Accession} {site.Key} {mod.IdWithMotif}")))
+                    .ToArray();
+            }
+            finally
+            {
+                Directory.Delete(outputFolder, true);
+            }
+        }
+
+        var judgingAll = SitesAdded();
+        var limited = SitesAdded(("Common Artifact", "Deamidation on N"));
+
+        Assert.That(judgingAll, Is.Not.Empty);
+        Assert.That(limited, Is.SupersetOf(judgingAll));
+        Assert.That(limited, Has.Length.GreaterThan(judgingAll.Length));
+    }
+
     [Test]
     public void GptmdFilterLimitWarnings_WithNoFilterTurnedOn_SayNone()
     {

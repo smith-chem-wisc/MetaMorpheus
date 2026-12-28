@@ -30,7 +30,8 @@ namespace EngineLayer
         /// <summary>
         /// Limits a filter to some modifications: the key is the filter's type name, as GptmdFilters writes it, and the
         /// value names the modifications as ListOfModsGptmd does (type, IdWithMotif). A limited filter passes every
-        /// other modification. A filter not named here, or named with no modifications, judges every modification.
+        /// other modification, except one that would be written in place of a better-scoring one the filter rejected.
+        /// A filter not named here, or named with no modifications, judges every modification.
         /// Names are compared ignoring case; GetFilterLimitWarnings says which names change nothing.
         /// </summary>
         public Dictionary<string, List<(string, string)>> GptmdFilterModifications { get; set; } = new();
@@ -48,10 +49,19 @@ namespace EngineLayer
         /// What in GptmdFilterModifications changes nothing, one sentence each: a limit on a filter this task does not turn on,
         /// and a named modification that none of the modifications tried has. Either one is a typo the run would otherwise
         /// pass over in silence, and a mistyped modification leaves its filter judging nothing, as if it were off.
+        /// With AddAlternativeSitesForDatabaseMods, the database's own name for a modification tried (UniProt's
+        /// 4-hydroxyproline on P for Hydroxylation on P) is judged too, so it is not reported.
         /// </summary>
         public List<string> GetFilterLimitWarnings(IEnumerable<Modification> modificationsTried)
         {
-            var tried = modificationsTried.Select(mod => ModificationKey(mod.ModificationType, mod.IdWithMotif)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var modsTried = modificationsTried.ToList();
+            var tried = modsTried.Select(mod => ModificationKey(mod.ModificationType, mod.IdWithMotif)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (AddAlternativeSitesForDatabaseMods)
+            {
+                tried.UnionWith(GlobalVariables.AllModsKnown.Concat(GlobalVariables.AllRnaModsKnown)
+                    .Where(known => modsTried.Any(mod => GptmdEngine.IsSameChemistry(mod, known)))
+                    .Select(known => ModificationKey(known.ModificationType, known.IdWithMotif)));
+            }
             var turnedOn = GptmdFilters.Select(IGptmdFilter.GetFilterTypeName).ToList();
             var warnings = new List<string>();
             foreach (var (filterName, modifications) in GptmdFilterModifications.Where(limit => limit.Value.Count > 0))
@@ -93,9 +103,11 @@ namespace EngineLayer
         {
             private readonly HashSet<string> Modifications = modifications.Select(mod => ModificationKey(mod.Item1, mod.Item2)).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+            public bool Judges(Modification modification) => Modifications.Contains(ModificationKey(modification.ModificationType, modification.IdWithMotif));
+
             public bool Passes(IBioPolymerWithSetMods candidatePeptide, SpectralMatch psm, double newScore, double originalScore,
                 List<MatchedFragmentIon> matchedIons, int peptideOneBasedModSite, int peptideLength, Modification modAttemptingToAdd) =>
-                !Modifications.Contains(ModificationKey(modAttemptingToAdd.ModificationType, modAttemptingToAdd.IdWithMotif))
+                !Judges(modAttemptingToAdd)
                 || filter.Passes(candidatePeptide, psm, newScore, originalScore, matchedIons, peptideOneBasedModSite, peptideLength, modAttemptingToAdd);
         }
     }

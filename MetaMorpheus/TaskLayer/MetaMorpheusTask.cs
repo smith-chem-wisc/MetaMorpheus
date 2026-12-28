@@ -1848,9 +1848,24 @@ namespace TaskLayer
             return value.Split(new string[] { "\t" }, StringSplitOptions.RemoveEmptyEntries).ToList();
         }
 
+        /// <summary>
+        /// A task file's list of modifications: type, one tab, name, and two tabs before the next. A piece that is not a type and a
+        /// name is reported, and kept whole, so that it matches no modification rather than one of those it runs together.
+        /// </summary>
         private static List<(string, string)> GetModsFromString(string value)
         {
-            return value.Split(new string[] { "\t\t" }, StringSplitOptions.RemoveEmptyEntries).Select(b => (b.Split('\t').First(), b.Split('\t').Last())).ToList();
+            var mods = new List<(string, string)>();
+            foreach (string piece in value.Split(new string[] { "\t\t" }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string[] fields = piece.Split('\t', 2);
+                if (fields.Length < 2 || fields.Any(string.IsNullOrWhiteSpace) || fields[1].Contains('\t'))
+                {
+                    Warn($"A modification list in the task file cannot be read at \"{piece.Replace("\t", "\\t")}\", so no modification is used for it. " +
+                        "Write each modification as its type, one tab and its name, with two tabs between modifications.");
+                }
+                mods.Add((fields[0], fields.Length < 2 ? "" : fields[1]));
+            }
+            return mods;
         }
 
         private void SingleEngineHandlerInTask(object sender, SingleEngineFinishedEventArgs e)
