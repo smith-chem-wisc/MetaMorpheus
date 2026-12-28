@@ -39,10 +39,14 @@ namespace EngineLayer
                         continue;
                     }
 
+                    // a still later one that fits only some of these places is used there instead, as its own message says
+                    var takenByLaterOnes = rivals.Skip(j + 1).Select(later => SharedMotif(motif, later.Target.Motif)).Where(shared => shared != null).Distinct().ToList();
+                    string exceptAt = takenByLaterOnes.Count > 0 ? ", except at " + string.Join(" and ", takenByLaterOnes) : "";
+
                     bool anywhere = mod.LocationRestriction == "Anywhere.";
                     string place = anywhere ? motif : $"{motif} ({mod.LocationRestriction.TrimEnd('.')})";
                     string carrier = anywhere ? "residue" : "terminus";
-                    messages.Add($"Fixed modification {Name(mod)} will not be applied to {place}. {Name(winner)} will be used there instead, because a {carrier} can carry only one fixed modification. Remove the one your sample does not have or, if a {carrier} carries both, replace them with one custom modification of their combined mass.");
+                    messages.Add($"Fixed modification {Name(mod)} will not be applied to {place}. {Name(winner)} will be used there instead{exceptAt}, because a {carrier} can carry only one fixed modification. Remove the one your sample does not have or, if a {carrier} carries both, replace them with one custom modification of their combined mass.");
                 }
             }
             return messages;
