@@ -87,7 +87,7 @@ namespace Test
             Assert.That(text, Does.Contain("`AllDiaPeptides.tsv` and `AllDiaProteinGroups.tsv` hold no quantity."));
             Assert.That(text, Does.Contain("**Samples.** No experimental design is read: each of the 2 spectra files is its own sample."));
             Assert.That(text, Does.Contain("**The library.** Predicted by this search from the protein databases."));
-            Assert.That(text, Does.Contain("6 target precursor rows at a q-value of at most 0.01, both in the file and across the files searched together. Contaminants are quantified and written."));
+            Assert.That(text, Does.Contain("6 target precursor rows at a q-value of at most 0.01, both in the file and across the files that share its protease. Contaminants are quantified and written."));
             Assert.That(text, Does.Contain("The fragments are the library's most intense, 12 at most, by the library's intensities as adjusted to that file, from those between m/z 200 and 1800 with at least 3 residues"));
             Assert.That(text, Does.Contain("the most intense peak within the file's fragment tolerance"));
             Assert.That(text, Does.Contain("It is intensity times scans, not time"));

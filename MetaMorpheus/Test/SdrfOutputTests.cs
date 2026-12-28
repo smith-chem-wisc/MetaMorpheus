@@ -116,14 +116,15 @@ namespace Test
                 "Absent metadata is stated with the reserved word, not invented and not omitted.");
 
             // With no design nobody established the replicate or fraction numbers, so the file must not
-            // claim 1 (mzLib #1378 made them nullable for exactly this).
-            foreach (string column in new[]
-                     {
-                         "characteristics[biological replicate]", "comment[technical replicate]",
-                         "comment[fraction identifier]"
-                     })
-                Assert.That(document.Results.Single()[column], Is.EqualTo("not available"),
-                    column + " is unknown without a design, and must say so.");
+            // claim 1 (mzLib #1378 made them nullable for exactly this). SDRF-Proteomics v2.0.0 leaves an unknown
+            // replicate column out and does not allow `not available` in it, so either is right here, depending on the
+            // mzLib version; a number or a blank is not. The fraction identifier is still required.
+            foreach (string column in new[] { "characteristics[biological replicate]", "comment[technical replicate]" })
+                if (document.Header.Contains(column))
+                    Assert.That(document.Results.Single()[column], Is.EqualTo("not available"),
+                        column + " is unknown without a design, and must not claim a number.");
+            Assert.That(document.Results.Single()["comment[fraction identifier]"], Is.EqualTo("not available"),
+                "comment[fraction identifier] is unknown without a design, and must say so.");
 
             Directory.Delete(folder, true);
         }

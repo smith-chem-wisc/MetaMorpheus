@@ -34,6 +34,7 @@ using MassSpectrometry.MzSpectra;
 using PredictionClients.Koina.AbstractClasses;
 using PredictionClients.Koina.Client;
 using PredictionClients.Koina.SupportedModels.FragmentIntensityModels;
+using PredictionClients.LocalModels;
 using PredictionClients.Koina.Util;
 using Readers.SpectralLibrary;
 using ProteinGroup = FlashLFQ.ProteinGroup;
@@ -317,17 +318,21 @@ namespace TaskLayer
         }
 
         /// <summary>
-        /// What the predicted-angle step did, for results.txt. With the flag on, q-values depend on whether
-        /// Koina answered, so two runs of the same data can differ; this is the record that explains why.
+        /// What the predicted-angle step did, for results.txt. With the flag on, q-values depend on which model
+        /// predicted and, for Koina's, on whether it answered, so two runs of the same data can differ; this is the
+        /// record that explains why.
         /// </summary>
         private sealed class PredictionReport
         {
             public string Model;
+            /// <summary>Where the model ran.</summary>
+            public string Source = Koina;
+            public static readonly string Koina = $"at {HTTP.ModelsURL}";
             public int Considered, FromLibrary, Requested, Predicted, Rejected, Scored;
             public string Failure;
 
             public override string ToString() =>
-                $"Predicted spectral angles: model {Model ?? "none called"} at {HTTP.ModelsURL}; "
+                $"Predicted spectral angles: model {Model ?? "none called"} {Source}; "
                 + $"{Considered} spectral matches without an angle, {FromLibrary} spectral library entries available; "
                 + $"{Requested} peptide/charge pairs requested, {Predicted} predicted, {Rejected} rejected by the model"
                 + (Failure == null ? "" : $", request failed ({Failure})")
@@ -391,7 +396,7 @@ namespace TaskLayer
             List<LibrarySpectrum> predictedSpectra;
             try
             {
-                predictedSpectra = (SpectrumPredictor ?? PredictWithProsit)(needsPrediction.Values.ToList());
+                predictedSpectra = (SpectrumPredictor ?? ChoosePredictor())(needsPrediction.Values.ToList());
             }
             catch (Exception e)
             {
@@ -430,6 +435,71 @@ namespace TaskLayer
             _predictionReport.Model = model.ModelName;
             model.Predict(inputs);
             return LibrarySpectraFrom(model);
+        }
+
+        /// <summary>
+        /// The same prediction from the weights on this computer, with no request to anyone: Prosit 2025 40PTM as the
+        /// Smith lab fine-tuned it (<see cref="LocalModelWeights.VersionDoi"/>). Preferred over
+        /// <see cref="PredictWithProsit"/> when the weights are there, because it predicts the modified and
+        /// isobarically labelled peptides Prosit 2020 refuses, and because its answers -- and so the q-values that
+        /// depend on them -- do not vary with whether a web service replied.
+        /// </summary>
+        private List<LibrarySpectrum> PredictLocally(List<FragmentIntensityPredictionInput> inputs)
+        {
+            var model = new Prosit2026MetaMorpheusPTM(LocalModelWeights.FilePath)
+            {
+                ModHandlingMode = Omics.SequenceConversion.SequenceConversionHandlingMode.ReturnNull,
+                FragmentIonMappingMode = FragmentIonMappingMode.MapToInputFullSequence,
+            };
+            _predictionReport.Model = model.ModelName;
+            _predictionReport.Source = $"on this computer, weights https://doi.org/{LocalModelWeights.VersionDoi}";
+            // This model needs the fragmentation type, which Prosit 2020 does not take, and refuses an input without it.
+            // Always HCD, as Koina's is: the warning for a CID search says so.
+            model.Predict(inputs.Select(i => i with { FragmentationType = nameof(DissociationType.HCD) }).ToList());
+            return LibrarySpectraFrom(model);
+        }
+
+        /// <summary>
+        /// Which prediction the search will use: the local weights when they are present and are the ones this build
+        /// is pinned to, otherwise Koina. Koina also stands in when the local model throws: Torch's native library does
+        /// not load on every platform, and one peptide's modification can fail the conversion to library spectra.
+        /// Said in results.txt either way, since the two give different angles.
+        /// </summary>
+        private Func<List<FragmentIntensityPredictionInput>, List<LibrarySpectrum>> ChoosePredictor()
+        {
+            var state = LocalModelWeights.Check(out string problem);
+            if (state == LocalModelWeights.State.Ready)
+            {
+                string newer = LocalModelWeights.NewerVersionOnZenodo();
+                if (newer != null)
+                {
+                    Warn($"A newer version of the prediction weights is published ({newer}); this build is pinned to "
+                        + $"https://doi.org/{LocalModelWeights.VersionDoi} and will keep using it.");
+                }
+                return inputs =>
+                {
+                    try
+                    {
+                        return PredictLocally(inputs);
+                    }
+                    catch (Exception e)
+                    {
+                        Exception cause = e.GetBaseException();
+                        string failure = $"the local model failed ({cause.GetType().Name}: {cause.Message.Trim()}).";
+                        Warn($"Predicted spectral angles will come from Koina rather than the local model: {failure}");
+                        Parameters.SearchTaskResults.AddTaskSummaryText($"The local prediction weights were not used: {failure}");
+                        _predictionReport.Source = PredictionReport.Koina;
+                        return PredictWithProsit(inputs);
+                    }
+                };
+            }
+
+            string fetch = " Run MetaMorpheus once with --downloadPredictionWeights to fetch them; they are kept per user, "
+                + "so every later version that uses the same weights finds them.";
+            Warn($"Predicted spectral angles will come from Koina rather than the local model. {problem}{fetch}");
+            Parameters.SearchTaskResults.AddTaskSummaryText(
+                $"The local prediction weights were not used: {problem}");
+            return PredictWithProsit;
         }
 
         /// <summary>
@@ -2037,7 +2107,7 @@ namespace TaskLayer
                 throw;
             }
         }
-        private void UpdateSpectralLibrary()
+        internal void UpdateSpectralLibrary()
         {
             try
             {
@@ -2050,6 +2120,13 @@ namespace TaskLayer
                     includeAmbiguousMods: false,
                     includeHighQValuePsms: false);
 
+                // An .msl library is updated as .msl, with its retention times on the iRT scale (PostSearchAnalysisTaskMsl.cs)
+                if (SingleMslLibraryPath() is string mslLibrary)
+                {
+                    if (UpdateMslLibrary(mslLibrary, peptidesForSpectralLibrary.ToList()) is string updatedMslLibrary)
+                        SearchNextWith(updatedMslLibrary);
+                    return;
+                }
 
             //group psms by peptide and charge, then write highest scoring PSM to dictionary
             //a psm whose candidates differ in mass has no one precursor m/z to store (see SpectralMatch.ToLibrarySpectrum)
@@ -2098,16 +2175,21 @@ namespace TaskLayer
                 }
 
                 string updatedSpectralLibrary = UpdateSpectralLibrary(updatedLibrarySpectra, Parameters.OutputFolder);
-
-                Parameters.SearchTaskResults.NewDatabases = new List<DbForTask> { new DbForTask(updatedSpectralLibrary, false) };
-
-                DbForTask originalFastaDb = Parameters.DatabaseFilenameList.Where(p => p.IsSpectralLibrary == false && p.IsContaminant == false).First();
-                Parameters.SearchTaskResults.NewDatabases.Add(originalFastaDb);
+                SearchNextWith(updatedSpectralLibrary);
             }
             catch (Exception e)
             {
                 EngineCrashed("UpdateSpectralLibrary", e);
             }
+        }
+
+        /// <summary>A later task searches the updated library, with the search's protein database.</summary>
+        private void SearchNextWith(string updatedSpectralLibrary)
+        {
+            Parameters.SearchTaskResults.NewDatabases = new List<DbForTask> { new DbForTask(updatedSpectralLibrary, false) };
+
+            DbForTask originalFastaDb = Parameters.DatabaseFilenameList.Where(p => p.IsSpectralLibrary == false && p.IsContaminant == false).First();
+            Parameters.SearchTaskResults.NewDatabases.Add(originalFastaDb);
         }
 
         //for those spectra matching the same peptide/protein with same charge, save the one with highest score
