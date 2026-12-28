@@ -237,7 +237,7 @@ namespace TaskLayer
                 "**Samples.** No experimental design is read: " + (f.Files == 1 ? "the one spectra file is its own sample." : $"each of the {Count(f.Files, "spectra file")} is its own sample."),
                 "**The library.** " + (f.Library == null ? "Predicted by this search from the protein databases." : $"`{f.Library}`, given to the search.") +
                 " `results.txt` describes it, its decoys included. Decoys are not quantified.",
-                $"**What was quantified.** {Count(f.Precursors.Count, "target precursor row")} at a q-value of at most {f.Threshold}, both in the file and across the files searched together." +
+                $"**What was quantified.** {Count(f.Precursors.Count, "target precursor row")} at a q-value of at most {f.Threshold}, both in the file and across the files that share its protease." +
                 (f.ContaminantsWritten ? " Contaminants are quantified and written." : " Contaminants are left out."),
 
                 // DiaLibrarySearchEngine.ScoreCandidates chooses the fragments and reads the traces; mzLib's FragmentQuantity.Area

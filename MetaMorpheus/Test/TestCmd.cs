@@ -42,6 +42,9 @@ namespace Test
         public static void PerTestTearDown()
         {
             GlobalVariables.GlobalSettings = GlobalSettingsBeforeTest;
+            LocalModelWeights.FolderForTests = null;
+            LocalModelWeights.PublishedForTests = null;
+            LocalModelWeights.HandlerForTests = null;
 
             if (Directory.Exists(ScratchDataDirectory))
             {
@@ -2279,6 +2282,197 @@ namespace Test
             Assert.That(Program.Main(args), Is.EqualTo(5), "the design just written is not overwritten");
 
             Assert.That(Program.Main(new[] { "--sdrfSinglePlex", "only" }), Is.EqualTo(2));
+        }
+
+        #endregion
+
+        #region --downloadPredictionWeights
+
+        /// <summary>
+        /// Without the flag this must do nothing: like the licence above it sits on the path of every command line
+        /// invocation, and it must not reach the network or stop a run.
+        /// </summary>
+        [Test]
+        public static void TestFetchPredictionWeightsIsANoOpWithoutTheFlag()
+        {
+            LocalModelWeights.FolderForTests = ScratchDataDirectory;
+            var settings = new CommandLineSettings { DownloadPredictionWeights = false };
+            var output = new StringWriter();
+
+            bool nothingToRun = Program.FetchPredictionWeights(settings, output);
+
+            Assert.That(nothingToRun, Is.False, "a run without the flag must not be stopped");
+            Assert.That(output.ToString(), Is.Empty);
+            Assert.That(Directory.GetFileSystemEntries(ScratchDataDirectory), Is.Empty);
+        }
+
+        /// <summary>
+        /// Both setup flags at once, in either order, as when setting up a container: both steps are done. The licence
+        /// step used to stop the program first, with exit code 0 and no weights.
+        /// </summary>
+        [TestCase("--acceptThermoLicence", "--downloadPredictionWeights")]
+        [TestCase("--downloadPredictionWeights", "--acceptThermoLicence")]
+        [NonParallelizable]
+        public static void TestDownloadPredictionWeightsWithTheLicenceFlagDoesBothThroughMain(string first, string second)
+        {
+            string settingsPath = Path.Combine(GlobalVariables.DataDir, @"settings.toml");
+            string settingsBackup = File.Exists(settingsPath) ? File.ReadAllText(settingsPath) : null;
+            LocalModelWeights.FolderForTests = ScratchDataDirectory;
+            LocalModelWeights.HandlerForTests = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.OK, LocalModelWeightsTests.Publish(64));
+
+            try
+            {
+                Assert.That(Program.Main(new[] { first, second }), Is.EqualTo(0));
+
+                Assert.That(File.Exists(LocalModelWeights.FilePath), Is.True);
+                Assert.That(Toml.ReadFile<GlobalSettings>(settingsPath).UserHasAgreedToThermoRawFileReaderLicence, Is.True);
+            }
+            finally
+            {
+                if (settingsBackup == null)
+                    File.Delete(settingsPath);
+                else
+                    File.WriteAllText(settingsPath, settingsBackup);
+            }
+        }
+
+        /// <summary>
+        /// --test is a run, though its task, database and spectra are only filled in later, so neither setup flag may
+        /// stop before it.
+        /// </summary>
+        [Test]
+        public static void TestSetupFlagsContinueIntoTheTestRun()
+        {
+            GlobalVariables.GlobalSettings = new GlobalSettings { UserHasAgreedToThermoRawFileReaderLicence = true };
+            LocalModelWeights.FolderForTests = ScratchDataDirectory;
+            LocalModelWeights.HandlerForTests = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.OK, LocalModelWeightsTests.Publish(64));
+            var settings = new CommandLineSettings
+            {
+                DownloadPredictionWeights = true,
+                AcceptThermoLicence = true,
+                RunMicroVignette = true,
+                OutputFolder = ScratchDataDirectory
+            };
+            settings.ValidateCommandLineSettings();
+
+            Assert.That(Program.AgreeToThermoLicence(settings, ScratchDataDirectory, new StringWriter()), Is.False);
+            Assert.That(Program.FetchPredictionWeights(settings, new StringWriter()), Is.False);
+        }
+
+        /// <summary>-g writes the default tomls and stops, so the download is refused rather than silently dropped.</summary>
+        [Test]
+        public static void TestDownloadPredictionWeightsCannotBeGivenWithGenerateDefaultTomls()
+        {
+            var settings = new CommandLineSettings
+            {
+                DownloadPredictionWeights = true,
+                GenerateDefaultTomls = true,
+                OutputFolder = ScratchDataDirectory
+            };
+
+            var thrown = Assert.Throws<MetaMorpheusException>(() => settings.ValidateCommandLineSettings());
+
+            Assert.That(thrown.Message, Does.Contain("-g").And.Contain("--downloadPredictionWeights"));
+        }
+
+        /// <summary>
+        /// Through the real entry point: the flag on its own fetches the weights and succeeds, and given again it
+        /// finds them and asks Zenodo for nothing.
+        /// </summary>
+        [Test]
+        [NonParallelizable]
+        public static void TestDownloadPredictionWeightsFetchesOnceThroughMain()
+        {
+            LocalModelWeights.FolderForTests = ScratchDataDirectory;
+            var zenodo = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.OK, LocalModelWeightsTests.Publish(64));
+            LocalModelWeights.HandlerForTests = zenodo;
+
+            Assert.That(Program.Main(new[] { "--downloadPredictionWeights" }), Is.EqualTo(0));
+            Assert.That(File.Exists(LocalModelWeights.FilePath), Is.True);
+
+            Assert.That(Program.Main(new[] { "--downloadPredictionWeights" }), Is.EqualTo(0));
+            Assert.That(zenodo.Requests, Is.EqualTo(1), "weights already here are not fetched again");
+        }
+
+        /// <summary>
+        /// A download that fails is reported and stops with an error code, rather than ending the program on an
+        /// unhandled exception.
+        /// </summary>
+        [Test]
+        [NonParallelizable]
+        public static void TestDownloadPredictionWeightsFailureIsAnErrorCodeNotACrash()
+        {
+            LocalModelWeights.FolderForTests = ScratchDataDirectory;
+            LocalModelWeights.HandlerForTests = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.Forbidden, Array.Empty<byte>());
+
+            Assert.That(Program.Main(new[] { "--downloadPredictionWeights" }), Is.EqualTo(2));
+        }
+
+        /// <summary>Alongside a run the weights are fetched and the run goes on.</summary>
+        [Test]
+        public static void TestDownloadPredictionWeightsContinuesIntoARunWhenOneWasGiven()
+        {
+            LocalModelWeights.FolderForTests = ScratchDataDirectory;
+            LocalModelWeights.HandlerForTests = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.OK, LocalModelWeightsTests.Publish(64));
+            var settings = new CommandLineSettings
+            {
+                DownloadPredictionWeights = true,
+                Verbosity = CommandLineSettings.VerbosityType.none,
+                _tasks = new[] { Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\Task1-SearchTaskconfig.toml") },
+                _databases = new[] { Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\gapdh.fasta") },
+                _spectra = new[] { Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\SpectralLibrarySearch\SmallCalibratible_Yeast.mzML") },
+                OutputFolder = ScratchDataDirectory
+            };
+            settings.ValidateCommandLineSettings();
+            var output = new StringWriter();
+
+            Assert.That(Program.FetchPredictionWeights(settings, output), Is.False, "there is a run to continue into");
+            Assert.That(File.Exists(LocalModelWeights.FilePath), Is.True);
+            Assert.That(output.ToString(), Is.Empty, "verbosity none");
+        }
+
+        /// <summary>
+        /// The flag is a setup step on its own, so the settings validation must not hold it to the requirements of a
+        /// run - exactly as --acceptThermoLicence is not.
+        /// </summary>
+        [Test]
+        public static void TestDownloadPredictionWeightsOnItsOwnIsNotHeldToARunsRequirements()
+        {
+            var settings = new CommandLineSettings { DownloadPredictionWeights = true };
+
+            Assert.DoesNotThrow(() => settings.ValidateCommandLineSettings());
+        }
+
+        /// <summary>
+        /// Given with a read-only audit it is work, and the audit says so rather than silently dropping it.
+        /// </summary>
+        [Test]
+        public static void TestDownloadPredictionWeightsCannotBeGivenWithAnAudit()
+        {
+            var settings = new CommandLineSettings
+            {
+                DownloadPredictionWeights = true,
+                AuditSdrf = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\gapdh.fasta")
+            };
+
+            var thrown = Assert.Throws<MetaMorpheusException>(() => settings.ValidateCommandLineSettings());
+
+            Assert.That(thrown.Message, Does.Contain("--downloadPredictionWeights"));
+        }
+
+        /// <summary>The same for --sdrfDesign, which also runs on its own.</summary>
+        [Test]
+        public static void TestDownloadPredictionWeightsCannotBeGivenWithAnSdrfDesign()
+        {
+            var settings = new CommandLineSettings
+            {
+                DownloadPredictionWeights = true,
+                SdrfDesign = Path.Combine(TestContext.CurrentContext.TestDirectory, @"TestData\gapdh.fasta")
+            };
+
+            var thrown = Assert.Throws<MetaMorpheusException>(() => settings.ValidateCommandLineSettings());
+
+            Assert.That(thrown.Message, Does.Contain("--downloadPredictionWeights"));
         }
 
         #endregion
