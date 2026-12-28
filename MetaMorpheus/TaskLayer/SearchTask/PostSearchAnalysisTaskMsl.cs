@@ -192,7 +192,7 @@ namespace TaskLayer
                         return null;
                 }
 
-                report.DissociationTypesSet = SetDissociationTypes(entries, before, best);
+                report.DissociationTypesSet = LabelSearchSpectra(entries, before, best);
                 MslLibrary.Save(outputPath, entries);
                 FinishedWritingFile(outputPath, new List<string> { Parameters.SearchTaskId });
                 Parameters.SearchTaskResults.AddTaskSummaryText(report.Describe(outputPath));
@@ -428,10 +428,11 @@ namespace TaskLayer
 
         /// <summary>
         /// Gives each spectrum this search added or replaced the dissociation type of its raw file, which
-        /// <see cref="MslLibrary.UpdateAndSave"/> leaves unknown; a spectrum the library kept keeps its own. A spectrum
-        /// is this search's when the library had none for its precursor, or had a different one. Returns how many.
+        /// <see cref="MslLibrary.UpdateAndSave"/> leaves unknown, and its proteins when the library names none for it, as a new
+        /// library has them; a spectrum the library kept keeps its own. A spectrum is this search's when the library had none
+        /// for its precursor, or had a different one. Returns how many were given a type, not counting Unknown.
         /// </summary>
-        private int SetDissociationTypes(List<MslLibraryEntry> entries, Dictionary<(string, int), MslLibraryEntry> before,
+        private int LabelSearchSpectra(List<MslLibraryEntry> entries, Dictionary<(string, int), MslLibraryEntry> before,
             Dictionary<(string, int), SpectralMatch> best)
         {
             int set = 0;
@@ -442,8 +443,11 @@ namespace TaskLayer
                     continue;
                 if (before.TryGetValue(key, out var original) && SameFragments(entry, original))
                     continue;
+                if (string.IsNullOrEmpty(entry.ProteinAccession))
+                    entry.ProteinAccession = ProteinAccessionsOf(psm);
                 entry.DissociationType = DissociationTypeOf(psm.FullFilePath);
-                set++;
+                if (entry.DissociationType != DissociationType.Unknown)
+                    set++;
             }
             return set;
         }
@@ -470,6 +474,10 @@ namespace TaskLayer
                 ? DissociationType.Unknown
                 : parameters.DissociationType;
         }
+
+        /// <summary>The proteins of a match, as an <c>.msl</c> library names them.</summary>
+        private static string ProteinAccessionsOf(SpectralMatch psm) => string.Join('|', psm.BestMatchingBioPolymersWithSetMods
+            .Select(h => h.SpecificBioPolymer.Parent.Accession).Distinct());
 
         /// <summary>What the <c>.msl</c> update did, for results.txt.</summary>
         private sealed class MslUpdateReport

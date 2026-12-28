@@ -578,7 +578,7 @@ namespace Test
         }
 
         [Test]
-        public void AFileSearchedWithAutodetect_GivesItsSpectraNoDissociationType()
+        public void AFileSearchedWithAutodetect_GivesItsSpectraNoDissociationType_AndResultsTxtCountsNone()
         {
             var task = TaskUpdating(WriteLibrary(), sequences => sequences.Select(PredictedIrt).ToArray());
             task.FileSpecificParameters = new List<(string, CommonParameters)>
@@ -591,6 +591,30 @@ namespace Test
             using var library = MslLibrary.Load(Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single());
             var replaced = library.GetAllEntries().Single(e => e.FullSequence == Peptides[0].Sequence && !e.IsDecoy);
             Assert.That(replaced.DissociationType, Is.EqualTo(DissociationType.Unknown), "Autodetect decides per scan, and a PSM does not record it");
+            Assert.That(task.Parameters.SearchTaskResults.ToString(), Does.Contain("; 0 given their file's dissociation type"));
+        }
+
+        [Test]
+        public void TheSearchsSpectra_NameTheirProteins_WhereTheLibraryNamesNone()
+        {
+            string path = WriteLibrary();
+            List<MslLibraryEntry> given;
+            using (var library = MslLibrary.Load(path))
+                given = library.GetAllEntries().ToList();
+            given.Single(e => e.FullSequence == Peptides[0].Sequence).ProteinAccession = "the library's";
+            MslLibrary.Save(path, given);
+            var task = TaskUpdating(path, sequences => sequences.Select(PredictedIrt).ToArray());
+
+            task.UpdateSpectralLibrary();
+
+            using var updated = MslLibrary.Load(Directory.GetFiles(_folder, "updateSpectralLibrary_*").Single());
+            var proteins = updated.GetAllEntries().ToDictionary(e => e.FullSequence, e => e.ProteinAccession);
+            Assert.That(proteins[Peptides[0].Sequence], Is.EqualTo("the library's"), "replaced, and already named");
+            Assert.That(proteins[Peptides[1].Sequence], Is.Empty, "the library's own spectrum was kept");
+            foreach (var (sequence, _) in Peptides.Skip(2))
+                Assert.That(proteins[sequence], Is.EqualTo("accession"), sequence);
+            Assert.That(task.Parameters.SearchTaskResults.ToString(),
+                Does.Contain($"; {Peptides.Count} given their file's dissociation type"), "all but the kept spectrum, and the one in the void");
         }
 
         /// <summary>Every time in the library is iRT, or there is none: never run minutes, as the .msp update would have written.</summary>

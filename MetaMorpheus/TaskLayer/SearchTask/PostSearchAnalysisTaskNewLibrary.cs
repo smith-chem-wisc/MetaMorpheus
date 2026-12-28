@@ -61,8 +61,7 @@ namespace TaskLayer
                         entry.RtStatus = timed.RtStatus;
                         entry.RtStruckByPrediction = timed.RtStruckByPrediction;
                     }
-                    entry.ProteinAccession = string.Join('|', best[i].BestMatchingBioPolymersWithSetMods
-                        .Select(h => h.SpecificBioPolymer.Parent.Accession).Distinct());
+                    entry.ProteinAccession = ProteinAccessionsOf(best[i]);
                     return entry;
                 }).ToList();
                 string path = Path.Combine(Parameters.OutputFolder, name + ".msl");
