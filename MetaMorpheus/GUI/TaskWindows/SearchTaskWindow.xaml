@@ -692,7 +692,20 @@
                                     </TextBlock.Style>
                                 </TextBlock>
                             </StackPanel>
-                            <CheckBox x:Name="UpdateSpectralLibraryCheckBox" Content="Update spectral library" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}" />
+                            <CheckBox x:Name="UpdateSpectralLibraryCheckBox" Content="Update spectral library" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}"
+                                      ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
+                                <CheckBox.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="600">
+                                        Updates the spectral library given with this search's spectra, written to the output folder.
+                                        <LineBreak/>
+                                        <LineBreak/>
+                                        An .msl library is written as .msl, with this search's retention times converted to the library's own iRT scale through Prosit 2025 predictions from Koina (a library with times in minutes is given no times, and one with decoys, as DIA searches use, is left as it is; network required; without it, the spectra are still updated and results.txt says so).
+                                        <LineBreak/>
+                                        <LineBreak/>
+                                        Do not update an .msl library twice with the same raw files: it does not record them, and their times would confirm themselves.
+                                    </TextBlock>
+                                </CheckBox.ToolTip>
+                            </CheckBox>
                             <CheckBox x:Name="UsePredictedSpectraCheckBox" Content="Fill missing spectral angles with predicted spectra" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}">
                                 <CheckBox.ToolTip>
                                     <TextBlock>
