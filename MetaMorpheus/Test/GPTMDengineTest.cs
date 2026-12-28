@@ -1286,6 +1286,7 @@ namespace Test
         [TestCase("Multiplex Label", "TMT10 on K", "Phosphorylation on S", false)]
         [TestCase("Multiplex Label", "TMT10 on K", "Hydroxylation on K", false, Description = "leaves the amine free, so the tag is still there")]
         [TestCase("Multiplex Label", "iTRAQ-4plex on K", "Hydroxylation on K", false)]
+        [TestCase("Common Fixed", "Carbamidomethyl on C", "Oxidation on C", true, Description = "oxidized instead of alkylated: only a tag is still there")]
         public static void GptmdSearchAllowsAModificationInPlaceOfAFixedOne(string fixedType, string fixedId, string gptmdId, bool allowed)
         {
             Modification fixedMod = GlobalVariables.AllModsKnown.First(m => m.ModificationType == fixedType && m.IdWithMotif == fixedId);
