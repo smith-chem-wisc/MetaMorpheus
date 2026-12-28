@@ -2696,6 +2696,13 @@ namespace TaskLayer
                 var indexResults = (IndexingResults)secondIndexEngine.Run();
                 secondFragmentIndex = indexResults.FragmentIndex;
 
+                // As in GenerateIndexes: built after a cancellation it is empty, and must not be cached. The first index beside it
+                // is whole, so the folder stays; the params file just written is never read, and the next build overwrites it.
+                if (GlobalVariables.StopLoops)
+                {
+                    return;
+                }
+
                 Status("Writing fragment index...", new List<string> { taskId });
                 var fragmentIndexFile = Path.Combine(pathToFolderWithIndices, SecondFragmentIndexFileName);
                 WriteFragmentIndex(secondFragmentIndex, fragmentIndexFile);

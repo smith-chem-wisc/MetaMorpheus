@@ -90,6 +90,9 @@ namespace EngineLayer.Indexing
             // RunSpecific puts equal-mass peptides in database order. A cache written before it did holds them in an order
             // set by the thread count that built it, so this line keeps such a cache from being read back as a match.
             sb.AppendLine("Equal-mass peptides: database order");
+            // GenerateIndexes and GenerateSecondIndexes do not cache an index built after a cancellation. Before they checked, an
+            // empty or partial one was cached; this line keeps it from being read back as the whole database.
+            sb.AppendLine("Index of a cancelled run: not cached");
 
             sb.AppendLine("protease: " + CommonParameters.DigestionParams.DigestionAgent);
             if (CommonParameters.DigestionParams is DigestionParams digestionParams)
