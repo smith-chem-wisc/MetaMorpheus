@@ -600,10 +600,7 @@ namespace EngineLayer.FdrAnalysis
             if (searchType != "standard")
                 return null;
 
-            // Get predictor name from the first file's parameters
-            var predictorName = fileSpecificParameters.FirstOrDefault().fileSpecificParameters?.RTPredictorName;
-
-            return predictorName switch
+            return GetRequestedRTPredictorName(fileSpecificParameters) switch
             {
                 RTPredictorNames.Chronologer => GetChronologer(),
                 RTPredictorNames.ChronologerPtm => GetChronologerPtm(),
@@ -615,12 +612,19 @@ namespace EngineLayer.FdrAnalysis
         }
 
         /// <summary>
+        /// The retention-time predictor the search asked for: the first file's, because PEP trains one model for all files.
+        /// Null when there is no first file or it has no parameters.
+        /// </summary>
+        internal static string GetRequestedRTPredictorName(List<(string fileName, CommonParameters fileSpecificParameters)> fileSpecificParameters)
+            => fileSpecificParameters.FirstOrDefault().fileSpecificParameters?.RTPredictorName;
+
+        /// <summary>
         /// Whether PEP predicts retention times with ChronologerPtm: only when the search names it. Every other predictor,
         /// the published Chronologer included, is calibrated as before and never meets the steepness model.
         /// </summary>
         private static bool PredictsWithChronologerPtm(string searchType, List<(string fileName, CommonParameters fileSpecificParameters)> fileSpecificParameters) =>
             searchType == "standard"
-            && fileSpecificParameters.FirstOrDefault().fileSpecificParameters?.RTPredictorName == RTPredictorNames.ChronologerPtm;
+            && GetRequestedRTPredictorName(fileSpecificParameters) == RTPredictorNames.ChronologerPtm;
 
         private static bool _alreadyWarnedAboutChronologer = false;
 
