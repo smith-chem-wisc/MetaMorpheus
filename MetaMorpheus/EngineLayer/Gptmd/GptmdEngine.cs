@@ -346,15 +346,36 @@ namespace EngineLayer.Gptmd
         /// </summary>
         private Modification FixedModificationReplacedBy(Modification mod, IBioPolymerWithSetMods peptide, int zeroBasedResidue)
         {
-            int position = mod.LocationRestriction switch
+            int position = TerminusOf(mod) switch
             {
-                // the terminal spellings mzLib's DigestionProduct places on the terminus
-                "5'-terminal." or "Oligo 5'-terminal." or "N-terminal." or "Peptide N-terminal." when zeroBasedResidue == 0 => 1,
-                "3'-terminal." or "Oligo 3'-terminal." or "C-terminal." or "Peptide C-terminal." when zeroBasedResidue == peptide.Length - 1 => peptide.Length + 2,
+                Terminus.Start when zeroBasedResidue == 0 => 1,
+                Terminus.End when zeroBasedResidue == peptide.Length - 1 => peptide.Length + 2,
                 _ => zeroBasedResidue + 2
             };
             return peptide.AllModsOneIsNterminus.TryGetValue(position, out var there) && FixedModifications.Contains(there) ? there : null;
         }
+
+        /// <summary>
+        /// Whether the search could put this modification where that fixed one is, on some peptide: both on the same
+        /// terminus, or both on a residue, with targets one residue can satisfy. The search before GPTMD must allow the
+        /// mass of each such replacement, or <see cref="GetModsReplacingFixedOnes"/> never sees its spectra.
+        /// </summary>
+        public static bool CanReplaceFixedModification(Modification mod, Modification fixedMod)
+        {
+            char target = mod.Target.ToString().First(char.IsUpper);
+            char fixedTarget = fixedMod.Target.ToString().First(char.IsUpper);
+            return TerminusOf(mod) == TerminusOf(fixedMod) && (target == fixedTarget || target == 'X' || fixedTarget == 'X');
+        }
+
+        private enum Terminus { None, Start, End }
+
+        /// <summary>The terminus mzLib's DigestionProduct places a modification on, by its location's spelling.</summary>
+        private static Terminus TerminusOf(Modification mod) => mod.LocationRestriction switch
+        {
+            "5'-terminal." or "Oligo 5'-terminal." or "N-terminal." or "Peptide N-terminal." => Terminus.Start,
+            "3'-terminal." or "Oligo 3'-terminal." or "C-terminal." or "Peptide C-terminal." => Terminus.End,
+            _ => Terminus.None
+        };
 
         /// <summary>
         /// The GPTMD modifications whose mass the precursor supports in place of a fixed modification the peptide
@@ -569,6 +590,9 @@ namespace EngineLayer.Gptmd
                     yield return Mod;
                 // Motifs are compared by reference, so this is reached only when the peptide already carries this very modification: a variable
                 // one that is also in the GPTMD list. The precursor then matches the peptide as it is, and this is what gets its site written.
+                // The reference comparison is mzLib's: ModificationMotif does not override Equals, and TryGetMotif makes a new one each call.
+                // Were it given value equality, this would fire for every modification that merely shares a motif, and GPTMD would write more
+                // sites. AVariableModificationAlsoInTheGptmdListIsWritten keeps this branch from being removed; it does not test that case.
                 foreach (var modOnPsm in peptideWithSetModifications.AllModsOneIsNterminus.Values.Where(b => b.ValidModification == true))
                     if (modOnPsm.Target.Equals(Mod.Target))
                     {

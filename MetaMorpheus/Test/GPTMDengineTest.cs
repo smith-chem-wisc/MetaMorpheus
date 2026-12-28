@@ -1268,6 +1268,33 @@ namespace Test
             return psm;
         }
 
+        /// <summary>
+        /// The search before GPTMD allows the mass of a GPTMD modification in place of a fixed one, wherever GPTMD would
+        /// put it there. Without it no such spectrum reached GPTMD, and a TMT search could find no acetyl-lysine or
+        /// N-terminal acetylation. Modifications loaded from the modification files never share a motif object.
+        /// </summary>
+        [Test]
+        [TestCase("Multiplex Label", "TMT10 on K", "Acetylation on K", true)]
+        [TestCase("Multiplex Label", "TMT10 on X", "Acetylation on X", true)]
+        [TestCase("Multiplex Label", "TMT10 on X", "Ammonia loss on C", true, Description = "the N-terminus, whatever its residue")]
+        [TestCase("Common Fixed", "Carbamidomethyl on C", "Dehydroalanine on C", true)]
+        [TestCase("Common Fixed", "Carbamidomethyl on C", "Ammonia loss on C", false, Description = "sits on the N-terminus, beside it")]
+        [TestCase("Multiplex Label", "TMT10 on X", "Acetylation on K", false, Description = "a residue, not the N-terminus")]
+        [TestCase("Multiplex Label", "TMT10 on K", "Phosphorylation on S", false)]
+        public static void GptmdSearchAllowsAModificationInPlaceOfAFixedOne(string fixedType, string fixedId, string gptmdId, bool allowed)
+        {
+            Modification fixedMod = GlobalVariables.AllModsKnown.First(m => m.ModificationType == fixedType && m.IdWithMotif == fixedId);
+            Modification gptmdMod = GlobalVariables.AllModsKnown.First(m => m.IdWithMotif == gptmdId && m.ModificationType != "Common Fixed");
+
+            var shifts = GptmdTask.GetAcceptableMassShifts(new List<Modification> { fixedMod }, new List<Modification>(),
+                new List<Modification> { gptmdMod }, new List<Tuple<double, double>>()).ToList();
+
+            var expected = new List<double> { 0, gptmdMod.MonoisotopicMass.Value };
+            if (allowed)
+                expected.Add(gptmdMod.MonoisotopicMass.Value - fixedMod.MonoisotopicMass.Value);
+            Assert.That(shifts, Is.EqualTo(expected.OrderBy(m => m)).Within(1e-6));
+        }
+
         private sealed class RecordingGptmdFilter : IGptmdFilter
         {
             public List<int> Sites { get; } = new();
