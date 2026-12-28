@@ -111,4 +111,39 @@ public class DiaSpectralMatchesTests
         Assert.That(decoy.IsDecoy);
         Assert.That(decoy.BestMatchingBioPolymersWithSetMods.Single().SpecificBioPolymer.Parent, Is.Not.SameAs(protein));
     }
+
+    /// <summary>
+    /// A peptide a protein holds more than once is placed wherever the search's digestion makes it: after a cut, at the
+    /// protein's start, or after the initiator methionine where that is cleaved. Where the digestion makes it at no place, it is
+    /// placed at the first. Glu-C cuts after E, so GLSDAEKE is made at a start after E.
+    /// </summary>
+    [TestCase("AEGLSDAEKEGLSDAEKE", new[] { 3, 11 }, TestName = "MadeAtBoth")]
+    [TestCase("AKGLSDAEKEGLSDAEKE", new[] { 11 }, TestName = "TheFirstIsInsideALongerPeptide")]
+    [TestCase("AEGLSDAEKKGLSDAEKEGLSDAEKE", new[] { 19 }, TestName = "TheFirstDoesNotEndAtACut")]
+    [TestCase("MGLSDAEKEGLSDAEKE", new[] { 2, 10 }, TestName = "AfterTheInitiatorMethionine")]
+    [TestCase("AKGLSDAEKEKGLSDAEKE", new[] { 3 }, TestName = "MadeAtNeither")]
+    public void ARepeatedPeptideIsPlacedWhereTheDigestionMakesIt(string protein, int[] starts)
+    {
+        const string peptide = "GLSDAEKE";
+        var entry = Entry();
+        entry.FullSequence = entry.BaseSequence = peptide;
+
+        var placed = AtApex(entry: entry, database: [new Protein(protein, "P1")]).BestMatchingBioPolymersWithSetMods.Select(h => h.SpecificBioPolymer).ToList();
+
+        Assert.That(placed.Select(p => p.OneBasedStartResidue), Is.EquivalentTo(starts));
+        Assert.That(placed.Select(p => p.OneBasedEndResidue - p.OneBasedStartResidue + 1), Is.All.EqualTo(peptide.Length));
+    }
+
+    /// <summary>Only the modifications the search does not fix count as variable, as in the search task's table.</summary>
+    [Test]
+    public void AFixedModificationIsNotCountedAsVariable()
+    {
+        var entry = Entry();
+        entry.BaseSequence = "GCSMAEK";
+        entry.FullSequence = "GC[Common Fixed:Carbamidomethyl on C]SM[Common Variable:Oxidation on M]AEK";
+
+        var peptide = (PeptideWithSetModifications)AtApex(entry: entry).BestMatchingBioPolymersWithSetMods.Single().SpecificBioPolymer;
+
+        Assert.That((peptide.NumMods, peptide.NumFixedMods, peptide.NumVariableMods, peptide.Description), Is.EqualTo((2, 1, 1, "full")));
+    }
 }

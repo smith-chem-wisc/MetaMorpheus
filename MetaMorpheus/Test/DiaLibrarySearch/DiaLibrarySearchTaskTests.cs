@@ -696,6 +696,95 @@ public class DiaLibrarySearchTaskTests
     }
 
     /// <summary>
+    /// A peptide passes over all the runs, and its best precursor can fail in its own: a run of a few peptides passes none
+    /// alone, its lowest q-value being one over its targets (here about 120, at a threshold of 1 in 200). AllDiaPeptides.psmtsv
+    /// lists those peptides as AllDiaPeptides.tsv does, each with the ions of its apex scan.
+    /// </summary>
+    [Test]
+    public void APeptideWhoseBestPrecursorFailsInItsOwnRunIsInBothPeptideTables()
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(_directory, "smallrun")).FullName;
+        var proteins = Proteins(600);
+        var entries = PredictFrom(proteins, new CannedProsit(), out _);
+        bool InSmall(MslLibraryEntry e) => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 20) == 0;
+        var large = SyntheticDiaRun.Plant(entries, e => !e.IsDecoy && !InSmall(e), noisePeaksPerScan: 1500, withMs1: true);
+        var small = SyntheticDiaRun.Plant(entries, InSmall, seed: 43, noisePeaksPerScan: 1500, withMs1: true);
+
+        string output = SearchRuns(folder, "search", new CannedProsit(), WriteProteins(folder, proteins), [WriteRun(folder, "large", large), WriteRun(folder, "small", small)],
+            commonParameters: new CommonParameters(filterThreshold: 0.005));
+
+        var (precursors, _) = SearchTablesHoldTheDiaTablesRows(output);
+        Assert.That(precursors.Count(r => r.FileNameWithoutExtension == "small"), Is.Zero, "the small run passes nothing alone");
+        var fromSmall = SpectrumMatchTsvReader.ReadPsmTsv(Path.Combine(output, "AllDiaPeptides.psmtsv"), out _).Where(r => r.FileNameWithoutExtension == "small").ToList();
+        Assert.That(fromSmall, Is.Not.Empty);
+        Assert.That(fromSmall.Count(r => r.MatchedIons.Count > 0), Is.GreaterThan(fromSmall.Count / 2));
+    }
+
+    /// <summary>Two runs saved under one name in two folders each keep their own apex scans, for the precursors and for the peptides.</summary>
+    [Test]
+    public void TwoRunsOfOneFileNameKeepTheirOwnApexScans()
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(_directory, "onename")).FullName;
+        var proteins = Proteins(150);
+        var entries = PredictFrom(proteins, new CannedProsit(), out _);
+        string Run(string day, int bucket, int seed) => WriteRun(Path.Combine(folder, day), "sample",
+            SyntheticDiaRun.Plant(entries, e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, bucket) != 0, seed: seed, noisePeaksPerScan: 1500, withMs1: true));
+
+        string output = SearchRuns(folder, "search", new CannedProsit(), WriteProteins(folder, proteins), [Run("day1", 4, 42), Run("day2", 3, 43)]);
+
+        var (precursors, table) = SearchTablesHoldTheDiaTablesRows(output);
+        Assert.That(table.Results.GroupBy(r => (r.FullSequence, r.PrecursorCharge, r.Label)).Count(g => g.Select(r => r.ApexScanNumber).Distinct().Count() > 1), Is.GreaterThan(0),
+            "some precursors pass in both runs, at different scans");
+        var peptides = SpectrumMatchTsvReader.ReadPsmTsv(Path.Combine(output, "AllDiaPeptides.psmtsv"), out _);
+        var seen = precursors.Select(r => (r.FullSequence, r.PrecursorCharge, r.Ms2ScanNumber, r.Score)).ToHashSet();
+        var keys = precursors.Select(r => (r.FullSequence, r.PrecursorCharge, r.Score)).ToHashSet();
+        Assert.That(peptides.Where(p => keys.Contains((p.FullSequence, p.PrecursorCharge, p.Score))).Select(p => (p.FullSequence, p.PrecursorCharge, p.Ms2ScanNumber, p.Score)),
+            Is.Not.Empty.And.All.Matches<(string, int, int, double)>(seen.Contains), "a peptide's scan is its best precursor's");
+    }
+
+    /// <summary>
+    /// With WriteContaminants off, a target that a contaminant shares is still a target (label T), so the tables in the search
+    /// task's format list it, as the DIA tables do. One whose proteins are all contaminants is in neither.
+    /// </summary>
+    [Test]
+    public void ATargetSharedWithAContaminantIsListedWithContaminantsOff()
+    {
+        static bool Shared(MslLibraryEntry e) => SyntheticDiaRun.Bucket(e, 5) == 0;
+        static bool Contaminant(MslLibraryEntry e) => SyntheticDiaRun.Bucket(e, 5) == 1;
+        var (mzml, library, run) = WriteInputs("sharedcontaminants", noisePeaksPerScan: 1500, accessions: true, edit: entries =>
+        {
+            foreach (var entry in entries.Where(e => !e.IsDecoy && Shared(e)))
+                entry.ProteinAccession += "|CON" + entry.ProteinAccession;
+        });
+        string folder = Path.GetDirectoryName(mzml)!;
+        var targets = run.Library.Where(e => !e.IsDecoy).ToList();
+        // Each database names its own of a shared entry's two proteins
+        foreach (var entry in targets.Where(Shared))
+            entry.ProteinAccession = entry.ProteinAccession.Split('|')[1];
+        string contaminants = WriteFasta(Path.Combine(folder, "contaminants.fasta"), targets.Where(e => Shared(e) || Contaminant(e)));
+        foreach (var entry in targets.Where(Shared))
+            entry.ProteinAccession = entry.ProteinAccession["CON".Length..];
+        string fasta = WriteFasta(Path.Combine(folder, "proteins.fasta"), targets.Where(e => !Contaminant(e)));
+        string output = Directory.CreateDirectory(Path.Combine(folder, "output", "Task1")).FullName;
+
+        new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { WriteContaminants = false }) { CommonParameters = new CommonParameters(listOfModsFixed: new List<(string, string)>()) }
+            .RunTask(output, [new DbForTask(library, false), new DbForTask(fasta, false), new DbForTask(contaminants, true)], [mzml], "Task1");
+
+        var precursorTable = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
+        precursorTable.LoadResults();
+        var peptideTable = new DiaPeptideFile(Path.Combine(output, "AllDiaPeptides.tsv"));
+        peptideTable.LoadResults();
+        var shared = targets.Where(Shared).Select(e => e.FullSequence).ToHashSet();
+        var contaminantOnly = targets.Where(Contaminant).Select(e => e.FullSequence).ToHashSet();
+        Assert.That(precursorTable.Results.Count(r => shared.Contains(r.FullSequence)), Is.GreaterThan(0));
+        Assert.That(precursorTable.Results.Count(r => contaminantOnly.Contains(r.FullSequence)), Is.Zero);
+        Assert.That(SpectrumMatchTsvReader.ReadPsmTsv(Path.Combine(output, "AllDiaPrecursors.psmtsv"), out _).Select(r => (r.FullSequence, r.PrecursorCharge, r.Ms2ScanNumber)),
+            Is.EquivalentTo(precursorTable.Results.Select(r => (r.FullSequence, r.PrecursorCharge, r.ApexScanNumber))));
+        Assert.That(SpectrumMatchTsvReader.ReadPsmTsv(Path.Combine(output, "AllDiaPeptides.psmtsv"), out _).Select(r => r.FullSequence),
+            Is.EquivalentTo(peptideTable.Results.Select(r => r.FullSequence)));
+    }
+
+    /// <summary>
     /// With DoParsimony off the task infers no protein groups: it writes no AllDiaProteinGroups.tsv and no protein-group
     /// line in results.txt. The protein databases still load, so contaminants keep their C labels, and the precursor and
     /// peptide tables are the same as with it on.

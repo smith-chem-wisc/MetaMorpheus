@@ -6,6 +6,7 @@ using Chemistry;
 using MassSpectrometry;
 using MassSpectrometry.MzSpectra;
 using MzLibUtil;
+using Omics;
 using Omics.Digestion;
 using Omics.Fragmentation;
 using Omics.SpectralMatch.MslSpectralLibrary;
@@ -27,8 +28,8 @@ public static class DiaSpectralMatches
 {
     /// <summary>
     /// A match at its apex scan, on the proteins its library entry names: the database's protein of that accession where it
-    /// holds the sequence, otherwise (a decoy, or a library made from another database) a protein of that accession that is
-    /// the peptide alone, with no name, gene or organism.
+    /// holds the sequence, at each place the digestion makes it; otherwise (a decoy, or a library made from another database) a
+    /// protein of that accession that is the peptide alone, with no name, gene or organism.
     /// </summary>
     /// <param name="apex">The match's apex MS2 scan (<see cref="DiaPrecursorMatch.ApexScanNumber"/>).</param>
     /// <param name="fragmentTolerancePpm">The tolerance the run was searched with.</param>
@@ -44,7 +45,7 @@ public static class DiaSpectralMatches
         var scan = new Ms2ScanWithSpecificMass(apex, precursorMz, match.Charge, fullFilePath, commonParameters, Array.Empty<IsotopicEnvelope>());
         var library = entry.ToLibrarySpectrum();
         var ions = IonsIn(apex.MassSpectrum, library.MatchedFragmentIons, entry.BaseSequence.Length, fragmentTolerancePpm);
-        var peptides = (entry.ProteinAccession ?? "").Split('|').Select(accession => Place(entry, accession, commonParameters.DigestionParams, database)).ToList();
+        var peptides = (entry.ProteinAccession ?? "").Split('|').SelectMany(accession => Place(entry, accession, commonParameters, database)).ToList();
 
         // A spectral match keeps no hypothesis scored at or below 0, and a DIA score can be there: built at 1, then given its own
         var spectralMatch = new PeptideSpectralMatch(peptides[0], 0, 1, match.PrecursorIndex, scan, commonParameters, ions);
@@ -57,16 +58,33 @@ public static class DiaSpectralMatches
         return spectralMatch;
     }
 
-    private static PeptideWithSetModifications Place(MslLibraryEntry entry, string accession, IDigestionParams digestionParams, IReadOnlyDictionary<string, Protein> database)
+    private static IEnumerable<PeptideWithSetModifications> Place(MslLibraryEntry entry, string accession, CommonParameters commonParameters, IReadOnlyDictionary<string, Protein> database)
     {
-        int start = !entry.IsDecoy && database.TryGetValue(accession, out var protein) ? protein.BaseSequence.IndexOf(entry.BaseSequence, StringComparison.Ordinal) : -1;
-        protein = start >= 0 ? database[accession] : new Protein(entry.BaseSequence, accession, isDecoy: entry.IsDecoy, isEntrapment: entry.IsEntrapment);
-        start = Math.Max(start, 0);
+        var digestionParams = commonParameters.DigestionParams;
         int length = entry.BaseSequence.Length;
-        return new PeptideWithSetModifications(entry.FullSequence, GlobalVariables.AllModsKnownDictionary, digestionParams: digestionParams, p: protein,
-            oneBasedStartResidueInProtein: start + 1, oneBasedEndResidueInProtein: start + length,
-            missedCleavages: digestionParams.DigestionAgent.GetDigestionSiteIndices(entry.BaseSequence).Count(site => site > 0 && site < length),
-            cleavageSpecificity: CleavageSpecificity.Full);
+        var starts = !entry.IsDecoy && database.TryGetValue(accession, out var protein) ? StartsIn(protein, entry.BaseSequence, digestionParams) : [];
+        protein = starts.Count > 0 ? database[accession] : new Protein(entry.BaseSequence, accession, isDecoy: entry.IsDecoy, isEntrapment: entry.IsEntrapment);
+        int fixedMods = IBioPolymerWithSetMods.GetModificationDictionaryFromFullSequence(entry.FullSequence, GlobalVariables.AllModsKnownDictionary).Values
+            .Count(mod => commonParameters.ListOfModsFixed.Contains((mod.ModificationType, mod.IdWithMotif)));
+        int missedCleavages = digestionParams.DigestionAgent.GetDigestionSiteIndices(entry.BaseSequence).Count(site => site > 0 && site < length);
+        return starts.DefaultIfEmpty(1).Select(start => new PeptideWithSetModifications(entry.FullSequence, GlobalVariables.AllModsKnownDictionary, fixedMods, digestionParams, protein,
+            start, start + length - 1, missedCleavages, CleavageSpecificity.Full, "full"));
+    }
+
+    /// <summary>
+    /// The one-based residues a peptide starts at in a protein: every place the search's digestion makes it, or, where it makes
+    /// it at none, the first place the sequence is found. Empty when the protein does not hold it.
+    /// </summary>
+    private static List<int> StartsIn(Protein protein, string sequence, IDigestionParams digestionParams)
+    {
+        var starts = new List<int>();
+        for (int i = protein.BaseSequence.IndexOf(sequence, StringComparison.Ordinal); i >= 0; i = protein.BaseSequence.IndexOf(sequence, i + 1, StringComparison.Ordinal))
+            starts.Add(i + 1);
+        if (starts.Count < 2)
+            return starts;
+        bool retainMethionine = (digestionParams as DigestionParams)?.InitiatorMethionineBehavior == InitiatorMethionineBehavior.Retain;
+        var made = starts.Where(start => digestionParams.SpecificDigestionAgent.GetCleavageSpecificity(protein, start, start + sequence.Length - 1, retainMethionine) >= digestionParams.SearchModeType).ToList();
+        return made.Count > 0 ? made : starts.Take(1).ToList();
     }
 
     /// <summary>
