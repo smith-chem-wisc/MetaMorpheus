@@ -263,6 +263,39 @@ public class DiaLibrarySearchTaskTests
     }
 
     /// <summary>
+    /// The task gives the reader its own thread setting. A setting of 0, which the reader refuses, stops the task while it
+    /// loads the run; were the setting not passed, the run would load and a later step would refuse it.
+    /// </summary>
+    [Test]
+    public void TheTaskLoadsARunOnItsOwnThreadSetting()
+    {
+        var (mzml, library, _) = WriteInputs("threadSetting");
+        string output = Path.Combine(_directory, "threadSettingOut");
+        Directory.CreateDirectory(output);
+        var task = new DiaLibrarySearchTask { CommonParameters = new CommonParameters(maxThreadsToUsePerFile: 0) };
+
+        var refused = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            task.RunTask(output, [new DbForTask(library, false)], [mzml], "Task1"));
+
+        Assert.That(refused.StackTrace, Does.Contain(nameof(MsDataFile.LoadAllStaticData)));
+    }
+
+    /// <summary>Every scan of a run is the same on one thread and on many.</summary>
+    [Test]
+    public void DiaScansAreTheSameOnAnyNumberOfThreads()
+    {
+        var (mzml, _, _) = WriteInputs("threads", noisePeaksPerScan: 200);
+
+        var one = DiaLibrarySearchTask.LoadScans(mzml, 1);
+        var many = DiaLibrarySearchTask.LoadScans(mzml, 8);
+
+        static object[] Describe(MsDataScan s) => [s.OneBasedScanNumber, s.OneBasedPrecursorScanNumber, s.MsnOrder, s.RetentionTime, s.IsolationMz, s.IsolationWidth, s.NativeId];
+        Assert.That(many.Select(Describe), Is.EqualTo(one.Select(Describe)));
+        Assert.That(many.Select(s => s.MassSpectrum.XArray), Is.EqualTo(one.Select(s => s.MassSpectrum.XArray)));
+        Assert.That(many.Select(s => s.MassSpectrum.YArray), Is.EqualTo(one.Select(s => s.MassSpectrum.YArray)));
+    }
+
+    /// <summary>
     /// The task searches a run against a library with no FASTA, end to end, and results.txt carries the headline PXReprise
     /// reads: the target precursors at q &lt;= 0.01, per run and in total. Most planted targets are found and few others.
     /// </summary>
