@@ -1670,6 +1670,13 @@ namespace Test
             var isIntra = CrosslinkSpectralMatch.IsIntraCsm(csm);
             Assert.That(isIntra == true);
             csm.ResolveProteinPosAmbiguitiesForXl();
+
+            // Both identical-sequence proteins survive on alpha and beta (#1783)
+            Assert.That(csm.BestMatchingBioPolymersWithSetMods.Select(p => p.SpecificBioPolymer.Parent.Accession).ToHashSet(),
+                Is.EquivalentTo(new[] { "BSA", "BSA2" }));
+            Assert.That(csm.BetaPeptide.BestMatchingBioPolymersWithSetMods.Select(p => p.SpecificBioPolymer.Parent.Accession).ToHashSet(),
+                Is.EquivalentTo(new[] { "BSA", "BSA2" }));
+
             Assert.That(csm.XlProteinPos == 455 && csm.BetaPeptide.XlProteinPos == 211);
 
             // test parent scan (CID)
