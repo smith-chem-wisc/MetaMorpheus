@@ -108,8 +108,9 @@ public class DatabaseLoadingEngine(
             }
             else
             {
-                dbBioPolymers = LoadProteinDb(db.FilePath, searchTarget, decoyType, localizeableModificationTypes, db.IsContaminant, out Dictionary<string, Modification> unknownModifications, out int emptyProteinEntriesForThisDb, commonParameters, db.DecoyIdentifier);
+                dbBioPolymers = LoadProteinDb(db.FilePath, searchTarget, decoyType, localizeableModificationTypes, db.IsContaminant, out Dictionary<string, Modification> unknownModifications, out int emptyProteinEntriesForThisDb, out var dbErrors, commonParameters, db.DecoyIdentifier);
                 emptyEntries += emptyProteinEntriesForThisDb;
+                errors.AddRange(dbErrors);
             }
 
             foreach (var bioPol in dbBioPolymers)
@@ -132,6 +133,11 @@ public class DatabaseLoadingEngine(
         else if (emptyEntries > 0)
         {
             errors.Add("Warning: " + emptyEntries + $" empty {GlobalVariables.AnalyteType.GetBioPolymerLabel()} entries ignored");
+        }
+
+        if (errors.Any(e => e.StartsWith(ProteinDbLoader.UnrecognizedResidueWarningPrefix)))
+        {
+            errors.Add(UnrecognizedResidueHint);
         }
 
         identities.GetAwaiter().GetResult();
@@ -180,10 +186,23 @@ public class DatabaseLoadingEngine(
         return rnaList.Where(p => p.BaseSequence.Length > 0);
     }
 
+    public static string UnrecognizedResidueHint =>
+        "If any of these characters stands for a non-standard amino acid, define it under Settings > Create new amino acid, "
+        + $"or in {Path.Combine(GlobalVariables.DataDir, "CustomAminoAcids", "CustomAminoAcids.txt")}, and run again. "
+        + $"Custom amino acids cannot use {string.Join(" ", GlobalVariables.InvalidAminoAcids)}.";
+
     public static IEnumerable<Protein> LoadProteinDb(string fileName, bool generateTargets, DecoyType decoyType, List<string> localizeableModificationTypes, bool isContaminant, out Dictionary<string, Modification> um,
             out int emptyEntriesCount, CommonParameters commonParameters, string? decoyIdentifier = null)
     {
+        return LoadProteinDb(fileName, generateTargets, decoyType, localizeableModificationTypes, isContaminant, out um, out emptyEntriesCount, out _, commonParameters, decoyIdentifier);
+    }
+
+    /// <param name="errors">Warnings from the loader that the user should see. Currently only replaced residues.</param>
+    public static IEnumerable<Protein> LoadProteinDb(string fileName, bool generateTargets, DecoyType decoyType, List<string> localizeableModificationTypes, bool isContaminant, out Dictionary<string, Modification> um,
+            out int emptyEntriesCount, out List<string> errors, CommonParameters commonParameters, string? decoyIdentifier = null)
+    {
         decoyIdentifier ??= GlobalVariables.DecoyIdentifier;
+        List<string> loaderErrors;
         List<Protein> proteinList;
 
         string theExtension = Path.GetExtension(fileName).ToLowerInvariant();
@@ -193,7 +212,7 @@ public class DatabaseLoadingEngine(
         if (theExtension.Equals(".fasta") || theExtension.Equals(".fa"))
         {
             um = null;
-            proteinList = ProteinDbLoader.LoadProteinFasta(fileName, generateTargets, decoyType, isContaminant, out var dbErrors,
+            proteinList = ProteinDbLoader.LoadProteinFasta(fileName, generateTargets, decoyType, isContaminant, out loaderErrors,
                 ProteinDbLoader.UniprotAccessionRegex, ProteinDbLoader.UniprotFullNameRegex, ProteinDbLoader.UniprotFullNameRegex, ProteinDbLoader.UniprotGeneNameRegex,
                 ProteinDbLoader.UniprotOrganismRegex, commonParameters.MaxThreadsToUsePerFile);
         }
@@ -202,8 +221,9 @@ public class DatabaseLoadingEngine(
             List<string> modTypesToExclude = GlobalVariables.AllModTypesKnown.Where(b => !localizeableModificationTypes.Contains(b)).ToList();
             GlobalVariables.AddMods(ProteinDbLoader.GetPtmListFromProteinXml(fileName), true, false);
             //proteinList = ProteinDbLoader.LoadProteinXML(fileName, generateTargets, decoyType, GlobalVariables.AllModsKnown, isContaminant, modTypesToExclude, out um, commonParameters.MaxThreadsToUsePerFile, commonParameters.MaxHeterozygousVariants, commonParameters.MinVariantDepth, addTruncations: commonParameters.AddTruncations, decoyIdentifier: decoyIdentifier);
-            proteinList = ProteinDbLoader.LoadProteinXML(fileName, generateTargets, decoyType, GlobalVariables.AllModsKnown, isContaminant, modTypesToExclude, out um, commonParameters.MaxThreadsToUsePerFile, 0, commonParameters.MinVariantDepth, decoyIdentifier: decoyIdentifier);
+            proteinList = ProteinDbLoader.LoadProteinXML(fileName, generateTargets, decoyType, GlobalVariables.AllModsKnown, isContaminant, modTypesToExclude, out um, out loaderErrors, commonParameters.MaxThreadsToUsePerFile, 0, commonParameters.MinVariantDepth, decoyIdentifier: decoyIdentifier);
         }
+        errors = loaderErrors.Where(e => e.StartsWith(ProteinDbLoader.UnrecognizedResidueWarningPrefix)).ToList();
         emptyEntriesCount = proteinList.Count(p => p.BaseSequence.Length == 0);
         return proteinList.Where(p => p.BaseSequence.Length > 0);
     }
