@@ -117,7 +117,7 @@ namespace MetaMorpheusGUI
             double? modMass = null;
             if (!string.IsNullOrEmpty(modMassText))
             {
-                modMass = double.Parse(modMassText, CultureInfo.InvariantCulture);
+                modMass = double.Parse(modMassText, NumberStyles.Float, CultureInfo.InvariantCulture);
             }
 
             Modification modification = new Modification(
@@ -239,7 +239,7 @@ namespace MetaMorpheusGUI
                 }
             }
 
-            if (!string.IsNullOrEmpty(mass) && !double.TryParse(mass, NumberStyles.Any, CultureInfo.InvariantCulture, out double dmass))
+            if (!string.IsNullOrEmpty(mass) && !double.TryParse(mass, NumberStyles.Float, CultureInfo.InvariantCulture, out double dmass))
             {
                 MessageBox.Show("Could not parse modification mass", "Error", MessageBoxButton.OK, MessageBoxImage.Hand);
                 return true;
