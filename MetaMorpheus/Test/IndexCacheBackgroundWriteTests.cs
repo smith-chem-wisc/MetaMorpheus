@@ -1,6 +1,7 @@
 using EngineLayer;
 using EngineLayer.DatabaseLoading;
 using EngineLayer.Indexing;
+using MassSpectrometry;
 using NUnit.Framework;
 using Omics;
 using Omics.Modifications;
@@ -45,9 +46,10 @@ namespace Test
             return (folder, new List<DbForTask> { new DbForTask(fasta, false) }, proteins);
         }
 
-        private static IndexingEngine MakeEngine(List<Protein> proteins, List<DbForTask> databases, bool generatePrecursorIndex, int maxMissedCleavages = 2)
+        private static IndexingEngine MakeEngine(List<Protein> proteins, List<DbForTask> databases, bool generatePrecursorIndex, int maxMissedCleavages = 2,
+            DissociationType dissociationType = DissociationType.HCD)
         {
-            var parameters = new CommonParameters(maxThreadsToUsePerFile: 4,
+            var parameters = new CommonParameters(maxThreadsToUsePerFile: 4, dissociationType: dissociationType,
                 digestionParams: new DigestionParams(protease: "trypsin", maxMissedCleavages: maxMissedCleavages, minPeptideLength: 7));
             var variable = GlobalVariables.AllModsKnown.Where(m => m.ModificationType == "Common Variable" && m.IdWithMotif == "Oxidation on M").ToList();
             var fixedMods = GlobalVariables.AllModsKnown.Where(m => m.ModificationType == "Common Fixed" && m.IdWithMotif == "Carbamidomethyl on C").ToList();
@@ -61,6 +63,133 @@ namespace Test
             string[] folders = Directory.GetDirectories(Path.Combine(databaseFolder, "DatabaseIndex"));
             Assert.That(folders, Has.Length.EqualTo(1), "exactly one cache folder");
             return folders[0];
+        }
+
+        /// <summary>
+        /// An index built after a cancellation is not cached. It holds none of the database (or, before, the part digested before
+        /// the cancellation), and a cache folder for it would match these settings, so every later run would read it back as the
+        /// whole database. A crosslink search's second index, for child scans of another dissociation type, is kept beside the
+        /// first; with no first one cached, it is built without a cache.
+        /// </summary>
+        [Test]
+        public static void AnIndexBuiltAfterACancellationIsNotCached([Values(false, true)] bool writeCacheInBackground)
+        {
+            var (folder, databases, proteins) = NewDatabaseFolder();
+            try
+            {
+                List<IBioPolymerWithSetMods> peptides = null;
+                FragmentIndex fragments = null, secondFragments = null;
+                List<int>[] precursors = null;
+                var task = new IndexProbeTask();
+                GlobalVariables.StopLoops = true;
+                try
+                {
+                    task.GenerateIndexes(MakeEngine(proteins, databases, false), databases, ref peptides, ref fragments, ref precursors, proteins,
+                        "cancelled", writeCacheInBackground);
+                    task.GenerateSecondIndexes(MakeEngine(proteins, databases, false), MakeEngine(proteins, databases, false), databases,
+                        ref secondFragments, proteins, "cancelled");
+                }
+                finally
+                {
+                    GlobalVariables.StopLoops = false;
+                }
+
+                Assert.That(peptides, Is.Empty);
+                Assert.That(secondFragments, Is.Not.Null);
+                Assert.That(Directory.GetDirectories(Path.Combine(folder, "DatabaseIndex")), Is.Empty, "no cache folder");
+
+                List<IBioPolymerWithSetMods> uncancelled = null;
+                new IndexProbeTask().GenerateIndexes(MakeEngine(proteins, databases, false), databases, ref uncancelled, ref fragments, ref precursors,
+                    proteins, "uncancelled");
+                Assert.That(uncancelled, Is.Not.Empty, "the next run builds the whole index");
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
+        }
+
+        /// <summary>
+        /// A crosslink search cancelled after its first index is cached, while the one for its child scans is built: the second is
+        /// not cached beside the first, which stays, and the next run builds the whole of it. Cached empty, it would be read back
+        /// by every later run, which would then score the child scans against nothing.
+        /// </summary>
+        [Test]
+        public static void AChildScanIndexBuiltAfterACancellationIsNotCachedBesideTheFirst()
+        {
+            var (folder, databases, proteins) = NewDatabaseFolder();
+            try
+            {
+                IndexingEngine First() => MakeEngine(proteins, databases, false, dissociationType: DissociationType.CID);
+                IndexingEngine ChildScans() => MakeEngine(proteins, databases, false, dissociationType: DissociationType.ETD);
+                List<IBioPolymerWithSetMods> peptides = null;
+                FragmentIndex fragments = null, cancelled = null, next = null;
+                List<int>[] precursors = null;
+                var task = new IndexProbeTask();
+                task.GenerateIndexes(First(), databases, ref peptides, ref fragments, ref precursors, proteins, "first");
+                GlobalVariables.StopLoops = true;
+                try
+                {
+                    task.GenerateSecondIndexes(First(), ChildScans(), databases, ref cancelled, proteins, "cancelled");
+                }
+                finally
+                {
+                    GlobalVariables.StopLoops = false;
+                }
+
+                string cache = OnlyCacheFolder(folder);
+                Assert.That(cancelled.PeptideIds, Is.Empty, "the cancellation reached the second index");
+                Assert.That(File.Exists(Path.Combine(cache, MetaMorpheusTask.FragmentIndexFileName)), Is.True, "the first index stays");
+
+                new IndexProbeTask().GenerateSecondIndexes(First(), ChildScans(), databases, ref next, proteins, "next");
+                var whole = ((IndexingResults)ChildScans().Run()).FragmentIndex;
+                Assert.That(whole.PeptideIds, Is.Not.Empty);
+                Assert.That(next.PeptideIds.Length, Is.EqualTo(whole.PeptideIds.Length), "the next run gets the whole child-scan index");
+                Assert.That(File.Exists(Path.Combine(cache, MetaMorpheusTask.SecondFragmentIndexFileName)), Is.True, "and caches it beside the first");
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
+        }
+
+        /// <summary>
+        /// Release 1.1.18 could cache the empty or partial index of a cancelled run. Its params lack the line about cancelled runs,
+        /// so a cache it wrote is not a match, and the index is built again. The same params with the line are a match.
+        /// </summary>
+        [Test]
+        public static void ACacheFromBeforeCancelledRunsWereCheckedIsNotReadBack()
+        {
+            var (folder, databases, proteins) = NewDatabaseFolder();
+            try
+            {
+                void Generate()
+                {
+                    List<IBioPolymerWithSetMods> peptides = null;
+                    FragmentIndex fragments = null;
+                    List<int>[] precursors = null;
+                    new IndexProbeTask().GenerateIndexes(MakeEngine(proteins, databases, false), databases, ref peptides, ref fragments,
+                        ref precursors, proteins, "run");
+                }
+
+                Generate();
+                string paramsFile = Path.Combine(OnlyCacheFolder(folder), MetaMorpheusTask.IndexEngineParamsFileName);
+                string current = File.ReadAllText(paramsFile);
+                string before = current.Replace("Index of a cancelled run: not cached" + Environment.NewLine, "");
+                Assert.That(before, Is.Not.EqualTo(current), "the key has the line");
+
+                File.WriteAllText(paramsFile, current);
+                Generate();
+                OnlyCacheFolder(folder);
+
+                File.WriteAllText(paramsFile, before);
+                Generate();
+                Assert.That(Directory.GetDirectories(Path.Combine(folder, "DatabaseIndex")), Has.Length.EqualTo(2), "built again, beside the old one");
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
         }
 
         /// <summary>
