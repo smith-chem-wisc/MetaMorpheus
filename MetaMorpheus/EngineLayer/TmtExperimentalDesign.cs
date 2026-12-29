@@ -67,19 +67,34 @@ namespace EngineLayer
         /// holds two files at one (fraction, technical replicate). Null when there is no error. A gap in
         /// fraction or technical replicate numbers is not an error; see <see cref="GetWarningsInDesign"/>.
         /// Lifted from the TMT design window (#2793), so the window and a test check the same rules.
+        /// The plex requirement is the window's alone; the rest is <see cref="GetErrorsInReplicateStructure"/>,
+        /// which <see cref="Read"/> applies too.
         /// </summary>
         public static string GetErrorsInDesign(IEnumerable<TmtFileInfo> files)
         {
             var fileList = files.ToList();
 
             // A file with no plex passes every per-plex check, and then does not appear in the written
-            // design at all, because the design is built by grouping on plex.
+            // design at all, because the design is built by grouping on plex. Read accepts a blank plex
+            // as a plex of its own, which ToMzLibDesign quantifies.
             var unplexed = fileList.Where(f => string.IsNullOrWhiteSpace(f.Plex)).ToList();
             if (unplexed.Any())
             {
                 return "Every file must be assigned a Plex. Missing for: "
                     + string.Join(", ", unplexed.Select(f => Path.GetFileName(f.FullFilePathWithExtension)));
             }
+
+            return GetErrorsInReplicateStructure(fileList);
+        }
+
+        /// <summary>
+        /// The replicate-structure rules shared by the design window and <see cref="Read"/>: fractions and
+        /// technical replicates are >= 1, and no plex holds two files at one (fraction, technical
+        /// replicate). A blank plex is one plex. Null when there is no error.
+        /// </summary>
+        public static string GetErrorsInReplicateStructure(IEnumerable<TmtFileInfo> files)
+        {
+            var fileList = files.ToList();
 
             if (fileList.Any(f => f.TechnicalReplicate < 1))
                 return "Technical Replicate values must be >= 1.";
@@ -89,13 +104,29 @@ namespace EngineLayer
 
             // Scoped to one plex: two files in different plexes both at (Fraction 1, Technical Replicate 1)
             // is the correct design for a two-plex run with one fraction and one technical replicate.
-            foreach (var plexGroup in fileList.GroupBy(f => f.Plex.Trim(), StringComparer.OrdinalIgnoreCase))
+            foreach (var plexGroup in fileList.GroupBy(f => (f.Plex ?? "").Trim(), StringComparer.OrdinalIgnoreCase))
             {
                 var duplicatePair = plexGroup.GroupBy(f => (f.Fraction, f.TechnicalReplicate))
                                              .FirstOrDefault(g => g.Count() > 1);
                 if (duplicatePair != null)
-                    return $"Plex {plexGroup.Key}: duplicate Fraction/Technical Replicate combination: Fraction {duplicatePair.Key.Fraction}, Technical Replicate {duplicatePair.Key.TechnicalReplicate}.";
+                    return $"Plex {(plexGroup.Key.Length == 0 ? "(blank)" : plexGroup.Key)}: duplicate Fraction/Technical Replicate combination: Fraction {duplicatePair.Key.Fraction}, Technical Replicate {duplicatePair.Key.TechnicalReplicate}.";
             }
+
+            return null;
+        }
+
+        /// <summary>
+        /// The per-channel rules shared by the plex annotation window and <see cref="Read"/>: the Sample
+        /// Type is one <see cref="TryParseSampleType"/> recognises, and the Biological Replicate is >= 1.
+        /// Null when there is no error.
+        /// </summary>
+        public static string GetErrorInChannel(int biologicalReplicate, string sampleType)
+        {
+            if (!TryParseSampleType(sampleType, out _))
+                return $"'{sampleType}' is not a recognised Sample Type. Use one of: {string.Join(", ", SampleTypeNames)}.";
+
+            if (biologicalReplicate < 1)
+                return "Biological Replicate must be >= 1.";
 
             return null;
         }
@@ -283,22 +314,20 @@ namespace EngineLayer
                     var cond    = cols[idxCond].Trim();
 
                     var rawType = idxType >= 0 && idxType < cols.Length ? cols[idxType].Trim() : string.Empty;
-                    if (!TryParseSampleType(rawType, out var sampleType))
-                    {
-                        errors.Add($"Line {i + 1}: '{rawType}' is not a recognised Sample Type. " +
-                                   $"Use one of: {string.Join(", ", SampleTypeNames)}.");
-                        continue;
-                    }
 
                     // >= 1, matching Fraction and Technical Replicate. A bare TryParse accepted 0 and
                     // -3 silently, and ToMzLibDesign passes the value straight through to
                     // ISampleInfo.BiologicalReplicate. If these are ever meant to be 0-based, all three
                     // columns have to change together rather than one drifting from the other two.
-                    if (!int.TryParse(cols[idxBio].Trim(), out var bio) || bio < 1)
+                    if (!int.TryParse(cols[idxBio].Trim(), out var bio))
+                        bio = 0;
+                    var channelError = GetErrorInChannel(bio, rawType);
+                    if (channelError != null)
                     {
-                        errors.Add($"Line {i + 1}: Biological Replicate must be >= 1.");
+                        errors.Add($"Line {i + 1}: {channelError}");
                         continue;
                     }
+                    TryParseSampleType(rawType, out var sampleType);
                     if (!int.TryParse(cols[idxFrac].Trim(), out var frac) || frac < 1)
                     {
                         errors.Add($"Line {i + 1}: Fraction must be >= 1.");
@@ -399,6 +428,12 @@ namespace EngineLayer
 
                 files.Add(new TmtFileInfo(kv.Key, plex, kv.Value.Fraction, kv.Value.TechRep, anns));
             }
+
+            // The window's replicate-structure rules (#2793). Two files at one fraction and technical
+            // replicate of a plex were only caught above when their channel rows also collided.
+            var structureError = GetErrorsInReplicateStructure(files);
+            if (structureError != null)
+                errors.Add(structureError);
 
             // Ensure all provided files are defined in the TMT design (mirrors ExperimentalDesign behavior)
             if (fullFilePathsWithExtension != null && fullFilePathsWithExtension.Count > 0)

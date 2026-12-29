@@ -494,7 +494,7 @@ namespace Test
             {
                 TmtExperimentalDesign.Header,
                 $"{file1}\tPlexA\tS1\t126\tC1\t1\t1\t1",
-                $"{file2}\tPlexA\tS2\t127\tC2\t2\t1\t1"
+                $"{file2}\tPlexA\tS2\t127\tC2\t2\t2\t1"
             });
 
             var files = TmtExperimentalDesign.Read(designPath, new List<string>(), out var errors);
@@ -915,6 +915,87 @@ namespace Test
 
             var contiguous = new[] { PlexFile("a", "P1", 1, 1), PlexFile("b", "P1", 2, 1), PlexFile("c", "P1", 2, 2) };
             Assert.That(TmtExperimentalDesign.GetWarningsInDesign(contiguous), Is.Empty);
+        }
+
+        /// <summary>
+        /// Read applies the window's replicate-structure rules. Two files at one (fraction, technical
+        /// replicate) of a plex were refused only when their channel rows also collided, so file-only
+        /// placeholder rows, as Write emits for a plex not yet annotated, loaded without complaint.
+        /// </summary>
+        [Test]
+        public static void ReadRefusesTwoFilesAtOneFractionAndTechrepOfAPlex()
+        {
+            string folder = NewFolder(nameof(ReadRefusesTwoFilesAtOneFractionAndTechrepOfAPlex));
+            string a = Path.Combine(folder, "a.raw");
+            string b = Path.Combine(folder, "b.raw");
+            string designPath = Path.Combine(folder, GlobalVariables.TmtExperimentalDesignFileName);
+
+            File.WriteAllLines(designPath, new[]
+            {
+                TmtExperimentalDesign.Header,
+                $"{a}\tP1\t\t\t\t\t2\t1\t",
+                $"{b}\tP1\t\t\t\t\t2\t1\t"
+            });
+            TmtExperimentalDesign.Read(designPath, new List<string> { a, b }, out var errors);
+            Assert.That(errors, Is.EqualTo(new[]
+            {
+                "Plex P1: duplicate Fraction/Technical Replicate combination: Fraction 2, Technical Replicate 1."
+            }));
+
+            // The same two files in different plexes, or at different fractions, are a correct design.
+            File.WriteAllLines(designPath, new[]
+            {
+                TmtExperimentalDesign.Header,
+                $"{a}\tP1\t\t\t\t\t2\t1\t",
+                $"{b}\tP2\t\t\t\t\t2\t1\t"
+            });
+            TmtExperimentalDesign.Read(designPath, new List<string> { a, b }, out errors);
+            Assert.That(errors, Is.Empty);
+
+            Directory.Delete(folder, true);
+        }
+
+        /// <summary>
+        /// The one rule the window keeps to itself: it needs a plex to group annotations by, but Read
+        /// takes a blank plex as a plex of its own, which ToMzLibDesign quantifies.
+        /// </summary>
+        [Test]
+        public static void BlankPlexIsRefusedByTheWindowRulesButReadAsOnePlex()
+        {
+            var blank = new[] { PlexFile("a", "", 1, 1), PlexFile("b", "", 2, 1) };
+            Assert.That(TmtExperimentalDesign.GetErrorsInDesign(blank), Does.StartWith("Every file must be assigned a Plex."));
+            Assert.That(TmtExperimentalDesign.GetErrorsInReplicateStructure(blank), Is.Null);
+            Assert.That(TmtExperimentalDesign.GetErrorsInReplicateStructure(new[] { PlexFile("a", "", 1, 1), PlexFile("b", " ", 1, 1) }),
+                Is.EqualTo("Plex (blank): duplicate Fraction/Technical Replicate combination: Fraction 1, Technical Replicate 1."));
+
+            string folder = NewFolder(nameof(BlankPlexIsRefusedByTheWindowRulesButReadAsOnePlex));
+            string a = Path.Combine(folder, "a.raw");
+            string b = Path.Combine(folder, "b.raw");
+            string designPath = Path.Combine(folder, GlobalVariables.TmtExperimentalDesignFileName);
+            File.WriteAllLines(designPath, new[]
+            {
+                TmtExperimentalDesign.Header,
+                $"{a}\t\tS1\t126\tC1\t1\t1\t1\tstudy sample",
+                $"{b}\t\tS1\t126\tC1\t1\t2\t1\tstudy sample"
+            });
+            var files = TmtExperimentalDesign.Read(designPath, new List<string> { a, b }, out var errors);
+            Assert.That(errors, Is.Empty);
+            Assert.That(files.Select(f => f.Plex).Distinct(), Is.EqualTo(new[] { "" }));
+
+            Directory.Delete(folder, true);
+        }
+
+        /// <summary>
+        /// The per-channel rules the plex annotation window and Read share.
+        /// </summary>
+        [Test]
+        public static void ChannelErrorsAreSharedByTheAnnotationWindowAndRead()
+        {
+            Assert.That(TmtExperimentalDesign.GetErrorInChannel(1, "study sample"), Is.Null);
+            Assert.That(TmtExperimentalDesign.GetErrorInChannel(1, ""), Is.Null);
+            Assert.That(TmtExperimentalDesign.GetErrorInChannel(0, "reference"), Is.EqualTo("Biological Replicate must be >= 1."));
+            Assert.That(TmtExperimentalDesign.GetErrorInChannel(1, "spike"),
+                Is.EqualTo($"'spike' is not a recognised Sample Type. Use one of: {string.Join(", ", TmtExperimentalDesign.SampleTypeNames)}."));
         }
 
         #endregion

@@ -276,11 +276,10 @@ namespace MetaMorpheusGUI
             {
                 foreach (var r in plex.Value)
                 {
-                    if (r.BiologicalReplicate < 1)
-                        return $"Plex {plex.Key}, channel {r.Tag}: Biological Replicate must be 1 or more.";
-
-                    if (!EngineLayer.TmtExperimentalDesign.TryParseSampleType(r.SampleType, out _))
-                        return $"Plex {plex.Key}, channel {r.Tag}: \"{r.SampleType}\" is not a recognised Sample Type.";
+                    // The rules live in EngineLayer (#2793), shared with the design file parser.
+                    var error = EngineLayer.TmtExperimentalDesign.GetErrorInChannel(r.BiologicalReplicate, r.SampleType);
+                    if (error != null)
+                        return $"Plex {plex.Key}, channel {r.Tag}: {error}";
                 }
             }
 
