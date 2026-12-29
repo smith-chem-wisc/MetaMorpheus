@@ -618,6 +618,17 @@ namespace EngineLayer.NonSpecificEnzymeSearch
                 variableModifications.Where(x => x.LocationRestriction.Contains(terminalStringToFind)).ToList();
         }
 
+        /// <summary>
+        /// Variable terminal mods that GetTerminalModPositions cannot place inside a peptide, because it
+        /// searches the base sequence for the motif text and so only matches a single residue letter.
+        /// </summary>
+        public static List<Modification> GetVariableTerminalModsWithUnmatchableMotif(FragmentationTerminus fragmentationTerminus, List<Modification> variableModifications)
+        {
+            return GetVariableTerminalMods(fragmentationTerminus, variableModifications)
+                .Where(m => m.Target?.ToString() is not { Length: 1 } motif || !char.IsUpper(motif[0]) || motif == "X")
+                .ToList();
+        }
+
         public static Dictionary<int, List<Modification>> GetTerminalModPositions(PeptideWithSetModifications peptide, IDigestionParams digestionParams, List<Modification> variableMods)
         {
             Dictionary<int, List<Modification>> annotatedTerminalModDictionary = new Dictionary<int, List<Modification>>();
