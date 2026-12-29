@@ -281,8 +281,9 @@ namespace EngineLayer
                 s[SpectrumMatchFromTsvHeader.ThreePrimeTerminus] = pepWithModsIsNull ? " " :
                     Resolve(pepsWithMods.Select(b => (b as OligoWithSetMods)?.ThreePrimeTerminus?.ThisChemicalFormula?.Formula)).ResolvedString;
             }
-            string geneString = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => string.Join(", ", b.Parent.GeneNames.Select(d => $"{d.Item1}:{d.Item2}"))), sm.FullSequence).ResolvedString;
-            s[SpectrumMatchFromTsvHeader.AmbiguityLevel] = ProteoformLevelClassifier.ClassifyPrSM(s[SpectrumMatchFromTsvHeader.FullSequence], geneString);
+            // Distinct genes, as before: the classifier counts '|'-separated genes
+            string classifierGeneString = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(GeneString), sm.FullSequence).ResolvedString;
+            s[SpectrumMatchFromTsvHeader.AmbiguityLevel] = ProteoformLevelClassifier.ClassifyPrSM(s[SpectrumMatchFromTsvHeader.FullSequence], classifierGeneString);
             s[SpectrumMatchFromTsvHeader.SpectrumMatchCount] = pepWithModsIsNull ? " " : sm.PsmCount.ToString();
             s[SpectrumMatchFromTsvHeader.Mods] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => b.AllModsOneIsNterminus)).ResolvedString;
             s[SpectrumMatchFromTsvHeader.ModsChemicalFormulas] = pepWithModsIsNull ? " " :
@@ -301,10 +302,11 @@ namespace EngineLayer
                 s[SpectrumMatchFromTsvHeader.PrecursorMostAbundantMass] = sm == null ? " " : sm.ScanPrecursorMostAbundantMass.ToString("F5", CultureInfo.InvariantCulture);
                 s[SpectrumMatchFromTsvHeader.MostAbundantMassDiffPpm] = pepWithModsIsNull || sm.MostAbundantMassErrorPpm == null ? " " : Resolve(sm.MostAbundantMassErrorPpm).ResolvedString;
             }
-            s[SpectrumMatchFromTsvHeader.Accession] = pepWithModsIsNull ? " " : sm.Accession != null ? sm.Accession : Resolve(pepsWithMods.Select(b => b.Parent.Accession), sm.FullSequence).ResolvedString;
-            s[SpectrumMatchFromTsvHeader.Name] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => b.Parent.FullName), sm.FullSequence).ResolvedString;
-            s[SpectrumMatchFromTsvHeader.GeneName] = geneString;
-            s[SpectrumMatchFromTsvHeader.OrganismName] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => b.Parent.Organism)).ResolvedString?.Trim() ?? " ";
+            var protein = pepWithModsIsNull ? (Accession: " ", Residues: " ", Name: " ", Gene: " ", Organism: " ") : ResolveProteinColumns(sm, pepsWithMods);
+            s[SpectrumMatchFromTsvHeader.Accession] = protein.Accession;
+            s[SpectrumMatchFromTsvHeader.Name] = protein.Name;
+            s[SpectrumMatchFromTsvHeader.GeneName] = protein.Gene;
+            s[SpectrumMatchFromTsvHeader.OrganismName] = protein.Organism;
 
             if (sm is PeptideSpectralMatch psm || sm is null && GlobalVariables.AnalyteType != AnalyteType.Oligo)
             {
@@ -323,14 +325,55 @@ namespace EngineLayer
             s[SpectrumMatchFromTsvHeader.Contaminant] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => b.Parent.IsContaminant ? "Y" : "N")).ResolvedString;
             s[SpectrumMatchFromTsvHeader.Decoy] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => b.Parent.IsDecoy ? "Y" : "N")).ResolvedString;
             s[SpectrumMatchFromTsvHeader.Description] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => b.Description)).ResolvedString;
-            s[SpectrumMatchFromTsvHeader.StartAndEndResiduesInFullSequence] = pepWithModsIsNull ? " " :
-                Resolve(pepsWithMods.Select(b => $"[{b.OneBasedStartResidue.ToString(CultureInfo.InvariantCulture)} to {b.OneBasedEndResidue.ToString(CultureInfo.InvariantCulture)}]"), sm.FullSequence).ResolvedString;
+            s[SpectrumMatchFromTsvHeader.StartAndEndResiduesInFullSequence] = protein.Residues;
             s[SpectrumMatchFromTsvHeader.PreviousResidue] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => b.PreviousResidue.ToString())).ResolvedString;
             s[SpectrumMatchFromTsvHeader.NextResidue] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => b.NextResidue.ToString())).ResolvedString;
 
             string theoreticalsSearched = " ";
             s[SpectrumMatchFromTsvHeader.TheoreticalsSearched] = theoreticalsSearched;
             s[SpectrumMatchFromTsvHeader.DecoyContaminantTarget] = pepWithModsIsNull ? " " : Resolve(pepsWithMods.Select(b => DecoyContaminantTargetLabel.For(b.Parent))).ResolvedString;
+        }
+
+        private static string GeneString(IBioPolymerWithSetMods b) =>
+            string.Join(", ", b.Parent.GeneNames.Select(d => $"{d.Item1}:{d.Item2}"));
+
+        /// <summary>
+        /// Accession, Start and End Residues, Name, Gene and Organism, written from one entry list so that readers
+        /// pairing them by position (mzLib SpectrumMatchFromTsv) attribute each value to its own protein.
+        /// </summary>
+        internal static (string Accession, string Residues, string Name, string Gene, string Organism) ResolveProteinColumns(
+            SpectralMatch sm, List<IBioPolymerWithSetMods> pepsWithMods)
+        {
+            static string Range(IBioPolymerWithSetMods b) =>
+                $"[{b.OneBasedStartResidue.ToString(CultureInfo.InvariantCulture)} to {b.OneBasedEndResidue.ToString(CultureInfo.InvariantCulture)}]";
+
+            if (sm.FullSequence != null && sm.Accession == null)
+            {
+                // One entry per (accession, range) when ranges differ, else per accession
+                var entries = pepsWithMods.DistinctBy(b => (b.Parent.Accession, Range(b))).ToList();
+                bool rangesDiffer = entries.Select(Range).Distinct().Count() > 1;
+                if (!rangesDiffer)
+                    entries = pepsWithMods.DistinctBy(b => b.Parent.Accession).ToList();
+
+                // A single value when all entries agree (mzLib falls back to the first), otherwise one per entry
+                static string PerEntry(List<IBioPolymerWithSetMods> entries, Func<IBioPolymerWithSetMods, string> value)
+                {
+                    var values = entries.Select(value).ToList();
+                    return values.All(v => v == values[0]) ? values[0] : GlobalVariables.CheckLengthOfOutput(string.Join("|", values));
+                }
+
+                return (GlobalVariables.CheckLengthOfOutput(string.Join("|", entries.Select(b => b.Parent.Accession))),
+                    rangesDiffer ? GlobalVariables.CheckLengthOfOutput(string.Join("|", entries.Select(Range))) : Range(entries[0]),
+                    PerEntry(entries, b => b.Parent.FullName),
+                    PerEntry(entries, GeneString),
+                    PerEntry(entries, b => b.Parent.Organism)?.Trim() ?? " ");
+            }
+
+            return (sm.Accession ?? Resolve(pepsWithMods.Select(b => b.Parent.Accession), sm.FullSequence).ResolvedString,
+                Resolve(pepsWithMods.Select(Range), sm.FullSequence).ResolvedString,
+                Resolve(pepsWithMods.Select(b => b.Parent.FullName), sm.FullSequence).ResolvedString,
+                Resolve(pepsWithMods.Select(GeneString), sm.FullSequence).ResolvedString,
+                Resolve(pepsWithMods.Select(b => b.Parent.Organism)).ResolvedString?.Trim() ?? " ");
         }
 
         /// <summary>
