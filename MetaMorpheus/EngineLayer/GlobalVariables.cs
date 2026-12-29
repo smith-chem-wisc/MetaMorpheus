@@ -197,6 +197,19 @@ namespace EngineLayer
             LoadDigestionAgents();
         }
 
+        /// <summary>
+        /// Reads a modification file, recording any entries that fail validation in ErrorsReadingMods.
+        /// </summary>
+        public static IEnumerable<Modification> ReadModsFromFileAndRecordErrors(string modFile)
+        {
+            var mods = ModificationLoader.ReadModsFromFile(modFile, out var invalidMods);
+            foreach (var (_, warning) in invalidMods)
+            {
+                ErrorsReadingMods?.Add($"Modification in {Path.GetFileName(modFile)} failed validation and was not loaded:{Environment.NewLine}{warning}");
+            }
+            return mods;
+        }
+
         public static void AddMods(IEnumerable<Modification> modifications, bool modsAreFromTheTopOfProteinXml, bool isRna = false)
         {
             var allMods = isRna ? _AllRnaModsKnown : _AllModsKnown;
@@ -680,7 +693,7 @@ namespace EngineLayer
                 {
                     continue;
                 }
-                AddMods(ModificationLoader.ReadModsFromFile(modFile, out var errorMods), false);
+                AddMods(ReadModsFromFileAndRecordErrors(modFile), false);
             }
 
             // Cleavage modifications live with proteases.tsv in mzLib; this is the only
@@ -720,7 +733,7 @@ namespace EngineLayer
                 () => CustomModificationsTemplate("RNA"), "custom RNA modification");
             if (File.Exists(customModsPath))
             {
-                AddMods(ModificationLoader.ReadModsFromFile(customModsPath, out var errorMods), false, true);
+                AddMods(ReadModsFromFileAndRecordErrors(customModsPath), false, true);
             }
 
             // populate mod types and dictionary
@@ -900,7 +913,7 @@ namespace EngineLayer
         private static void LoadTxtGlycan()
         {
             string glycoFile = Path.Combine(DataDir, @"Mods", "glyco.txt");
-            var glycoMods = ModificationLoader.ReadModsFromFile(glycoFile, out var errorMods);
+            var glycoMods = ReadModsFromFileAndRecordErrors(glycoFile);
             foreach (var glycoMod in glycoMods)
             {
                 byte[] kind = GlycoModComposition(glycoMod.OriginalId, glycoFile);
