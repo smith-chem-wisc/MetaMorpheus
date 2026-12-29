@@ -15,6 +15,15 @@ namespace EngineLayer.ModernSearch
     {
         protected const int FragmentBinsPerDalton = 1000;
         protected Indexing.FragmentIndex FragmentIndex { get; private set; }
+
+        /// <summary>
+        /// The fragment-index bin a neutral mass falls in for a LowCID search, or an empty span if it lies outside the index.
+        /// </summary>
+        protected static ReadOnlySpan<int> LowResolutionBin(Indexing.FragmentIndex fragmentIndex, double neutralMass, out int fragmentBin)
+        {
+            fragmentBin = Indexing.IndexingEngine.LowResolutionFragmentBin(neutralMass);
+            return fragmentBin >= 0 && fragmentBin < fragmentIndex.Length ? fragmentIndex[fragmentBin] : ReadOnlySpan<int>.Empty;
+        }
         protected readonly SpectralMatch[] PeptideSpectralMatches;
         protected readonly Ms2ScanWithSpecificMass[] ListOfSortedMs2Scans;
         protected readonly List<IBioPolymerWithSetMods> PeptideIndex;
@@ -183,10 +192,7 @@ namespace EngineLayer.ModernSearch
 
                 for (int i = 0; i < masses.Length; i++)
                 {
-                    //convert to an int since we're in discrete 1.0005...
-                    int fragmentBin = (int)(Math.Round(masses[i].ToMass(1) / 1.0005079) * 1.0005079 * FragmentBinsPerDalton);
-
-                    ReadOnlySpan<int> bin = FragmentIndex[fragmentBin];
+                    ReadOnlySpan<int> bin = LowResolutionBin(FragmentIndex, masses[i].ToMass(1), out int fragmentBin);
 
                     if (!bin.IsEmpty)
                     {
@@ -206,9 +212,7 @@ namespace EngineLayer.ModernSearch
                             foreach (double massshift in complementaryIonConversionDictionary[CommonParameters.DissociationType])
                             {
                                 double protonMassShift = massshift.ToMass(1);
-                                fragmentBin = (int)Math.Round((scan.PrecursorMass + protonMassShift - masses[i]) / 1.0005079);
-
-                                bin = FragmentIndex[fragmentBin];
+                                bin = LowResolutionBin(FragmentIndex, scan.PrecursorMass + protonMassShift - masses[i].ToMass(1), out fragmentBin);
 
                                 if (!bin.IsEmpty)
                                 {
@@ -1013,10 +1017,7 @@ namespace EngineLayer.ModernSearch
 
                 for (int i = 0; i < masses.Length; i++)
                 {
-                    //convert to an int since we're in discrete 1.0005...
-                    int fragmentBin = (int)(Math.Round(masses[i].ToMass(1) / 1.0005079) * 1.0005079 * FragmentBinsPerDalton);
-
-                    if (!FragmentIndex[fragmentBin].IsEmpty)
+                    if (!LowResolutionBin(FragmentIndex, masses[i].ToMass(1), out int fragmentBin).IsEmpty)
                     {
                         binsToSearch.Add(fragmentBin);
                     }
@@ -1029,9 +1030,7 @@ namespace EngineLayer.ModernSearch
                             foreach (double massshift in complementaryIonConversionDictionary[CommonParameters.DissociationType])
                             {
                                 double protonMassShift = massshift.ToMass(1);
-                                fragmentBin = (int)Math.Round((scan.PrecursorMass + protonMassShift - masses[i]) / 1.0005079);
-
-                                if (!FragmentIndex[fragmentBin].IsEmpty)
+                                if (!LowResolutionBin(FragmentIndex, scan.PrecursorMass + protonMassShift - masses[i].ToMass(1), out fragmentBin).IsEmpty)
                                 {
                                     binsToSearch.Add(fragmentBin);
                                 }

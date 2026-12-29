@@ -193,9 +193,7 @@ namespace EngineLayer.NonSpecificEnzymeSearch
 
                 for (int i = 0; i < masses.Length; i++)
                 {
-                    //convert to an int since we're in discrete 1.0005...
-                    int fragmentBin = (int)(Math.Round(masses[i].ToMass(1) / 1.0005079) * 1.0005079 * FragmentBinsPerDalton);
-                    ReadOnlySpan<int> bin = FragmentIndex[fragmentBin];
+                    ReadOnlySpan<int> bin = LowResolutionBin(FragmentIndex, masses[i].ToMass(1), out _);
 
                     //score
                     if (!bin.IsEmpty)
@@ -214,23 +212,16 @@ namespace EngineLayer.NonSpecificEnzymeSearch
                             foreach (double massShift in complementaryIonConversionDictionary[CommonParameters.DissociationType])
                             {
                                 double protonMassShift = massShift.ToMass(1);
-                                protonMassShift = Chemistry.ClassExtensions.ToMass(protonMassShift, 1);
-                                fragmentBin = (int)Math.Round((scan.PrecursorMass + protonMassShift - masses[i]) / 1.0005079);
+                                bin = LowResolutionBin(FragmentIndex, scan.PrecursorMass + protonMassShift - masses[i].ToMass(1), out _);
 
-                                if(fragmentBin >= 0) //if the fragments contain the precursor than this code would break
+                                //score
+                                if (!bin.IsEmpty)
                                 {
-                                    bin = FragmentIndex[fragmentBin];
-
-                                    //score
-                                    if (!bin.IsEmpty)
+                                    for (int pep = 0; pep < bin.Length; pep++)
                                     {
-                                        for (int pep = 0; pep < bin.Length; pep++)
-                                        {
-                                            scoringTable.Increment(bin[pep]);
-                                        }
+                                        scoringTable.Increment(bin[pep]);
                                     }
                                 }
-                                
                             }
                         }
                     }
