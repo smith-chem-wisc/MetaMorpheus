@@ -66,6 +66,18 @@ namespace Test
             Assert.That(newPsm.LocalizedScores[1] > 4 && newPsm.LocalizedScores[1] < 5);//we have another matched ion
         }
 
+        // #1908: a file with no unambiguous PSMs crashed in Partitioner.Create(0, 0)
+        [Test]
+        public static void TestLocalizationWithNoUnambiguousPsms()
+        {
+            CommonParameters commonParameters = new CommonParameters();
+            var fsp = new List<(string fileName, CommonParameters fileSpecificParameters)> { ("", commonParameters) };
+
+            LocalizationEngine engine = new LocalizationEngine(new List<SpectralMatch>(), new TestDataFile(), commonParameters, fsp, new List<string>());
+
+            Assert.That(() => engine.Run(), Throws.Nothing);
+        }
+
         [Test]
         public static void TestSeparateIonsByTerminus()
         {
