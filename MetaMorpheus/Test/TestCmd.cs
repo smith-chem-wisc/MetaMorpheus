@@ -2476,5 +2476,60 @@ namespace Test
         }
 
         #endregion
+
+        /// <summary>
+        /// A modification file entry that is rejected at startup is reported once whatever the database format,
+        /// and not at all at verbosity "none" (#2757). The run asks for normalization without an experimental
+        /// design, so it stops with exit code 5 after the databases are looked at and before anything is searched.
+        /// </summary>
+        [Test]
+        [NonParallelizable]
+        [TestCase("gapdh.fasta", "normal", 1)]
+        [TestCase("gapdh.fasta", "minimal", 1)]
+        [TestCase("gapdh.fasta", "none", 0)]
+        [TestCase("okk.xml", "normal", 1)]
+        public static void TestStartupModErrorsArePrintedForAnyDatabaseFormat(string databaseName, string verbosity, int expectedCount)
+        {
+            string database = Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", databaseName);
+            string spectra = Path.Combine(ScratchDataDirectory, "file.mzML");
+            File.WriteAllText(spectra, string.Empty);
+
+            var searchTask = new SearchTask();
+            searchTask.SearchParameters.Normalize = true;
+            string taskPath = Path.Combine(ScratchDataDirectory, "SearchTask.toml");
+            Toml.WriteFile(searchTask, taskPath, MetaMorpheusTask.tomlConfig);
+
+            // two entries with the same id and type but different formulas: the second is rejected
+            string modFile = Path.Combine(GlobalVariables.DataDir, "Mods", "StartupModErrors_" + Guid.NewGuid().ToString("N") + ".txt");
+            const string rejectedMod = "ID   StartupModErrorTest on K";
+
+            TextWriter originalOut = Console.Out;
+            var captured = new StringWriter();
+            int exitCode;
+
+            try
+            {
+                File.WriteAllLines(modFile, new[]
+                {
+                    "Custom List",
+                    "ID   StartupModErrorTest", "TG   K", "PP   Anywhere.", "CF   O1", "MT   Common Biological", "//",
+                    "ID   StartupModErrorTest", "TG   K", "PP   Anywhere.", "CF   O2", "MT   Common Biological", "//"
+                });
+                Console.SetOut(captured);
+                exitCode = Program.Main(new[]
+                {
+                    "-s", spectra, "-d", database, "-t", taskPath, "-o", Path.Combine(ScratchDataDirectory, "output"), "-v", verbosity
+                });
+            }
+            finally
+            {
+                Console.SetOut(originalOut);
+                File.Delete(modFile);
+                GlobalVariables.SetUpGlobalVariables();
+            }
+
+            Assert.That(exitCode, Is.EqualTo(5));
+            Assert.That(captured.ToString().Split(rejectedMod).Length - 1, Is.EqualTo(expectedCount));
+        }
     }
 }
