@@ -499,11 +499,10 @@ namespace EngineLayer.NonSpecificEnzymeSearch
                 }
             }
 
-            //get the index of the category with the highest ranking
-            int majorCategoryIndex = indexesOfInterest[0];
-            for (int i = 1; i < indexesOfInterest.Count; i++)
+            //get the index of the category with the highest ranking; an empty category can't be major (#2042)
+            int majorCategoryIndex = indexesOfInterest.FirstOrDefault(i => AllPsms[i].Any(x => x != null), indexesOfInterest[0]);
+            foreach (int currentCategoryIndex in indexesOfInterest)
             {
-                int currentCategoryIndex = indexesOfInterest[i];
                 if (ranking[currentCategoryIndex] > ranking[majorCategoryIndex])
                 {
                     majorCategoryIndex = currentCategoryIndex;
