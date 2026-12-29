@@ -46,6 +46,13 @@ namespace GuiFunctions
         public List<SpectrumMatchFromTsv> AllSpectralMatches; // all loaded PSMs
 
         /// <summary>
+        /// The result file each loaded PSM was read from, keyed by the PSM object itself. Two result
+        /// files can hold rows that are otherwise identical, so the source is what tells them apart.
+        /// It is cleared wherever <see cref="AllSpectralMatches"/> is, so it never outlives the PSMs.
+        /// </summary>
+        public Dictionary<SpectrumMatchFromTsv, string> SpectralMatchSourcePaths { get; } = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>
         /// Whether the MetaDraw PSM grid should show its ProForma column. ProForma is written only for
         /// top-down (AnalyteType.Proteoform) searches, so the answer is taken from the loaded results
         /// themselves rather than from GlobalVariables.AnalyteType, which defaults to Peptide and is
@@ -794,6 +801,7 @@ namespace GuiFunctions
                 FilteredListOfPsms.Clear();
                 SpectralMatchesGroupedByFile.Clear();
                 AllSpectralMatches.Clear();
+                SpectralMatchSourcePaths.Clear();
                 MsDataFiles.Clear();
             }
 
@@ -829,6 +837,7 @@ namespace GuiFunctions
             lock (ThreadLocker)
             {
                 AllSpectralMatches.Clear();
+                SpectralMatchSourcePaths.Clear();
                 FilteredListOfPsms.Clear();
                 SpectralMatchResultFilePaths.Clear();
             }

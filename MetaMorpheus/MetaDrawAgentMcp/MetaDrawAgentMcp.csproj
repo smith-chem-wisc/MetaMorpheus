@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Configurations>Debug;Release</Configurations>
+    <DebugType>portable</DebugType>
+    <DebugSymbols>true</DebugSymbols>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <RootNamespace>MetaDrawAgentMcp</RootNamespace>
+    <AssemblyName>metadraw</AssemblyName>
+    <!-- On macOS and Linux the app host is an extensionless 'metadraw' file. Test.csproj references this
+         project, so the file is copied into Test's output beside the 'MetaDraw' test-data folder, and the
+         case-insensitive macOS file system treats them as the same name (MSB3021 in the Build workflow).
+         The tool needs a Windows desktop session anyway, so build no app host off Windows; metadraw.exe
+         on Windows is unchanged. -->
+    <UseAppHost Condition="!$([MSBuild]::IsOSPlatform('Windows'))">false</UseAppHost>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Pinned to the stable SDK line that supports net10.0: 2.4.0 (2026-11). -->
+    <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.14" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.14" />
+  </ItemGroup>
+
+</Project>

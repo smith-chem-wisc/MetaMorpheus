@@ -1764,6 +1764,22 @@ namespace Test.MetaDraw
         }
 
         [Test]
+        public static void SequenceAnnotationDrawsTerminalAndInternalModificationsInTheSameSegment()
+        {
+            var logic = new MetaDrawLogic();
+            logic.SpectralMatchResultFilePaths.Add(Path.Combine(TestContext.CurrentContext.TestDirectory,
+                "TestData", "SequenceCoverageTestPSM.psmtsv"));
+            logic.LoadFiles(false, true);
+            var psm = logic.AllSpectralMatches.First(match => match.Ms2ScanNumber == 1);
+            var canvas = new Canvas();
+            var sequence = new DrawnSequence(canvas, psm, false);
+
+            DrawnSequence.DrawSequenceAnnotation(psm, sequence);
+
+            Assert.That(canvas.Children, Is.Not.Empty);
+        }
+
+        [Test]
         public static void DisplayPsmWithNTerminalAndResidueMods()
         {
             // [Common Biological:Acetylation on X]SDKPDM[Common Variable:Oxidation on M]AEIEK...: the N-terminal

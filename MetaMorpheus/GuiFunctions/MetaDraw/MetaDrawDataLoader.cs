@@ -191,6 +191,7 @@ public class MetaDrawDataLoader
             StringComparer.OrdinalIgnoreCase);
 
         var acceptedAll = new ConcurrentBag<SpectrumMatchFromTsv>();
+        var acceptedSources = new ConcurrentBag<(SpectrumMatchFromTsv Psm, string ResultPath)>();
         var acceptedByFile = new ConcurrentDictionary<string, List<SpectrumMatchFromTsv>>();
         var missingDueToNoSpectra = new ConcurrentBag<SpectrumMatchFromTsv>();
         var maxDeg = Math.Max(2, Math.Min(Environment.ProcessorCount, 8));
@@ -211,7 +212,8 @@ public class MetaDrawDataLoader
                             ParseMatchedFragmentIons = true
                         };
 
-                        var psms = SpectrumMatchTsvReader.ReadTsv(rf, out var warnings, parsingParams);
+                        var canonicalResultPath = Path.GetFullPath(rf);
+                        var psms = SpectrumMatchTsvReader.ReadTsv(canonicalResultPath, out var warnings, parsingParams);
                         foreach (var w in warnings)
                         {
                             errors.Add($"Warning parsing '{rf}': {w}");
@@ -223,6 +225,7 @@ public class MetaDrawDataLoader
                             if (!requireMatchingSpectra || hasMatchingSpectra)
                             {
                                 acceptedAll.Add(p);
+                                acceptedSources.Add((p, canonicalResultPath));
                                 acceptedByFile.AddOrUpdate(p.FileNameWithoutExtension,
                                     _ => new List<SpectrumMatchFromTsv> { p },
                                     (_, list) => { list.Add(p); return list; });
@@ -245,6 +248,14 @@ public class MetaDrawDataLoader
         // Merge once; FilteredListOfPsms & grouped dict are already collection-synchronized
         lock (_logic.ThreadLocker)
         {
+            // Every result file was just read again, so this replaces what was loaded before.
+            // Appending would list the PSMs of an already loaded file twice.
+            _logic.AllSpectralMatches.Clear();
+            _logic.SpectralMatchesGroupedByFile.Clear();
+            _logic.SpectralMatchSourcePaths.Clear();
+            foreach (var (psm, resultPath) in acceptedSources)
+                _logic.SpectralMatchSourcePaths[psm] = resultPath;
+
             _logic.AllSpectralMatches.AddRange(acceptedAll
                 .OrderByDescending(p => p is PsmFromTsv { BetaPeptideScore: not null } psm 
                     ? p.Score + psm.BetaPeptideScore.Value
