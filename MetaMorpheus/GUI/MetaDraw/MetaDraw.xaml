@@ -719,6 +719,13 @@
                 <local:ChimeraAnalysisTabView x:Name="ChimeraAnalysisTabView" />
             </TabItem>
 
+            <!-- Mirror Plot tab -->
+            <TabItem Header="{Binding TabHeader}" IsEnabled="{Binding IsTabEnabled}" Background="DarkGray"
+                     d:DataContext="{d:DesignInstance metaDraw:MirrorPlotTabViewModel, IsDesignTimeCreatable=True}"
+                     DataContext="{Binding MirrorPlotTabViewModel, RelativeSource={RelativeSource AncestorType=Window}}">
+                <local:MirrorPlotTabView x:Name="MirrorPlotTabView" />
+            </TabItem>
+
             <!--Deconvolution Exploration tab-->
             <TabItem Header="{Binding TabHeader}" IsEnabled="{Binding IsTabEnabled}" Background="DarkGray"
                      d:DataContext="{d:DesignInstance guiFunctions:DeconExplorationTabViewModel, IsDesignTimeCreatable=True}"

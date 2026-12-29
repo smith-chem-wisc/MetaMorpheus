@@ -227,12 +227,14 @@ public class MetaDrawDataLoaderTests
         bioTab.DatabasePaths.Add(dbPath);
         var deconTab = new DeconExplorationTabViewModel(logic);
         var chimeraTab = new ChimeraAnalysisTabViewModel("C:\\Export");
+        var mirrorTab = new MirrorPlotTabViewModel("C:\\Export");
 
         var errors = loader.LoadAllAsync(
             loadSpectra: true,
             loadPsms: true,
             loadLibraries: true,
             chimeraTabViewModel: chimeraTab,
+            mirrorPlotTabViewModel: mirrorTab,
             bioPolymerTabViewModel: bioTab,
             deconExplorationTabViewModel: deconTab);
         errors.Wait(); // wait for base processing to finish
@@ -243,6 +245,22 @@ public class MetaDrawDataLoaderTests
         Assert.That(bioTab.IsTabEnabled, Is.True);
         Assert.That(deconTab.IsTabEnabled, Is.True);
         Assert.That(chimeraTab.IsTabEnabled, Is.True);
+        Assert.That(mirrorTab.IsTabEnabled, Is.True);
+        Assert.That(mirrorTab.AllFilteredPsms, Is.Not.Empty);
+        Assert.That(mirrorTab.ExportDirectory, Is.EqualTo(Path.GetDirectoryName(smPath)));
+    }
+
+    [Test]
+    public void ProcessMirrorTab_Cancelled_DoesNotEnableTabOrProcess()
+    {
+        var tab = new MirrorPlotTabViewModel("C:\\Export");
+        tab.IsTabEnabled = false;
+        var cts = new CancellationTokenSource();
+        cts.Cancel();
+        loader.GetType().GetMethod("ProcessMirrorTab", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            ?.Invoke(loader, new object[] { tab, "C:\\Export", cts.Token });
+        Assert.That(tab.IsTabEnabled, Is.False);
+        Assert.That(tab.AllFilteredPsms, Is.Empty);
     }
 
     [Test]
