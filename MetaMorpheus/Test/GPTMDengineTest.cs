@@ -140,10 +140,10 @@ namespace Test
         /// </summary>
 
         [Test]
-        [TestCase("NNNPPP", "accession", "A", @"not applied", 1, 3, 0, 3, "accession")]
+        [TestCase("NNNPPP", "accession", "A", @"not applied", 1, 2, 1, 1, "accession")]
         // the peptide spans the applied variant, so its sites (P1 on the variant, P4-P6 beside it) go to the variant's own modifications
-        [TestCase("NNNPPP", "accession", "A", @"1\t50000000\t.\tA\tG\t.\tPASS\tANN=G||||||||||||||||\tGT:AD:DP\t1/1:30,30:30", 1, 3, 0, 3, "accession_N1A")]
-        [TestCase("NNNPPP", "accession", "P", @"1\t50000000\t.\tA\tG\t.\tPASS\tANN=G||||||||||||||||\tGT:AD:DP\t1/1:30,30:30", 1, 4, 0, 4, "accession_N1P")]
+        [TestCase("NNNPPP", "accession", "A", @"1\t50000000\t.\tA\tG\t.\tPASS\tANN=G||||||||||||||||\tGT:AD:DP\t1/1:30,30:30", 1, 2, 1, 1, "accession_N1A")]
+        [TestCase("NNNPPP", "accession", "P", @"1\t50000000\t.\tA\tG\t.\tPASS\tANN=G||||||||||||||||\tGT:AD:DP\t1/1:30,30:30", 1, 2, 1, 1, "accession_N1P")]
         public static void TestCombos(string proteinSequence, string accession, string variantAA, string sequenceVariantDescription, int numModHashes, int numModifiedResidues, int numModifiedResiduesN, int numModifiedResiduesP, string accessionOfSites)
         {
             List<SpectralMatch> allIdentifications = null;
@@ -179,6 +179,38 @@ namespace Test
             Assert.That(res.Mods[accessionOfSites].Count, Is.EqualTo(numModifiedResidues));
             Assert.That(res.Mods[accessionOfSites].Where(b => b.Item2.OriginalId.Equals("21")).Count(), Is.EqualTo(numModifiedResiduesN));
             Assert.That(res.Mods[accessionOfSites].Where(b => b.Item2.OriginalId.Equals("16")).Count(), Is.EqualTo(numModifiedResiduesP));
+        }
+
+        /// <summary>
+        /// A combo mass must write both members of the pair on one identification (issue #2926).
+        /// </summary>
+        [Test]
+        public static void GptmdComboWritesBothModificationsOnOneIdentification()
+        {
+            ModificationMotif.TryGetMotif("N", out ModificationMotif motifN);
+            ModificationMotif.TryGetMotif("P", out ModificationMotif motifP);
+            const double massN = 21.981943;
+            const double massP = 15.994915;
+            var gptmdModifications = new List<Modification>
+            {
+                new Modification(_originalId: "21", _modificationType: "mt", _target: motifN, _locationRestriction: "Anywhere.", _monoisotopicMass: massN),
+                new Modification(_originalId: "16", _modificationType: "mt", _target: motifP, _locationRestriction: "Anywhere.", _monoisotopicMass: massP)
+            };
+            IEnumerable<Tuple<double, double>> combos = new List<Tuple<double, double>> { Tuple.Create(massN, massP) };
+            Tolerance precursorMassTolerance = new PpmTolerance(10);
+            var protein = new Protein("NAPPP", "accession");
+            CommonParameters commonParameters = new CommonParameters(digestionParams: new DigestionParams(minPeptideLength: 5));
+            var modPep = protein.Digest(commonParameters.DigestionParams, new List<Modification>(), new List<Modification>()).First();
+            MsDataScan dfd = new MsDataScan(new MzSpectrum(new double[] { 1 }, new double[] { 1 }, false), 0, 1, true, Polarity.Positive, double.NaN, null, null, MZAnalyzerType.Orbitrap, double.NaN, null, null, "scan=1", double.NaN, null, null, double.NaN, null, DissociationType.AnyActivationType, 0, null);
+            Ms2ScanWithSpecificMass scan = new Ms2ScanWithSpecificMass(dfd, (new Proteomics.AminoAcidPolymer.Peptide(modPep.BaseSequence).MonoisotopicMass + massN + massP).ToMz(1), 1, "filepath", new CommonParameters());
+            SpectralMatch match = new PeptideSpectralMatch(modPep, 0, 0, 0, scan, commonParameters, new List<MatchedFragmentIon>());
+            match.SetFdrValues(1, 0, 0, 1, 0, 0, 0, 0);
+            match.SetMs2Scan(scan.TheScan);
+            var engine = new GptmdEngine(new List<SpectralMatch> { match }, gptmdModifications, combos, new Dictionary<string, Tolerance> { { "filepath", precursorMassTolerance } }, commonParameters, null, new List<string>(), null);
+            var res = (GptmdResults)engine.Run();
+            Assert.That(res.Mods["accession"], Has.Count.EqualTo(2));
+            Assert.That(res.Mods["accession"].Single(t => t.Item2.OriginalId == "21").Item1, Is.EqualTo(1));
+            Assert.That(res.Mods["accession"].Single(t => t.Item2.OriginalId == "16").Item1, Is.EqualTo(3));
         }
 
         [Test]
@@ -306,8 +338,10 @@ namespace Test
         [TestCase("P", "PETID", "C-terminal.", 1, 5, 1, false)]
         [TestCase("P", "PETID", "Peptide C-terminal.", 1, 5, 1, false)]
         [TestCase("E", "PETID", "Anywhere.", 2, 5, 2, true)]
-        [TestCase("E", "PETID", "N-terminal.", 2, 5, 2, true)]
+        [TestCase("E", "PETID", "N-terminal.", 2, 5, 2, false)]
         [TestCase("E", "PETID", "Peptide N-terminal.", 2, 5, 2, false)]
+        [TestCase("P", "MPETID", "N-terminal.", 1, 5, 2, true)]
+        [TestCase("E", "MPETID", "N-terminal.", 2, 6, 1, false)]
         [TestCase("E", "PETID", "C-terminal.", 2, 5, 2, false)]
         [TestCase("E", "PETID", "Peptide C-terminal.", 2, 5, 2, false)]
         [TestCase("D", "PETID", "Anywhere.", 5, 5, 5, true)]
