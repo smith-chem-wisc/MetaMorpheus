@@ -78,8 +78,16 @@ namespace EngineLayer.Gptmd
 
             if (attemptToLocalize.LocationRestriction == "Anywhere.")
                 return true;
-            if (attemptToLocalize.LocationRestriction is "N-terminal." or "5'-terminal." && (proteinOneBasedIndex <= 2))
-                return true;
+            if (attemptToLocalize.LocationRestriction is "N-terminal." or "5'-terminal.")
+            {
+                if (peptideOneBasedIndex != 1)
+                    return false;
+                if (proteinOneBasedIndex == 1)
+                    return true;
+                return proteinOneBasedIndex == 2
+                    && protein.Length >= 1
+                    && protein.BaseSequence[0] == 'M';
+            }
             if (attemptToLocalize.LocationRestriction is "Peptide N-terminal." or "Oligo 5'-terminal." && peptideOneBasedIndex == 1)
                 return true;
             if (attemptToLocalize.LocationRestriction is "Peptide C-terminal." or "Oligo 3'-terminal." && peptideOneBasedIndex == peptideLength)
@@ -195,6 +203,18 @@ namespace EngineLayer.Gptmd
                                 }
                             }
                         }
+
+                        ReplaceAmbiguousComboSecondMembersWithBestPair(psm, pepWithSetMods, Combos,
+                            FilePathToPrecursorMassTolerance[fileName], CommonParameters, dissociationType, ms2ScanWithSpecificMass.Value,
+                            peptideTheorProducts, originalScore, bestMatches, ref cleavageBlocking);
+
+                        AddMissingComboFirstModifications(psm, pepWithSetMods, Combos,
+                            FilePathToPrecursorMassTolerance[fileName], CommonParameters, dissociationType, ms2ScanWithSpecificMass.Value,
+                            peptideTheorProducts, originalScore, bestMatches, ref cleavageBlocking);
+
+                        TrimRedundantComboSecondMembers(psm, pepWithSetMods, Combos,
+                            FilePathToPrecursorMassTolerance[fileName], CommonParameters, dissociationType, ms2ScanWithSpecificMass.Value,
+                            peptideTheorProducts, originalScore, bestMatches, ref cleavageBlocking);
 
                         foreach (var match in bestMatches)
                         {
@@ -611,6 +631,305 @@ namespace EngineLayer.Gptmd
                     foreach (var mod in GetPossibleMods(psm, allMods, combos, precursorTolerance, peptideWithSetModifications, commonParameters, candidateMassOffset + m1))
                         yield return mod;
                 }
+            }
+        }
+
+        private const double ComboModMassTolerance = 0.005;
+
+        private static bool ModMassMatchesComboMember(Modification modification, double comboMass) =>
+            modification.ValidModification && modification.MonoisotopicMass.HasValue
+            && Math.Abs(modification.MonoisotopicMass.Value - comboMass) < ComboModMassTolerance;
+
+        /// <summary>
+        /// A combo mass with only ambiguous second-member sites is replaced by the single best-scoring (mod1, mod2) pair.
+        /// </summary>
+        private void ReplaceAmbiguousComboSecondMembersWithBestPair(SpectralMatch psm, IBioPolymerWithSetMods peptideWithSetModifications,
+            IEnumerable<Tuple<double, double>> combos, Tolerance precursorTolerance, CommonParameters commonParameters,
+            DissociationType dissociationType, Ms2ScanWithSpecificMass ms2ScanWithSpecificMass, List<Product> peptideTheorProducts,
+            double originalScore, List<(int site, Modification mod, string proteinAccession)> bestMatches,
+            ref CleavageBlockingPolicy? cleavageBlocking)
+        {
+            double peptideMass = peptideWithSetModifications.MonoisotopicMass;
+
+            foreach (var combo in combos)
+            {
+                double m1 = combo.Item1;
+                double m2 = combo.Item2;
+                if (!psm.MatchesCandidateMass(peptideMass + m1 + m2, precursorTolerance, commonParameters))
+                    continue;
+
+                var firstMods = GptmdModifications.Where(m => ModMassMatchesComboMember(m, m1)).ToList();
+                var secondMods = GptmdModifications.Where(m => ModMassMatchesComboMember(m, m2)).ToList();
+                if (firstMods.Count == 0 || secondMods.Count == 0)
+                    continue;
+
+                if (bestMatches.Any(b => firstMods.Any(f => ReferenceEquals(f, b.mod) || ModMassMatchesComboMember(b.mod, m1))))
+                    continue;
+
+                var secondPlaced = bestMatches.Where(b => secondMods.Any(s => ReferenceEquals(s, b.mod) || ModMassMatchesComboMember(b.mod, m2))).ToList();
+                if (secondPlaced.Count <= 1)
+                    continue;
+
+                var mod1 = firstMods[0];
+                var mod2 = secondMods[0];
+                if (!mod1.MonoisotopicMass.HasValue || !mod2.MonoisotopicMass.HasValue)
+                    continue;
+
+                double bestPairScore = double.NegativeInfinity;
+                int bestPepSeqIndex1 = -1;
+                int bestPepSeqIndex2 = -1;
+                string bestAccession1 = null;
+                string bestAccession2 = null;
+
+                for (int pepSeqIndex1 = 0; pepSeqIndex1 < peptideWithSetModifications.Length; pepSeqIndex1++)
+                {
+                    if (peptideWithSetModifications.AllModsOneIsNterminus.ContainsKey(pepSeqIndex1 + 2))
+                        continue;
+                    int indexInProtein1 = peptideWithSetModifications.OneBasedStartResidue + pepSeqIndex1;
+                    if (!ModFits(mod1, peptideWithSetModifications.Parent, pepSeqIndex1 + 1, peptideWithSetModifications.Length, indexInProtein1))
+                        continue;
+                    if (pepSeqIndex1 == peptideWithSetModifications.Length - 1
+                        && (cleavageBlocking ??= CleavageBlockingFor(peptideWithSetModifications, GptmdModifications)).Blocks(mod1, indexInProtein1)
+                        && !CleavageBlockingModifications.MayFormAfterDigestion(mod1))
+                        continue;
+
+                    for (int pepSeqIndex2 = 0; pepSeqIndex2 < peptideWithSetModifications.Length; pepSeqIndex2++)
+                    {
+                        if (pepSeqIndex1 == pepSeqIndex2)
+                            continue;
+                        if (peptideWithSetModifications.AllModsOneIsNterminus.ContainsKey(pepSeqIndex2 + 2))
+                            continue;
+                        int indexInProtein2 = peptideWithSetModifications.OneBasedStartResidue + pepSeqIndex2;
+                        if (!ModFits(mod2, peptideWithSetModifications.Parent, pepSeqIndex2 + 1, peptideWithSetModifications.Length, indexInProtein2))
+                            continue;
+                        if (pepSeqIndex2 == peptideWithSetModifications.Length - 1
+                            && (cleavageBlocking ??= CleavageBlockingFor(peptideWithSetModifications, GptmdModifications)).Blocks(mod2, indexInProtein2)
+                            && !CleavageBlockingModifications.MayFormAfterDigestion(mod2))
+                            continue;
+
+                        var newPep = peptideWithSetModifications.Localize(pepSeqIndex1, mod1.MonoisotopicMass.Value)
+                            .Localize(pepSeqIndex2, mod2.MonoisotopicMass.Value);
+                        double score = ScoreCandidate(newPep, dissociationType, ms2ScanWithSpecificMass, peptideTheorProducts, out var matchedIons);
+                        if (Filters.Any(f => !f.Passes(newPep, psm, score, originalScore, matchedIons, pepSeqIndex1 + 1, peptideWithSetModifications.Length, mod1)))
+                            continue;
+
+                        if (score <= bestPairScore)
+                            continue;
+
+                        bestPairScore = score;
+                        bestPepSeqIndex1 = pepSeqIndex1;
+                        bestPepSeqIndex2 = pepSeqIndex2;
+                        bestAccession1 = ResolveSiteInDatabase(peptideWithSetModifications, indexInProtein1).accession;
+                        bestAccession2 = ResolveSiteInDatabase(peptideWithSetModifications, indexInProtein2).accession;
+                    }
+                }
+
+                if (bestPepSeqIndex1 < 0 || bestPepSeqIndex2 < 0)
+                    continue;
+
+                int proteinIndex1 = peptideWithSetModifications.OneBasedStartResidue + bestPepSeqIndex1;
+                int proteinIndex2 = peptideWithSetModifications.OneBasedStartResidue + bestPepSeqIndex2;
+                var (site1, accession1) = ResolveSiteInDatabase(peptideWithSetModifications, proteinIndex1);
+                var (site2, accession2) = ResolveSiteInDatabase(peptideWithSetModifications, proteinIndex2);
+                if (!string.IsNullOrEmpty(bestAccession1))
+                    accession1 = bestAccession1;
+                if (!string.IsNullOrEmpty(bestAccession2))
+                    accession2 = bestAccession2;
+
+                bestMatches.RemoveAll(b => secondMods.Any(s => ReferenceEquals(s, b.mod) || ModMassMatchesComboMember(b.mod, m2)));
+                bestMatches.Add((site1, mod1, accession1));
+                bestMatches.Add((site2, mod2, accession2));
+            }
+        }
+
+        /// <summary>
+        /// When a combo mass explains the observation, <see cref="GetPossibleMods"/> yields only the second member via
+        /// recursion; this pass adds the first member at the best residue beside the placed second member(s).
+        /// </summary>
+        private void AddMissingComboFirstModifications(SpectralMatch psm, IBioPolymerWithSetMods peptideWithSetModifications,
+            IEnumerable<Tuple<double, double>> combos, Tolerance precursorTolerance,
+            CommonParameters commonParameters, DissociationType dissociationType, Ms2ScanWithSpecificMass ms2ScanWithSpecificMass,
+            List<Product> peptideTheorProducts, double originalScore,
+            List<(int site, Modification mod, string proteinAccession)> bestMatches, ref CleavageBlockingPolicy? cleavageBlocking)
+        {
+            if (bestMatches.Count == 0)
+                return;
+
+            double peptideMass = peptideWithSetModifications.MonoisotopicMass;
+            List<Modification> modList = GptmdModifications;
+
+            foreach (var combo in combos)
+            {
+                double m1 = combo.Item1;
+                double m2 = combo.Item2;
+                if (!psm.MatchesCandidateMass(peptideMass + m1 + m2, precursorTolerance, commonParameters))
+                    continue;
+
+                var firstMods = modList.Where(m => ModMassMatchesComboMember(m, m1)).ToList();
+                var secondMods = modList.Where(m => ModMassMatchesComboMember(m, m2)).ToList();
+                if (firstMods.Count == 0 || secondMods.Count == 0)
+                    continue;
+
+                int secondMemberSiteCount = bestMatches.Count(b => secondMods.Any(s => ReferenceEquals(s, b.mod) || ModMassMatchesComboMember(b.mod, m2)));
+                if (secondMemberSiteCount != 1)
+                    continue;
+
+                bool firstAlreadyPlaced = bestMatches.Any(b => firstMods.Any(f => ReferenceEquals(f, b.mod) || ModMassMatchesComboMember(b.mod, m1)));
+                if (firstAlreadyPlaced)
+                    continue;
+
+                var mod1 = firstMods[0];
+                var mod2 = secondMods.First(s => bestMatches.Any(b => ReferenceEquals(s, b.mod) || ModMassMatchesComboMember(b.mod, m2)));
+                if (!mod1.MonoisotopicMass.HasValue || !mod2.MonoisotopicMass.HasValue)
+                    continue;
+
+                int partnerPepIndex = -1;
+                for (int pepSeqIndex = 0; pepSeqIndex < peptideWithSetModifications.Length; pepSeqIndex++)
+                {
+                    int indexInProtein = peptideWithSetModifications.OneBasedStartResidue + pepSeqIndex;
+                    var (adjustedSite, _) = ResolveSiteInDatabase(peptideWithSetModifications, indexInProtein);
+                    if (bestMatches.Any(m => m.site == adjustedSite && ModMassMatchesComboMember(m.mod, m2)))
+                    {
+                        partnerPepIndex = pepSeqIndex;
+                        break;
+                    }
+                }
+
+                if (partnerPepIndex < 0)
+                    continue;
+
+                double bestMod1Score = double.NegativeInfinity;
+                int bestPepSeqIndex1 = -1;
+                string bestAccession1 = null;
+
+                for (int pepSeqIndex1 = 0; pepSeqIndex1 < peptideWithSetModifications.Length; pepSeqIndex1++)
+                {
+                    if (pepSeqIndex1 == partnerPepIndex)
+                        continue;
+                    if (peptideWithSetModifications.AllModsOneIsNterminus.ContainsKey(pepSeqIndex1 + 2))
+                        continue;
+
+                    int indexInProtein1 = peptideWithSetModifications.OneBasedStartResidue + pepSeqIndex1;
+                    if (!ModFits(mod1, peptideWithSetModifications.Parent, pepSeqIndex1 + 1, peptideWithSetModifications.Length, indexInProtein1))
+                        continue;
+                    if (pepSeqIndex1 == peptideWithSetModifications.Length - 1
+                        && (cleavageBlocking ??= CleavageBlockingFor(peptideWithSetModifications, GptmdModifications)).Blocks(mod1, indexInProtein1)
+                        && !CleavageBlockingModifications.MayFormAfterDigestion(mod1))
+                        continue;
+
+                    var newPep = peptideWithSetModifications.Localize(pepSeqIndex1, mod1.MonoisotopicMass.Value)
+                        .Localize(partnerPepIndex, mod2.MonoisotopicMass.Value);
+                    double score = ScoreCandidate(newPep, dissociationType, ms2ScanWithSpecificMass, peptideTheorProducts, out var matchedIons);
+                    if (Filters.Any(f => !f.Passes(newPep, psm, score, originalScore, matchedIons, pepSeqIndex1 + 1, peptideWithSetModifications.Length, mod1)))
+                        continue;
+
+                    if (score > bestMod1Score)
+                    {
+                        bestMod1Score = score;
+                        bestPepSeqIndex1 = pepSeqIndex1;
+                        bestAccession1 = ResolveSiteInDatabase(peptideWithSetModifications, indexInProtein1).accession;
+                    }
+                }
+
+                if (bestPepSeqIndex1 < 0)
+                    continue;
+
+                int bestIndexInProtein1 = peptideWithSetModifications.OneBasedStartResidue + bestPepSeqIndex1;
+                var (adjustedSite1, accession1) = ResolveSiteInDatabase(peptideWithSetModifications, bestIndexInProtein1);
+                if (!string.IsNullOrEmpty(bestAccession1))
+                    accession1 = bestAccession1;
+                bestMatches.Add((adjustedSite1, mod1, accession1));
+            }
+        }
+
+        /// <summary>
+        /// After the first combo member is placed beside multiple ambiguous second-member sites, keep the partner
+        /// with the best combined score and drop the other second-member sites for that combo mass.
+        /// </summary>
+        private void TrimRedundantComboSecondMembers(SpectralMatch psm, IBioPolymerWithSetMods peptideWithSetModifications,
+            IEnumerable<Tuple<double, double>> combos, Tolerance precursorTolerance, CommonParameters commonParameters,
+            DissociationType dissociationType, Ms2ScanWithSpecificMass ms2ScanWithSpecificMass, List<Product> peptideTheorProducts,
+            double originalScore, List<(int site, Modification mod, string proteinAccession)> bestMatches,
+            ref CleavageBlockingPolicy? cleavageBlocking)
+        {
+            double peptideMass = peptideWithSetModifications.MonoisotopicMass;
+
+            foreach (var combo in combos)
+            {
+                double m1 = combo.Item1;
+                double m2 = combo.Item2;
+                if (!psm.MatchesCandidateMass(peptideMass + m1 + m2, precursorTolerance, commonParameters))
+                    continue;
+
+                var firstMods = GptmdModifications.Where(m => ModMassMatchesComboMember(m, m1)).ToList();
+                var secondMods = GptmdModifications.Where(m => ModMassMatchesComboMember(m, m2)).ToList();
+                if (firstMods.Count == 0 || secondMods.Count == 0)
+                    continue;
+
+                var firstPlaced = bestMatches.Where(b => firstMods.Any(f => ReferenceEquals(f, b.mod) || ModMassMatchesComboMember(b.mod, m1))).ToList();
+                var secondPlaced = bestMatches.Where(b => secondMods.Any(s => ReferenceEquals(s, b.mod) || ModMassMatchesComboMember(b.mod, m2))).ToList();
+                if (firstPlaced.Count != 1 || secondPlaced.Count <= 1)
+                    continue;
+
+                var mod1 = firstPlaced[0].mod;
+                if (!mod1.MonoisotopicMass.HasValue)
+                    continue;
+
+                int partnerPepIndex = -1;
+                for (int pepSeqIndex = 0; pepSeqIndex < peptideWithSetModifications.Length; pepSeqIndex++)
+                {
+                    int indexInProtein = peptideWithSetModifications.OneBasedStartResidue + pepSeqIndex;
+                    var (adjustedSite, _) = ResolveSiteInDatabase(peptideWithSetModifications, indexInProtein);
+                    if (firstPlaced[0].site == adjustedSite)
+                    {
+                        partnerPepIndex = pepSeqIndex;
+                        break;
+                    }
+                }
+
+                if (partnerPepIndex < 0)
+                    continue;
+
+                var mod1PepIndex = partnerPepIndex;
+                int bestSecondPepIndex = -1;
+                double bestPairScore = double.NegativeInfinity;
+
+                foreach (var second in secondPlaced)
+                {
+                    for (int pepSeqIndex2 = 0; pepSeqIndex2 < peptideWithSetModifications.Length; pepSeqIndex2++)
+                    {
+                        int indexInProtein2 = peptideWithSetModifications.OneBasedStartResidue + pepSeqIndex2;
+                        var (adjustedSite2, _) = ResolveSiteInDatabase(peptideWithSetModifications, indexInProtein2);
+                        if (adjustedSite2 != second.site)
+                            continue;
+
+                        if (!second.mod.MonoisotopicMass.HasValue)
+                            continue;
+
+                        var newPep = peptideWithSetModifications.Localize(mod1PepIndex, mod1.MonoisotopicMass.Value)
+                            .Localize(pepSeqIndex2, second.mod.MonoisotopicMass.Value);
+                        double score = ScoreCandidate(newPep, dissociationType, ms2ScanWithSpecificMass, peptideTheorProducts, out var matchedIons);
+                        if (Filters.Any(f => !f.Passes(newPep, psm, score, originalScore, matchedIons, mod1PepIndex + 1, peptideWithSetModifications.Length, mod1)))
+                            continue;
+
+                        if (score > bestPairScore)
+                        {
+                            bestPairScore = score;
+                            bestSecondPepIndex = pepSeqIndex2;
+                        }
+                        break;
+                    }
+                }
+
+                if (bestSecondPepIndex < 0)
+                    continue;
+
+                int keepSite = ResolveSiteInDatabase(peptideWithSetModifications, peptideWithSetModifications.OneBasedStartResidue + bestSecondPepIndex).site;
+                Modification keepMod = secondPlaced.First(s => s.site == keepSite).mod;
+                string keepAccession = secondPlaced.First(s => s.site == keepSite).proteinAccession;
+
+                bestMatches.RemoveAll(b => secondMods.Any(s => ReferenceEquals(s, b.mod) || ModMassMatchesComboMember(b.mod, m2)));
+                bestMatches.Add((keepSite, keepMod, keepAccession));
             }
         }
     }
