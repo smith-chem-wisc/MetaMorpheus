@@ -62,6 +62,17 @@ public static class TaskWindowSearchMode
             : shown;
 
     /// <summary>
+    /// The search mode the file-specific settings window saves, which it has no control for: the one the file had, as long as
+    /// the protease it came with is still the one being saved. Choosing another protease, or none, gives the file the task's
+    /// search mode again (null).
+    /// </summary>
+    /// <param name="loaded">The search mode the window read from the file, or null when the file sets none.</param>
+    /// <param name="loadedProtease">The protease the window read from the same file, or null when the file names none.</param>
+    /// <param name="savedProtease">The protease being saved, or null when the window's protease box is not ticked.</param>
+    public static CleavageSpecificity? ForFileSpecificSave(CleavageSpecificity? loaded, DigestionAgent loadedProtease, DigestionAgent savedProtease) =>
+        Equals(loadedProtease, savedProtease) ? loaded : null;
+
+    /// <summary>
     /// The protease a window shows and saves for a loaded task: the one the user chose. That is
     /// <see cref="DigestionParams.SpecificProtease"/>, because for a non-specific search <see cref="DigestionParams.Protease"/>
     /// is singleN or singleC.

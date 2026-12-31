@@ -309,6 +309,7 @@ public class ParallelSearchTask : SearchTask
             unhonoured.Add($"{nameof(TaskLayer.FileSpecificParameters.DigestionAgent)} ({fileSettings.DigestionAgent.Name} for the file, "
                 + $"{taskDigestion.DigestionAgent.Name} for the task)");
         }
+        Check(nameof(TaskLayer.FileSpecificParameters.SearchModeType), fileSettings.SearchModeType, taskDigestion.SearchModeType);
         Check(nameof(TaskLayer.FileSpecificParameters.MinPeptideLength), fileSettings.MinPeptideLength, taskDigestion.MinLength);
         Check(nameof(TaskLayer.FileSpecificParameters.MaxPeptideLength), fileSettings.MaxPeptideLength, taskDigestion.MaxLength);
         Check(nameof(TaskLayer.FileSpecificParameters.MaxMissedCleavages), fileSettings.MaxMissedCleavages, taskDigestion.MaxMissedCleavages);

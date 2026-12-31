@@ -263,6 +263,22 @@ namespace Test.GuiTests
         }
 
         /// <summary>
+        /// The file-specific settings window shows a file's protease but not its search mode. Saving it unchanged keeps the
+        /// file semi-specific (an old file naming "semi-trypsin" is shown as trypsin); another protease, or none, does not.
+        /// </summary>
+        [Test]
+        [TestCase(CleavageSpecificity.Semi, "trypsin", "trypsin", CleavageSpecificity.Semi)]
+        [TestCase(CleavageSpecificity.Semi, null, null, CleavageSpecificity.Semi)]
+        [TestCase(CleavageSpecificity.Semi, "trypsin", "Asp-N", null)]
+        [TestCase(CleavageSpecificity.Semi, "trypsin", null, null)]
+        [TestCase(null, "trypsin", "trypsin", null)]
+        public static void ForFileSpecificSave_KeepsTheFilesSearchModeWithItsProtease(CleavageSpecificity? loaded, string loadedProtease, string savedProtease, CleavageSpecificity? expected)
+        {
+            Protease Named(string name) => name == null ? null : ProteaseDictionary.Dictionary[name];
+            Assert.That(TaskWindowSearchMode.ForFileSpecificSave(loaded, Named(loadedProtease), Named(savedProtease)), Is.EqualTo(expected));
+        }
+
+        /// <summary>
         /// For a non-specific search, DigestionParams.Protease is singleN or singleC; the window must show, and save, the
         /// protease the user chose, which is SpecificProtease. Saving singleN as the protease would lose trypsin's cleavage
         /// sites, which still limit missed cleavages.

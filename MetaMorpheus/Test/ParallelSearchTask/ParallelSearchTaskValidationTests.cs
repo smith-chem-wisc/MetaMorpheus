@@ -155,7 +155,7 @@ public class ParallelSearchTaskValidationTests
         string spectraCopy = Path.Combine(spectraFolder, Path.GetFileName(SpectraPath));
         File.Copy(SpectraPath, spectraCopy, true);
         File.WriteAllText(Path.ChangeExtension(spectraCopy, ".toml"),
-            $"DissociationType = \"ETD\"{Environment.NewLine}MaxMissedCleavages = 5{Environment.NewLine}");
+            $"DissociationType = \"ETD\"{Environment.NewLine}MaxMissedCleavages = 5{Environment.NewLine}SearchModeType = \"Semi\"{Environment.NewLine}");
 
         var task = CreateTask(new CommonParameters(dissociationType: DissociationType.HCD));
         var exception = RunAndExpectRejection(task,
@@ -166,6 +166,7 @@ public class ParallelSearchTaskValidationTests
             Assert.That(exception.Message, Does.Contain(Path.GetFileName(spectraCopy)));
             Assert.That(exception.Message, Does.Contain("DissociationType (ETD for the file, HCD for the task)"));
             Assert.That(exception.Message, Does.Contain("MaxMissedCleavages (5 for the file, 2 for the task)"));
+            Assert.That(exception.Message, Does.Contain("SearchModeType (Semi for the file, Full for the task)"));
         });
     }
 
