@@ -1,11 +1,13 @@
 using Chemistry;
 using EngineLayer;
+using EngineLayer.DatabaseLoading;
 using NUnit.Framework;
 using Omics.Modifications;
 using Proteomics;
 using Proteomics.ProteolyticDigestion;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using TaskLayer;
@@ -19,16 +21,16 @@ namespace Test
     [NonParallelizable] // subscribes to the static MetaMorpheusTask.WarnHandler
     public static class FixedModificationConflictsTests
     {
-        private static Modification Mod(string motif, string location, string formula, string id = null)
+        private static Modification Mod(string motif, string location, string formula, string id = null, string type = "Test")
         {
             ModificationMotif.TryGetMotif(motif, out var target);
-            return new Modification(_originalId: id ?? formula, _modificationType: "Test", _target: target,
+            return new Modification(_originalId: id ?? formula, _modificationType: type, _target: target,
                 _locationRestriction: location, _chemicalFormula: ChemicalFormula.ParseFormula(formula));
         }
 
         /// <summary>The modification at each position of every peptide of a protein that has each motif used below.</summary>
         private static Dictionary<(int, int, int), Modification> Digest(params Modification[] fixedMods) =>
-            new Protein("MCNASKPEPCTIDEKNGTCIKLQDWEK", "P1")
+            new Protein("MCNASKPEPCTIDEKNGTCIKLQDWEKMCAK", "P1")
                 .Digest(new DigestionParams(minPeptideLength: 1), fixedMods.ToList(), new List<Modification>())
                 .SelectMany(p => p.AllModsOneIsNterminus.Select(m => (p.OneBasedStartResidue, p.OneBasedEndResidue, m.Key, m.Value)))
                 .Distinct()
@@ -57,6 +59,10 @@ namespace Test
             Assert.That(bothFit.Any(), Is.EqualTo(sharedMotif != null), "premise: the test protein tells the two cases apart");
             Assert.That(bothFit.Select(place => together[place]), Is.All.EqualTo(second));
 
+            // and one that fits nowhere else is never applied, so it is not listed as used
+            var applied = FixedModificationConflicts.WithoutNeverApplied(new[] { first, second });
+            Assert.That(applied.Where(mod => Digest(mod).Any()), Is.EquivalentTo(together.Values.Distinct()));
+
             var messages = FixedModificationConflicts.Describe(new[] { first, second });
             Assert.That(messages, sharedMotif == null
                 ? Is.Empty
@@ -72,14 +78,20 @@ namespace Test
         [TestCase("N-terminal.", "N-terminal.", true)]
         [TestCase("N-terminal.", "Peptide N-terminal.", false)] // the protein's terminus is preferred on purpose
         [TestCase("Peptide N-terminal.", "Anywhere.", false)] // the terminus and the first residue are two places
+        [TestCase("Anywhere.", "Peptide N-terminal.", false)]
         [TestCase("Peptide N-terminal.", "Peptide C-terminal.", false)]
         public static void TerminusConflict(string firstLocation, string secondLocation, bool conflict)
         {
-            var messages = FixedModificationConflicts.Describe(new[] { Mod("X", firstLocation, "O1"), Mod("X", secondLocation, "C6H7N1O2") });
+            var mods = new[] { Mod("X", firstLocation, "O1"), Mod("X", secondLocation, "C6H7N1O2") };
+            var applied = FixedModificationConflicts.WithoutNeverApplied(mods);
+            Assert.That(applied, Is.EqualTo(conflict ? new[] { mods[1] } : mods));
+            Assert.That(applied, Is.EquivalentTo(Digest(mods).Values.Distinct()), "the ones digestion uses");
+
+            var messages = FixedModificationConflicts.Describe(mods);
             Assert.That(messages, conflict
                 ? Is.EqualTo(new[]
                 {
-                    $"Fixed modifications O1 on X (Test) and C6H7N1O2 on X (Test) fit the same terminus ({firstLocation.TrimEnd('.')}). Only one of them will be applied, " +
+                    $"Fixed modification O1 on X (Test) will not be applied to X ({firstLocation.TrimEnd('.')}). C6H7N1O2 on X (Test) will be used there instead, " +
                     "because a terminus can carry only one fixed modification. Remove the one your sample does not have or, if a terminus carries both, replace them with one custom modification of their combined mass."
                 })
                 : Is.Empty);
@@ -109,6 +121,44 @@ namespace Test
             Assert.That(warned, Is.EquivalentTo(lostTo));
         }
 
+        /// <summary>The same for a terminus: of those with one location restriction, digestion uses the last that fits.</summary>
+        [Test, Combinatorial]
+        public static void OfThreeModificationsOfATerminusTheWarningsNameTheOneDigestionUses(
+            [Values("Peptide N-terminal.", "N-terminal.")] string location,
+            [Values("X X X", "X M X", "X M M", "M X M", "X X M", "M M X")] string motifs)
+        {
+            var mods = new[] { "First", "Middle", "Last" }
+                .Zip(motifs.Split(' '), new[] { "O1", "O2", "O3" }).Select(m => Mod(m.Second, location, m.Third, m.First)).ToArray();
+
+            var together = Digest(mods);
+            var lostTo = mods.SelectMany(mod => Digest(mod).Keys.Where(place => together[place] != mod).Select(place => (mod.OriginalId, together[place].OriginalId))).Distinct();
+
+            var warned = FixedModificationConflicts.Describe(mods)
+                .Select(message => Regex.Match(message, @"^Fixed modification (\w+) on \w+ \(Test\) will not be applied to \w+ \((Peptide )?N-terminal\)\. (\w+) on \w+ \(Test\) will be used"))
+                .Select(match => (match.Groups[1].Value, match.Groups[3].Value));
+            Assert.That(warned, Is.EquivalentTo(lostTo));
+            Assert.That(FixedModificationConflicts.WithoutNeverApplied(mods), Is.EquivalentTo(together.Values.Distinct()));
+        }
+
+        /// <summary>
+        /// A protease's own modification (CNBr's homoserine lactone) has the location restriction of a terminus, but digestion puts it
+        /// on the residue at the cut, so one of the terminus itself is applied beside it. Neither is a conflict or left out.
+        /// </summary>
+        [Test]
+        public static void AProteaseModificationDoesNotCompeteWithOneOfTheTerminus(
+            [Values("Peptide N-terminal.", "Peptide C-terminal.")] string location, [Values] bool proteaseFirst)
+        {
+            var mods = new List<Modification> { Mod("X", location, "O1", type: "Protease"), Mod("X", location, "O2") };
+            if (!proteaseFirst)
+            {
+                mods.Reverse();
+            }
+
+            Assert.That(Digest(mods.ToArray()).Values.Distinct(), Is.EquivalentTo(mods), "premise: digestion applies both");
+            Assert.That(FixedModificationConflicts.WithoutNeverApplied(mods), Is.EqualTo(mods));
+            Assert.That(FixedModificationConflicts.Describe(mods), Is.Empty);
+        }
+
         /// <summary>
         /// On X, N and Nxs, the one on N wins at N but not at Nxs, where the one on Nxs does: the message about N names that
         /// exception, and the two messages about Nxs name its winner. At N3 (an Nxs) of the test protein, digestion uses Last;
@@ -132,15 +182,33 @@ namespace Test
             Assert.That(used, Is.EquivalentTo(new[] { (3, "Last"), (16, "Middle") }));
         }
 
-        /// <summary>Every peptide gets First or Last, which have the same mass, so only Middle is lost.</summary>
+        /// <summary>
+        /// The same for a terminus: on X, X and M, the second is used on every peptide but one starting with M, which gets the third.
+        /// <see cref="OfThreeModificationsOfATerminusTheWarningsNameTheOneDigestionUses"/> checks these motifs against digestion.
+        /// </summary>
         [Test]
-        public static void OfThreeModificationsOfATerminusOnlyTheOneNeverUsedIsReported()
+        public static void AWinnerOfATerminusIsNamedWithTheExceptionToo()
+        {
+            const string location = "Peptide N-terminal.";
+            var messages = FixedModificationConflicts.Describe(new[] { Mod("X", location, "O1", "First"), Mod("X", location, "O2", "Middle"), Mod("M", location, "O3", "Last") });
+
+            Assert.That(messages.Select(m => m[..m.IndexOf(", because", StringComparison.Ordinal)]), Is.EqualTo(new[]
+            {
+                "Fixed modification First on X (Test) will not be applied to X (Peptide N-terminal). Middle on X (Test) will be used there instead, except at M",
+                "Fixed modification First on X (Test) will not be applied to M (Peptide N-terminal). Last on M (Test) will be used there instead",
+                "Fixed modification Middle on X (Test) will not be applied to M (Peptide N-terminal). Last on M (Test) will be used there instead",
+            }));
+        }
+
+        /// <summary>Every peptide gets Last. First is not used either, but it has Last's mass, so the search is the same and only Middle is reported.</summary>
+        [Test]
+        public static void OfThreeModificationsOfATerminusOneWithTheMassOfTheUsedOneIsNotReported()
         {
             var messages = FixedModificationConflicts.Describe(new[]
             {
                 Mod("X", "Peptide N-terminal.", "O1", "First"), Mod("X", "Peptide N-terminal.", "O2", "Middle"), Mod("X", "Peptide N-terminal.", "O1", "Last")
             });
-            Assert.That(messages.Single(), Does.StartWith("Fixed modifications Middle on X (Test) and Last on X (Test) fit the same terminus"));
+            Assert.That(messages.Single(), Does.StartWith("Fixed modification Middle on X (Test) will not be applied to X (Peptide N-terminal). Last on X (Test) will be used there instead"));
         }
 
         [Test]
@@ -174,6 +242,36 @@ namespace Test
                 "Fixed modification Carbamidomethyl on C (Common Fixed) will not be applied to C. Nethylmaleimide on C (Unimod) will be used there instead, " +
                 "because a residue can carry only one fixed modification. Remove the one your sample does not have or, if a residue carries both, replace them with one custom modification of their combined mass."
             }));
+        }
+
+        /// <summary>The files that describe a search name only the fixed modifications it applied.</summary>
+        [Test]
+        public static void OutputsDoNotNameAFixedModificationThatWasNeverApplied()
+        {
+            string testData = Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData");
+            string output = Path.Combine(TestContext.CurrentContext.TestDirectory, nameof(OutputsDoNotNameAFixedModificationThatWasNeverApplied));
+            var task = new SearchTask
+            {
+                SearchParameters = new SearchParameters { WriteSdrf = true, WritePepXml = true, DoLabelFreeQuantification = false },
+                CommonParameters = new CommonParameters(listOfModsFixed: new CommonParameters().ListOfModsFixed.Append(("Unimod", "Nethylmaleimide on C")))
+            };
+            Directory.CreateDirectory(output);
+            task.RunTask(output, new List<DbForTask> { new DbForTask(Path.Combine(testData, "smalldb.fasta"), false) },
+                new List<string> { Path.Combine(testData, "SmallCalibratible_Yeast.mzML") }, "");
+
+            Assert.That(File.ReadAllText(Path.Combine(output, "AutoGeneratedManuscriptProse.txt")),
+                Does.Contain("fixed modifications = Carbamidomethyl on U, Nethylmaleimide on C; "));
+
+            string pepXml = File.ReadAllText(Directory.GetFiles(output, "*.pep.XML", SearchOption.AllDirectories).Single());
+            Assert.That(pepXml, Does.Contain("Fixed Modifications: Nethylmaleimide on C").And.Not.Contain("Fixed Modifications: Carbamidomethyl on C"));
+
+            string mzId = File.ReadAllText(Directory.GetFiles(output, "*.mzID", SearchOption.AllDirectories).Single());
+            Assert.That(Regex.Matches(mzId, "fixedMod=\"true\" massDelta=\"(\\d+)\\.\\d+\" residues=\"C\"").Select(m => m.Groups[1].Value), Is.EqualTo(new[] { "125" }));
+
+            string sdrf = File.ReadAllText(Path.Combine(output, "experiment.sdrf.tsv"));
+            Assert.That(sdrf, Does.Contain("NT=Nethylmaleimide;").And.Not.Contain("NT=Carbamidomethyl;AC=UNIMOD:4;TA=C;"));
+
+            Directory.Delete(output, true);
         }
 
         private static List<string> WarningsOfTaskWith(IEnumerable<(string, string)> fixedMods)

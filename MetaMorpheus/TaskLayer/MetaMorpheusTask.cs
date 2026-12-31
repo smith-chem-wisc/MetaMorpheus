@@ -1390,6 +1390,9 @@ namespace TaskLayer
             {
                 Warn(conflict);
             }
+            // Digestion would not use the others. The files that describe the search list what is returned here, and GPTMD takes the
+            // masses of the modifications it can replace from it.
+            fixedModifications = FixedModificationConflicts.WithoutNeverApplied(fixedModifications);
         }
 
         protected void WritePrunedDatabase(List<SpectralMatch> allSpectralMatches, List<IBioPolymer> bioPolymersToWrite, Dictionary<string, int> modificationsToWrite, List<DbForTask> inputDatabases, string outputDirectory, string taskId)
