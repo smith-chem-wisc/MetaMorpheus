@@ -253,7 +253,7 @@ namespace EngineLayer
             // 32-thread Parallel.ForEach -- spends the run queueing rather than predicting. Warming here
             // leaves every later call a dictionary lookup.
             IRetentionTimePredictor basePredictor = rtPredictor ?? new SSRCalc3RetentionTimePredictor();
-            _replacedRetentionTimePredictor = rtPredictor == null ? fileSpecificParameters.First().fileSpecificParameters.RTPredictorName : null;
+            _replacedRetentionTimePredictor = rtPredictor == null ? FdrAnalysisEngine.GetRequestedRTPredictorName(fileSpecificParameters) : null;
             RetentionTimePredictor = TrainingVariables.Contains("HydrophobicityZScore")
                 ? PrewarmedRetentionTimePredictor.Warm(basePredictor, PeptidesToPredict(psms), MaxThreadsForWarming(fileSpecificParameters))
                 : basePredictor;
