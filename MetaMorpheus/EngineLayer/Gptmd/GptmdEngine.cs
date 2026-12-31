@@ -150,6 +150,7 @@ namespace EngineLayer.Gptmd
                             .Concat(GetModsReplacingFixedOnes(psm, FilePathToPrecursorMassTolerance[fileName], pepWithSetMods));
 
                         double bestScore = 0;
+                        var candidates = new List<Candidate>();
                         CleavageBlockingPolicy? cleavageBlocking = null; // built on first use, once per peptide
 
                         foreach (var (mod, replaces) in possibleModifications)
@@ -175,24 +176,27 @@ namespace EngineLayer.Gptmd
                                 double score = ScoreCandidate(newPep, dissociationType, ms2ScanWithSpecificMass.Value, peptideTheorProducts, out var matchedIons);
 
                                 int modSiteInPeptideResidue = pepSeqIndex + 1;
-                                if (Filters.Any(f => !f.Passes(newPep, psm, score, originalScore, matchedIons, modSiteInPeptideResidue, pepWithSetMods.Length, mod)))
-                                    continue;
+                                var rejectedBy = Filters.Where(f => !f.Passes(newPep, psm, score, originalScore, matchedIons, modSiteInPeptideResidue, pepWithSetMods.Length, mod)).ToList();
+                                candidates.Add(new Candidate(indexInProtein, mod, [], score, rejectedBy));
+                            }
+                        }
 
-                                if (score < bestScore - ScoreTolerance)
-                                    continue;
+                        foreach (var candidate in WithoutRejected(candidates))
+                        {
+                            if (candidate.Score < bestScore - ScoreTolerance)
+                                continue;
 
-                                var (adjustedSite, accession) = ResolveSiteInDatabase(pepWithSetMods, indexInProtein);
+                            var (adjustedSite, accession) = ResolveSiteInDatabase(pepWithSetMods, candidate.IndexInProtein);
 
-                                if (score > bestScore + ScoreTolerance) // new high score, reset list
-                                {
-                                    bestScore = score;
-                                    bestMatches.Clear();
-                                    bestMatches.Add((adjustedSite, mod, accession));
-                                }
-                                else if (Math.Abs(score - bestScore) <= ScoreTolerance)
-                                {
-                                    bestMatches.Add((adjustedSite, mod, accession));
-                                }
+                            if (candidate.Score > bestScore + ScoreTolerance) // new high score, reset list
+                            {
+                                bestScore = candidate.Score;
+                                bestMatches.Clear();
+                                bestMatches.Add((adjustedSite, candidate.Mod, accession));
+                            }
+                            else if (Math.Abs(candidate.Score - bestScore) <= ScoreTolerance)
+                            {
+                                bestMatches.Add((adjustedSite, candidate.Mod, accession));
                             }
                         }
 
@@ -222,6 +226,36 @@ namespace EngineLayer.Gptmd
         }
 
         /// <summary>
+        /// A modification tried at one residue, its score, and the filters that rejected it.
+        /// </summary>
+        /// <param name="OtherNames">GPTMD's modifications of the same chemistry there, when Mod is the database's own.</param>
+        private readonly record struct Candidate(int IndexInProtein, Modification Mod, List<Modification> OtherNames, double Score, List<IGptmdFilter> RejectedBy);
+
+        /// <summary>
+        /// The candidates no filter rejected, less those that would only stand in for a rejected one.
+        /// <para>
+        /// A filter limited to some modifications passes every other one unseen. When it rejects the best explanation of a
+        /// spectrum (a citrulline, say), a worse one of the same mass that it does not judge (a deamidation) must not be
+        /// written in its place. So a candidate scoring more than <see cref="ScoreTolerance"/> below a rejected one is kept
+        /// only if a filter that rejected that one judges, and so passed, this one too. A filter without a limit judges
+        /// everything, so without limits only the rejected ones go.
+        /// </para>
+        /// </summary>
+        private List<Candidate> WithoutRejected(List<Candidate> candidates)
+        {
+            var rejected = candidates.Where(c => c.RejectedBy.Count > 0).ToList();
+            return candidates.Where(c => c.RejectedBy.Count == 0
+                && !rejected.Any(r => c.Score < r.Score - ScoreTolerance && !r.RejectedBy.Any(f => JudgedAs(f, c.Mod, c.OtherNames) != null))).ToList();
+        }
+
+        /// <summary>
+        /// The name under which a filter judges a modification: its own or, for a filter limited to other names, one of
+        /// <paramref name="otherNames"/>. Null when it judges none of them.
+        /// </summary>
+        private static Modification JudgedAs(IGptmdFilter filter, Modification mod, List<Modification> otherNames) =>
+            filter.Judges(mod) ? mod : otherNames.FirstOrDefault(filter.Judges);
+
+        /// <summary>
         /// Other sites for the modifications the database put on this peptide.
         /// <para>
         /// GPTMD otherwise looks only at precursor mass a peptide leaves unexplained. A spectrum matched to a database
@@ -231,7 +265,8 @@ namespace EngineLayer.Gptmd
         /// <para>
         /// Here, when the precursor matches the peptide with its database modifications as they are, each one is moved
         /// (not duplicated) to every other residue where a GPTMD modification of the same chemistry fits. Each move is
-        /// scored and filtered as an ordinary GPTMD candidate is. A move to the same amino acid is written as the
+        /// scored and filtered as an ordinary GPTMD candidate is (a filter limited to the GPTMD modification that fits there
+        /// judges the move whichever name it is written under). A move to the same amino acid is written as the
         /// database's own modification, so the two placements carry the same neutral losses and diagnostic ions in the
         /// search; a move to another amino acid is written as the GPTMD modification that fits there.
         /// </para>
@@ -279,7 +314,7 @@ namespace EngineLayer.Gptmd
                 // the original placement, scored the way every GPTMD candidate is (as a mass-only modification)
                 double originalPlacementScore = ScoreCandidate(peptide.Localize(fromIndex, 0), dissociationType, scan.Value, theoreticalProducts, out _);
                 double bestOfferedScore = originalPlacementScore;
-                var moves = new List<(int site, Modification mod, string proteinAccession, double score, bool otherAminoAcid)>();
+                var moves = new List<(Candidate candidate, bool otherAminoAcid)>();
 
                 for (int toIndex = 0; toIndex < peptide.Length; toIndex++)
                 {
@@ -314,13 +349,24 @@ namespace EngineLayer.Gptmd
                         continue;
                     }
 
-                    var (site, accession) = ResolveSiteInDatabase(peptide, indexInProtein);
-                    foreach (var mod in fitting.Where(m => !Filters.Any(f => !f.Passes(moved, psm, score, originalPlacementScore, matchedIons, toIndex + 1, peptide.Length, m))))
-                        moves.Add((site, mod, accession, score, otherAminoAcid));
+                    foreach (var mod in fitting)
+                    {
+                        // the database's own modification has another name than the GPTMD one a filter may be limited to
+                        var otherNames = mod.Equals(databaseMod)
+                            ? sameChemistry.Where(m => ModFits(m, peptide.Parent, toIndex + 1, peptide.Length, indexInProtein)).ToList()
+                            : [];
+                        var rejectedBy = Filters.Where(f => JudgedAs(f, mod, otherNames) is { } judged
+                            && !f.Passes(moved, psm, score, originalPlacementScore, matchedIons, toIndex + 1, peptide.Length, judged)).ToList();
+                        moves.Add((new Candidate(indexInProtein, mod, otherNames, score, rejectedBy), otherAminoAcid));
+                    }
                 }
 
-                var eligible = moves.Where(m => !m.otherAminoAcid || m.score > bestOfferedScore + ScoreTolerance)
-                    .Select(m => ((m.site, m.mod, m.proteinAccession), m.score));
+                var eligible = WithoutRejected(moves.Where(m => !m.otherAminoAcid || m.candidate.Score > bestOfferedScore + ScoreTolerance).Select(m => m.candidate).ToList())
+                    .Select(c =>
+                    {
+                        var (site, accession) = ResolveSiteInDatabase(peptide, c.IndexInProtein);
+                        return ((site, c.Mod, accession), c.Score);
+                    });
                 alternatives.AddRange(WithinToleranceOfBest(eligible, bestOfferedScore, ScoreTolerance));
             }
 
@@ -416,7 +462,7 @@ namespace EngineLayer.Gptmd
         /// Same chemical formula, or, when either has none, the same mass within the 0.005 Da that <see cref="ModFits"/>
         /// uses. UniProt's "Phosphoserine" and GPTMD's "Phosphorylation on T" are the same chemistry.
         /// </summary>
-        private static bool IsSameChemistry(Modification a, Modification b)
+        public static bool IsSameChemistry(Modification a, Modification b)
         {
             if (a.ChemicalFormula != null && b.ChemicalFormula != null)
                 return a.ChemicalFormula.Equals(b.ChemicalFormula);

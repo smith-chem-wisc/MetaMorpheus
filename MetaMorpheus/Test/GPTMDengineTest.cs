@@ -660,6 +660,74 @@ namespace Test
             Assert.That(res.Mods.ContainsKey("accession") && res.Mods["accession"].Any(m => m.Item1 == 7), Is.EqualTo(expectAdded));
         }
 
+        // Flanking, limited to the named modifications ("type: name", separated by "; ") or, with none named, judging all.
+        private static List<IGptmdFilter> FlankingLimitedTo(string modifications)
+        {
+            var parameters = new GptmdParameters { GptmdFilters = [new ImprovedScoreFilter(), new FlankingIonCoverageFilter()] };
+            parameters.GptmdFilterModifications["FlankingIonCoverageFilter"] = modifications.Split("; ", StringSplitOptions.RemoveEmptyEntries)
+                .Select(m => m.Split(": ")).Select(m => (m[0], m[1])).ToList();
+            return parameters.GetFiltersAsApplied();
+        }
+
+        // The spectrum is a citrulline's at R7 without the ions that cleave just before it, so Flanking rejects R7. What it does
+        // not judge must not be written instead (N3, a worse explanation of the same mass); a citrulline it judged and
+        // passed (R3 of the second peptide, whose spectrum also has R3's own b3) is written, as when it judges everything.
+        [Test]
+        [TestCase("SANLGVRTEDFK", null, "Citrullination on R 7", Description = "control: no Flanking")]
+        [TestCase("SANLGVRTEDFK", "", "")]
+        [TestCase("SANLGVRTEDFK", "Common Biological: Citrullination on R", "")]
+        [TestCase("SANLGVRTEDFK", "Common Biological: Citrullination on R; Common Artifact: Deamidation on N", "")]
+        [TestCase("SANLGVRTEDFK", "Common Biological: Hydroxylation on P", "Citrullination on R 7")]
+        [TestCase("SARLGVRTEDFK", "", "Citrullination on R 3")]
+        [TestCase("SARLGVRTEDFK", "Common Biological: Citrullination on R", "Citrullination on R 3")]
+        public static void ASiteALimitedFilterRejectsIsNotReplacedByOneItDoesNotJudge(string sequence, string flankingLimitedTo, string written)
+        {
+            var commonParameters = new CommonParameters();
+            var matched = new Protein(sequence, "accession").Digest(commonParameters.DigestionParams, new List<Modification>(), new List<Modification>())
+                .First(p => p.Length == sequence.Length);
+            var truth = matched.Localize(6, GptmdMod("Citrullination on R").MonoisotopicMass.Value);
+            var peaks = SpectrumOf(truth, p => p.FragmentNumber != 6).MassSpectrum.XArray.AsEnumerable(); // of 12 residues, b6 and y6
+            if (sequence[2] == 'R')
+                peaks = peaks.Concat(SpectrumOf(matched.Localize(2, GptmdMod("Citrullination on R").MonoisotopicMass.Value),
+                    p => p.ProductType == ProductType.b && p.FragmentNumber == 3).MassSpectrum.XArray).Order();
+            var psm = PsmWithSpectrum(matched, SpectrumWithPeaks(peaks.ToArray()), truth.MonoisotopicMass);
+
+            var res = RunGptmd([psm], DefaultGptmdMods(), flankingLimitedTo == null ? [new ImprovedScoreFilter()] : FlankingLimitedTo(flankingLimitedTo), addAlternativeSites: false);
+
+            Assert.That(res.Mods.TryGetValue("accession", out var mods) ? string.Join("; ", mods.Select(m => $"{m.Item2.IdWithMotif} {m.Item1}")) : "", Is.EqualTo(written));
+        }
+
+        // A move to the same amino acid is written under the database's name, but a filter limited to the GPTMD modification
+        // that fits there judges it, as it does under the database's own name. Without the site-determining ions Flanking rejects S7.
+        [Test]
+        [TestCase("", false)]
+        [TestCase("Common Biological: Phosphorylation on S", false)]
+        [TestCase("UniProt: Phosphoserine on S", false)]
+        [TestCase("Common Biological: Phosphorylation on T", true, Description = "control: it does not judge a serine")]
+        public static void ALimitedFilterJudgesADatabaseModMovedToTheSameAminoAcid(string flankingLimitedTo, bool expectAdded)
+        {
+            var psms = PsmToDatabasePhosphosite("QFPPSPSAPK", databaseSite: 5, trueSite: 7, keepFragment: NotSiteDetermining);
+            // ImprovedScoreFilter drops the tie on its own, so only Flanking is used
+            var res = RunGptmdOnPhosphoPsm(psms, FlankingLimitedTo(flankingLimitedTo).Skip(1).ToList());
+
+            Assert.That(res.Mods.ContainsKey("accession"), Is.EqualTo(expectAdded));
+        }
+
+        // As in the ordinary pass: the phosphate is on S7, whose flanking ions before it are missing. T8 explains the spectrum
+        // better than the database's S4 but worse than S7, and must not be written because Flanking judges only serine.
+        [Test]
+        [TestCase(null, "Phosphoserine on S 7", Description = "control: no Flanking")]
+        [TestCase("", "")]
+        [TestCase("Common Biological: Phosphorylation on S", "")]
+        public static void AMoveALimitedFilterRejectsIsNotReplacedByOneItDoesNotJudge(string flankingLimitedTo, string written)
+        {
+            var psms = PsmToDatabasePhosphosite("QFPSPPSTAPK", databaseSite: 4, trueSite: 7,
+                keepFragment: p => !(p.ProductType == ProductType.b && p.FragmentNumber == 6 || p.ProductType == ProductType.y && p.FragmentNumber == 5));
+            var res = RunGptmdOnPhosphoPsm(psms, flankingLimitedTo == null ? null : FlankingLimitedTo(flankingLimitedTo));
+
+            Assert.That(res.Mods.TryGetValue("accession", out var mods) ? string.Join("; ", mods.Select(m => $"{m.Item2.IdWithMotif} {m.Item1}")) : "", Is.EqualTo(written));
+        }
+
         [Test]
         public static void TestGptmdAlternativeSitesForDatabaseModsAreOffByDefault()
         {
@@ -1034,16 +1102,21 @@ namespace Test
             double[] mzs = products
                 .Where(p => (neutralLosses || p.NeutralLoss == 0) && (p.ProductType == ProductType.b || p.ProductType == ProductType.y) && (keepFragment?.Invoke(p) ?? true))
                 .Select(p => p.NeutralMass.ToMz(1)).OrderBy(mz => mz).ToArray();
+            return SpectrumWithPeaks(mzs);
+        }
+
+        private static MsDataScan SpectrumWithPeaks(double[] mzs)
+        {
             return new MsDataScan(new MzSpectrum(mzs, mzs.Select(_ => 1.0).ToArray(), false), 1, 2, true, Polarity.Positive, 1,
                 new MzRange(50, 2000), null, MZAnalyzerType.Orbitrap, mzs.Length, null, null, "scan=1", double.NaN, 1, 1, double.NaN, 2,
                 DissociationType.HCD, 0, double.NaN);
         }
 
-        // A q-value-0 PSM of matched to spectrum, with the precursor at matched's own mass.
-        private static SpectralMatch PsmWithSpectrum(IBioPolymerWithSetMods matched, MsDataScan spectrum)
+        // A q-value-0 PSM of matched to spectrum, with the precursor at matched's own mass unless another is given.
+        private static SpectralMatch PsmWithSpectrum(IBioPolymerWithSetMods matched, MsDataScan spectrum, double? precursorMass = null)
         {
             var commonParameters = new CommonParameters();
-            double precursorMz = matched.MonoisotopicMass.ToMz(1);
+            double precursorMz = (precursorMass ?? matched.MonoisotopicMass).ToMz(1);
             var scan = new MsDataScan(spectrum.MassSpectrum, 1, 2, true, Polarity.Positive, 1,
                 new MzRange(50, 2000), null, MZAnalyzerType.Orbitrap, spectrum.MassSpectrum.Size, null, null, "scan=1", precursorMz, 1, 1, precursorMz, 2,
                 DissociationType.HCD, 0, precursorMz);

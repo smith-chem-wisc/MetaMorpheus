@@ -21,6 +21,11 @@ public interface IGptmdFilter
         int peptideOneBasedModSite,
         int peptideLength, 
         Modification modAttemptingToAdd);
+
+    /// <summary>
+    /// Whether this filter looks at the modification at all. One that does not, because the task limits it to others, passes it.
+    /// </summary>
+    bool Judges(Modification modification) => true;
 }
 
 /// <summary>
