@@ -590,6 +590,9 @@ namespace EngineLayer.Gptmd
                     yield return Mod;
                 // Motifs are compared by reference, so this is reached only when the peptide already carries this very modification: a variable
                 // one that is also in the GPTMD list. The precursor then matches the peptide as it is, and this is what gets its site written.
+                // The reference comparison is mzLib's: ModificationMotif does not override Equals, and TryGetMotif makes a new one each call.
+                // Were it given value equality, this would fire for every modification that merely shares a motif, and GPTMD would write more
+                // sites. AVariableModificationAlsoInTheGptmdListIsWritten keeps this branch from being removed; it does not test that case.
                 foreach (var modOnPsm in peptideWithSetModifications.AllModsOneIsNterminus.Values.Where(b => b.ValidModification == true))
                     if (modOnPsm.Target.Equals(Mod.Target))
                     {

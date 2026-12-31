@@ -18,7 +18,8 @@ namespace TaskLayer
     /// <summary>
     /// Writes a search's new spectral library as .msp, .msl or both (<see cref="SearchParameters.SpectralLibraryFormat"/>),
     /// with its scan times or with iRT (<see cref="SearchParameters.SpectralLibraryRetentionTime"/>). Both files hold the
-    /// same spectra and the same times.
+    /// same spectra and the same times: the search's measured targets, with no decoys. A DIA library search therefore refuses
+    /// the .msl, and rightly: beside measured spectra, no decoy recipe tried gave an honest FDR.
     /// </summary>
     public partial class PostSearchAnalysisTask
     {
@@ -32,6 +33,12 @@ namespace TaskLayer
         private void WriteNewSpectralLibrary(IReadOnlyList<SpectralMatch> best, IEnumerable<SpectralMatch> psms)
         {
             var format = Parameters.SearchParameters.SpectralLibraryFormat;
+            if (format != SpectralLibraryFormat.Msp && GlobalVariables.AnalyteType == AnalyteType.Oligo)
+            {
+                Warn("An .msl library cannot hold negative charges, which RNA matches often have, so this RNA search writes its spectral library as .msp.");
+                format = SpectralLibraryFormat.Msp;
+            }
+            string name = "SpectralLibrary_" + DateTime.Now.ToString("yyyy-MM-dd-HH-mm-ss", CultureInfo.InvariantCulture);
             List<LibrarySpectrum> spectra = best.Select(p => p.ToLibrarySpectrum()).ToList();
             string times = "experimental, in minutes";
             Dictionary<(string, int), MslLibraryEntry> calibrated = null;
@@ -41,23 +48,23 @@ namespace TaskLayer
                 spectra.ForEach(s => s.RetentionTimeIsIrt = false);
 
             if (format != SpectralLibraryFormat.Msl)
-                WriteSpectrumLibrary(spectra, Parameters.OutputFolder);
+                File.WriteAllLines(Path.Combine(Parameters.OutputFolder, name + ".msp"), spectra.Select(s => s.ToString()));
             if (format != SpectralLibraryFormat.Msp)
             {
                 var entries = spectra.Select((s, i) =>
                 {
                     var entry = MslLibraryEntry.FromLibrarySpectrum(s);
                     entry.Source = MslFormat.SourceType.Empirical;
-                    entry.DissociationType = SearchedDissociationType(best[i].FullFilePath);
+                    entry.DissociationType = DissociationTypeOf(best[i].FullFilePath);
                     if (calibrated is not null && calibrated.TryGetValue((s.Sequence, s.ChargeState), out var timed))
                     {
                         entry.RtStatus = timed.RtStatus;
                         entry.RtStruckByPrediction = timed.RtStruckByPrediction;
                     }
+                    entry.ProteinAccession = ProteinAccessionsOf(best[i]);
                     return entry;
                 }).ToList();
-                string stamp = DateTime.Now.ToString("yyyy-MM-dd-HH-mm-ss", CultureInfo.InvariantCulture);
-                string path = Path.Combine(Parameters.OutputFolder, $"SpectralLibrary_{stamp}.msl");
+                string path = Path.Combine(Parameters.OutputFolder, name + ".msl");
                 MslLibrary.Save(path, entries);
                 FinishedWritingFile(path, new List<string> { Parameters.SearchTaskId });
             }
@@ -67,7 +74,8 @@ namespace TaskLayer
                 SpectralLibraryFormat.Msl => ".msl",
                 _ => ".msp and .msl"
             };
-            Parameters.SearchTaskResults.AddTaskSummaryText($"Spectral library written as {written}: {spectra.Count} spectra. Retention times: {times}.");
+            Parameters.SearchTaskResults.AddTaskSummaryText($"Spectral library written as {written}: {spectra.Count} spectra. Retention times: {times}." +
+                (format == SpectralLibraryFormat.Msp ? "" : " The .msl holds no decoys, so a DIA library search refuses it."));
         }
 
         /// <summary>
@@ -141,13 +149,13 @@ namespace TaskLayer
         private static readonly MslRetentionTimeUpdateOptions BiognosysIrtOptions = new() { PredictionOffsetByLength = new double[5] };
 
         /// <summary>Chronologer on the Biognosys kit's iRT scale, for each full sequence; NaN for a peptide it cannot take.</summary>
-        private static IReadOnlyList<double> ChronologerBiognosysIrt(IReadOnlyList<string> fullSequences)
+        private IReadOnlyList<double> ChronologerBiognosysIrt(IReadOnlyList<string> fullSequences)
         {
             var asked = fullSequences.Distinct(StringComparer.Ordinal)
                 .Select(s => new SequenceToPredict(s, IBioPolymerWithSetMods.GetBaseSequenceFromFullSequence(s))).ToList();
             // ReturnNull: a modification the model does not know gives no prediction, not the unmodified peptide's
             using var chronologer = ChronologerRetentionTimePredictor.CreatePtmOnIrtScale(SequenceConversionHandlingMode.ReturnNull);
-            var irt = chronologer.PredictRetentionTimeEquivalents(asked, Math.Max(1, Environment.ProcessorCount - 1))
+            var irt = chronologer.PredictRetentionTimeEquivalents(asked, Math.Max(1, CommonParameters.MaxThreadsToUsePerFile))
                 .ToDictionary(r => r.Peptide.FullSequence, r => r.PredictedValue ?? double.NaN, StringComparer.Ordinal);
             return fullSequences.Select(s => irt[s]).ToArray();
         }
@@ -157,18 +165,6 @@ namespace TaskLayer
         {
             public double MonoisotopicMass => 0;
             public string FullSequenceWithMassShifts => FullSequence;
-        }
-
-        /// <summary>
-        /// The dissociation type a raw file was searched with. Unknown for Autodetect, which is decided per scan and not
-        /// recorded on a match, and for Custom, which names no type.
-        /// </summary>
-        private DissociationType SearchedDissociationType(string rawFilePath)
-        {
-            var parameters = FileSpecificParameters?.FirstOrDefault(f => f.FileName == rawFilePath).Parameters ?? CommonParameters;
-            return parameters.DissociationType is DissociationType.Autodetect or DissociationType.Custom
-                ? DissociationType.Unknown
-                : parameters.DissociationType;
         }
     }
 }
