@@ -37,8 +37,10 @@ public sealed record LibraryPeptideProteins(string FullSequence, bool IsDecoy, I
 /// <param name="FullFilePath">The run the peptides came from; any one of several.</param>
 /// <param name="DecoyAccessionsOf">As the decoyAccessionsOf of <see cref="DiaProteinInference"/>'s Infer.</param>
 /// <param name="LibraryProteins">As its libraryProteins; given for every set or for none.</param>
+/// <param name="IonsOf">The fragments a peptide was seen by, for the groups' fragment sequence coverage; null, or null for a peptide, leaves it uncovered.</param>
 public sealed record DiaPeptideSet(IReadOnlyList<DiaPeptideMatch> Peptides, CommonParameters CommonParameters, string FullFilePath,
-    Func<string, IReadOnlyList<string>?>? DecoyAccessionsOf = null, IReadOnlyCollection<LibraryPeptideProteins>? LibraryProteins = null);
+    Func<string, IReadOnlyList<string>?>? DecoyAccessionsOf = null, IReadOnlyCollection<LibraryPeptideProteins>? LibraryProteins = null,
+    Func<DiaPeptideMatch, List<MatchedFragmentIon>?>? IonsOf = null);
 
 /// <summary>
 /// Protein inference for the DIA search, by MetaMorpheus's DDA engines unchanged: <see cref="ProteinParsimonyEngine"/>
@@ -223,10 +225,11 @@ public static class DiaProteinInference
 
             double score = peptide.Score + shift;
             var scan = SyntheticScan(peptide, yields[0], set.CommonParameters, set.FullFilePath);
-            var match = new PeptideSpectralMatch(yields[0], 0, score, peptide.BestPrecursorIndex, scan, set.CommonParameters, new List<MatchedFragmentIon>());
+            var ions = set.IonsOf?.Invoke(peptide) ?? [];
+            var match = new PeptideSpectralMatch(yields[0], 0, score, peptide.BestPrecursorIndex, scan, set.CommonParameters, ions);
             foreach (var other in yields.Skip(1))
             {
-                match.AddOrReplace(other, score, 0, true, new List<MatchedFragmentIon>());
+                match.AddOrReplace(other, score, 0, true, ions);
             }
             match.ResolveAllAmbiguities();
             match.SetFdrValues(0, 0, peptide.QValue, 0, 0, peptide.QValue, double.NaN, pepQValue: 2);

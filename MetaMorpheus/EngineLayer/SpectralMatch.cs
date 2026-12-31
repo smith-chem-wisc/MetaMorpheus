@@ -184,7 +184,7 @@ namespace EngineLayer
 
         public PsmData PsmData_forPEPandPercolator { get; set; }
 
-        public double Score { get; private set; }
+        public double Score { get; internal set; }
         public double SpectralAngle { get; set; }
 
         public double DeltaScore { get { return (Score - RunnerUpScore); } }

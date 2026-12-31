@@ -1263,6 +1263,28 @@ namespace TaskLayer
             return MyTaskResults;
         }
 
+        /// <summary>The digestion settings as the manuscript prose lists them, after the digestion agent: "maximum missed cleavages = 2; ...".</summary>
+        protected static string DigestionProse(CommonParameters commonParameters, List<Modification> fixedModifications, List<Modification> variableModifications)
+        {
+            var digestion = commonParameters.DigestionParams;
+            string form = GlobalVariables.AnalyteType.GetUniqueFormLabel().ToLower();
+            return "maximum missed cleavages = " + digestion.MaxMissedCleavages + "; "
+                + LengthProse(digestion)
+                + (digestion is DigestionParams proteinDigestion ? "initiator methionine behavior = " + proteinDigestion.InitiatorMethionineBehavior + "; \n" : "")
+                + "fixed modifications = " + string.Join(", ", fixedModifications.Select(m => m.IdWithMotif)) + "; "
+                + "variable modifications = " + string.Join(", ", variableModifications.Select(m => m.IdWithMotif)) + "; "
+                + $"max mods per {form} = " + digestion.MaxMods + "; "
+                + "max modification isoforms = " + digestion.MaxModificationIsoforms + "; ";
+        }
+
+        /// <summary>The digestion's lengths as the manuscript prose lists them: "minimum peptide length = 7; maximum peptide length = unspecified; ".</summary>
+        protected static string LengthProse(IDigestionParams digestion)
+        {
+            string form = GlobalVariables.AnalyteType.GetUniqueFormLabel().ToLower();
+            return $"minimum {form} length = " + digestion.MinLength + "; "
+                + $"maximum {form} length = " + (digestion.MaxLength == int.MaxValue ? "unspecified" : digestion.MaxLength) + "; ";
+        }
+
         /// <summary>
         /// Whether this run deconvoluted with IsoDec, for either precursors or products, at the task level
         /// or for any individual file. Drives the UniDec citation in the manuscript prose, which its licence
