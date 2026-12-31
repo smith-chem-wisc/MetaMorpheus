@@ -47,7 +47,7 @@ namespace EngineLayer.FdrAnalysis
         /// peptide before any inference starts, so the whole corpus in one call would be gigabytes of encode
         /// buffer for no benefit.
         /// </summary>
-        private const int WarmChunkSize = 50_000;
+        internal const int WarmChunkSize = 50_000;
 
         private readonly IRetentionTimePredictor _inner;
 

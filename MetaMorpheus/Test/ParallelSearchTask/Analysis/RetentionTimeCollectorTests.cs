@@ -263,7 +263,7 @@ public class RetentionTimeCollectorTests
     }
 
     /// <summary>Distinct tryptic-looking sequences (no internal K or R), long enough for Chronologer.</summary>
-    private static List<string> SyntheticPeptides(int count, int seed)
+    internal static List<string> SyntheticPeptides(int count, int seed)
     {
         const string residues = "ACDEFGHILMNQSTVWY";
         var random = new Random(seed);
