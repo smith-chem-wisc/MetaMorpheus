@@ -1,4 +1,5 @@
 using EngineLayer;
+using EngineLayer.DatabaseLoading;
 using Nett;
 using NUnit.Framework;
 using Omics.Digestion;
@@ -261,6 +262,114 @@ namespace Test
             finally
             {
                 File.Delete(path);
+            }
+        }
+
+        private static FileSpecificParameters ReadFileSpecific(string toml) => new(Toml.ReadString(toml, MetaMorpheusTask.tomlConfig));
+
+        /// <summary>
+        /// A spectra file's own settings that name "semi-trypsin", under either key they have used for the protease, load as
+        /// trypsin with SearchModeType Semi, and make that file's digestion semi-specific under a fully specific task.
+        /// </summary>
+        [Test]
+        [TestCase("Protease = \"semi-trypsin\"")]
+        [TestCase("DigestionAgent = \"semi-trypsin\"")]
+        [TestCase("SearchModeType = \"Full\"\nDigestionAgent = \"semi-trypsin\"")]
+        [TestCase("DigestionAgent = \"semi-trypsin\"\nSearchModeType = \"Full\"")]
+        public static void FileSpecificSettingsNamingSemiTrypsin_MakeThatFileSemiSpecific(string toml)
+        {
+            FileSpecificParameters fileSpecific = ReadFileSpecific(toml + "\nMaxMissedCleavages = 5");
+            var task = new CommonParameters(digestionParams: new DigestionParams("Asp-N"));
+
+            Assert.That(MetaMorpheusTask.GetFileSpecificDigestionParams(task, fileSpecific),
+                Is.EqualTo(new DigestionParams("trypsin", maxMissedCleavages: 5, searchModeType: CleavageSpecificity.Semi)));
+        }
+
+        /// <summary>
+        /// Calibration and the file-specific settings window write these settings to a new file, by way of Clone. The copy
+        /// names trypsin, so it must also say Semi, or the next task would digest the file fully specifically.
+        /// </summary>
+        [Test]
+        public static void FileSpecificSettingsNamingSemiTrypsin_StaySemiSpecificWhenWrittenAndReadAgain()
+        {
+            FileSpecificParameters fileSpecific = ReadFileSpecific("DigestionAgent = \"semi-trypsin\"");
+            string written = Toml.WriteString(fileSpecific.Clone(), MetaMorpheusTask.tomlConfig);
+            Assert.That(written, Does.Not.Contain("semi-trypsin"));
+
+            FileSpecificParameters reread = ReadFileSpecific(written);
+            Assert.That(reread.DigestionAgent.Name, Is.EqualTo("trypsin"));
+            Assert.That(reread.SearchModeType, Is.EqualTo(CleavageSpecificity.Semi));
+            Assert.That(Toml.WriteString(new FileSpecificParameters(), MetaMorpheusTask.tomlConfig), Does.Not.Contain("SearchModeType"), "a file that sets no search mode says nothing about it");
+        }
+
+        /// <summary>
+        /// Under a non-specific search the file takes only the protease: the search mode and terminus are the task's, because
+        /// that engine works on seeds.
+        /// </summary>
+        [Test]
+        [TestCase(CleavageSpecificity.Semi, FragmentationTerminus.N)]
+        [TestCase(CleavageSpecificity.None, FragmentationTerminus.N)]
+        [TestCase(CleavageSpecificity.None, FragmentationTerminus.C)]
+        public static void FileSpecificSettingsNamingSemiTrypsin_KeepTheSearchModeOfATaskThatAsksForSeeds(CleavageSpecificity searchModeType, FragmentationTerminus terminus)
+        {
+            var task = new CommonParameters(digestionParams: new DigestionParams("Asp-N", searchModeType: searchModeType, fragmentationTerminus: terminus));
+
+            Assert.That(MetaMorpheusTask.GetFileSpecificDigestionParams(task, ReadFileSpecific("Protease = \"semi-trypsin\"")),
+                Is.EqualTo(new DigestionParams("trypsin", searchModeType: searchModeType, fragmentationTerminus: terminus)));
+        }
+
+        /// <summary>A user's own protease called "semi-trypsin" is used as defined in a file's own settings too.</summary>
+        [Test]
+        public static void FileSpecificSettingsNamingSemiTrypsin_WhenTheUserDefinedAProteaseWithThatName_UseIt()
+        {
+            var userDefined = new Protease("semi-trypsin", CleavageSpecificity.Semi, null, null, DigestionMotif.ParseDigestionMotifsFromString("K|"));
+            ProteaseDictionary.Dictionary["semi-trypsin"] = userDefined;
+            try
+            {
+                foreach (string key in new[] { "Protease", "DigestionAgent" })
+                {
+                    FileSpecificParameters fileSpecific = ReadFileSpecific($"{key} = \"semi-trypsin\"");
+                    Assert.That(fileSpecific.DigestionAgent, Is.SameAs(userDefined));
+                    Assert.That(fileSpecific.SearchModeType, Is.Null);
+                }
+            }
+            finally
+            {
+                ProteaseDictionary.Dictionary.Remove("semi-trypsin");
+            }
+        }
+
+        /// <summary>
+        /// A run digests the file with the translated settings and says so once, naming the file. Before, it warned that the
+        /// toml could not be parsed and searched the file with the task's protease.
+        /// </summary>
+        [Test]
+        public static void RunningATaskOnAFileWhoseSettingsNameSemiTrypsin_UsesThemAndWarnsOnce()
+        {
+            string folder = Path.Combine(TestContext.CurrentContext.TestDirectory, nameof(RunningATaskOnAFileWhoseSettingsNameSemiTrypsin_UsesThemAndWarnsOnce));
+            Directory.CreateDirectory(folder);
+            var warnings = new List<string>();
+            EventHandler<StringEventArgs> collect = (_, e) => warnings.Add(e.S);
+            MetaMorpheusTask.WarnHandler += collect;
+            try
+            {
+                string testData = Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData");
+                string spectra = Path.Combine(folder, "sample.mgf");
+                File.Copy(Path.Combine(testData, "ok.mgf"), spectra, true);
+                File.WriteAllText(Path.Combine(folder, "sample.toml"), "DigestionAgent = \"semi-trypsin\"");
+
+                var task = new SearchTask { CommonParameters = new CommonParameters(digestionParams: new DigestionParams("Asp-N")) };
+                task.RunTask(folder, new List<DbForTask> { new(Path.Combine(testData, "okk.xml"), false) }, new List<string> { spectra }, "test");
+
+                Assert.That(task.FileSpecificParameters.Single().Parameters.DigestionParams,
+                    Is.EqualTo(new DigestionParams("trypsin", searchModeType: CleavageSpecificity.Semi)));
+                Assert.That(warnings.Count(w => w.Contains("semi-trypsin") && w.Contains("sample.toml")), Is.EqualTo(1));
+                Assert.That(warnings.Where(w => w.Contains("Problem parsing")), Is.Empty);
+            }
+            finally
+            {
+                MetaMorpheusTask.WarnHandler -= collect;
+                Directory.Delete(folder, true);
             }
         }
     }

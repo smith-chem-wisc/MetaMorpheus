@@ -1,5 +1,6 @@
 ﻿using EngineLayer;
 using GuiFunctions;
+using GuiFunctions.Util;
 using MassSpectrometry;
 using MzLibUtil;
 using Nett;
@@ -24,6 +25,10 @@ namespace MetaMorpheusGUI
         private DeconHostViewModel _deconVm;
         private bool _clearDeconRequested;
         private readonly bool _isMultiFileSelection;
+
+        // The search mode has no control here. It is read and saved with the protease; see TaskWindowSearchMode.ForFileSpecificSave.
+        private CleavageSpecificity? _loadedSearchMode;
+        private DigestionAgent _loadedProtease;
 
         public FileSpecificParametersWindow(ObservableCollection<RawDataForDataGrid> selectedSpectraFiles)
         {
@@ -119,6 +124,8 @@ namespace MetaMorpheusGUI
                 sharedParamExists = true;
                 sharedParams.DigestionAgent = (DigestionAgent)fileSpecificProtease.SelectedItem;
             }
+            sharedParams.SearchModeType = TaskWindowSearchMode.ForFileSpecificSave(_loadedSearchMode, _loadedProtease, sharedParams.DigestionAgent);
+            sharedParamExists |= sharedParams.SearchModeType != null;
             if (fileSpecificDissociationTypesEnabled.IsChecked.Value)
             {
                 sharedParamExists = true;
@@ -338,6 +345,11 @@ namespace MetaMorpheusGUI
                     {
                         tempProtease = fileSpecificParams.DigestionAgent;
                         fileSpecificProteaseEnabled.IsChecked = true;
+                    }
+                    if (fileSpecificParams.DigestionAgent != null || fileSpecificParams.SearchModeType != null)
+                    {
+                        _loadedProtease = fileSpecificParams.DigestionAgent;
+                        _loadedSearchMode = fileSpecificParams.SearchModeType;
                     }
                     if (fileSpecificParams.DissociationType != null)
                     {

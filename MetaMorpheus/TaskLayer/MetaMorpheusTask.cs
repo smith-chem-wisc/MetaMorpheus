@@ -251,15 +251,19 @@ namespace TaskLayer
             string specificProtease = ReadString(nameof(DigestionParams.SpecificProtease));
 
             // For a non-specific search the file's Protease is singleN or singleC and the removed name is in SpecificProtease.
-            var removed = RemovedSemiSpecificProteases.FirstOrDefault(r =>
-                (r.Name == protease || r.Name == specificProtease) && !ProteaseDictionary.Dictionary.ContainsKey(r.Name));
-            Protease replacement = removed.Name == null ? null : FindShippedFullySpecificProtease(removed.Motifs);
+            string removedName = protease;
+            Protease replacement = FindReplacementForRemovedProtease(protease);
+            if (replacement == null)
+            {
+                removedName = specificProtease;
+                replacement = FindReplacementForRemovedProtease(specificProtease);
+            }
             if (replacement == null)
             {
                 return table.Get<DigestionParams>(); // unchanged behaviour, including the exception for an unknown protease
             }
 
-            if (protease == removed.Name)
+            if (protease == removedName)
             {
                 SetString(nameof(DigestionParams.Protease), replacement.Name);
                 SetString(nameof(DigestionParams.SpecificProtease), replacement.Name);
@@ -275,10 +279,23 @@ namespace TaskLayer
             }
 
             var digestionParams = table.Get<DigestionParams>();
-            Warn($"These settings name the protease \"{removed.Name}\", which is no longer available. They were read as \"{replacement.Name}\" " +
+            Warn($"These settings name the protease \"{removedName}\", which is no longer available. They were read as \"{replacement.Name}\" " +
                  $"with SearchModeType {digestionParams.SearchModeType} and FragmentationTerminus {digestionParams.FragmentationTerminus}, which digests the same peptides. " +
                  "Save the task to update its settings.");
             return digestionParams;
+        }
+
+        /// <summary>
+        /// The fully specific protease that, with <c>SearchModeType = Semi</c>, replaces a semi-specific protease mzLib no longer
+        /// ships (see <see cref="RemovedSemiSpecificProteases"/>). Null for every other name, including a removed name the user
+        /// has defined as a protease of their own.
+        /// </summary>
+        internal static Protease FindReplacementForRemovedProtease(string name)
+        {
+            var removed = RemovedSemiSpecificProteases.FirstOrDefault(r => r.Name == name);
+            return removed.Name == null || ProteaseDictionary.Dictionary.ContainsKey(removed.Name)
+                ? null
+                : FindShippedFullySpecificProtease(removed.Motifs);
         }
 
         /// <summary>
@@ -970,6 +987,12 @@ namespace TaskLayer
             switch (commonParams.DigestionParams)
             {
                 case DigestionParams digestionParams:
+                    // A task that asks for seeds is a non-specific search, whose engine decides each peptide's other end; a file
+                    // cannot turn that off, so it changes only the protease.
+                    CleavageSpecificity searchModeType = AsksForSeeds(digestionParams)
+                        ? digestionParams.SearchModeType
+                        : fileSpecificParams?.SearchModeType ?? digestionParams.SearchModeType;
+
                     // Every digestion setting a file does not override must be carried from the task. A field left out of
                     // this list silently falls back to its constructor default for every file with file-specific settings;
                     // the glycopeptide and SILAC flags used to be (see FileSpecificDigestionParamsTests).
@@ -980,7 +1003,7 @@ namespace TaskLayer
                         maxModificationIsoforms: digestionParams.MaxModificationIsoforms,
                         initiatorMethionineBehavior: digestionParams.InitiatorMethionineBehavior,
                         fragmentationTerminus: digestionParams.FragmentationTerminus,
-                        searchModeType: digestionParams.SearchModeType,
+                        searchModeType: searchModeType,
                         generateUnlabeledProteinsForSilac: digestionParams.GeneratehUnlabeledProteinsForSilac,
                         keepNGlycopeptide: digestionParams.KeepNGlycopeptide,
                         keepOGlycopeptide: digestionParams.KeepOGlycopeptide,
@@ -1161,6 +1184,11 @@ namespace TaskLayer
                             TomlTable fileSpecificSettings = Toml.ReadFile(fileSpecificTomlPath, tomlConfig);
                             fileSettingsList[i] = new FileSpecificParameters(fileSpecificSettings);
                             FileSpecificParameters.Add((currentRawDataFilepathList[i], SetAllFileSpecificCommonParams(CommonParameters, fileSettingsList[i], rawFilePath)));
+                            if (fileSettingsList[i].RemovedProteaseName is { } removedProtease)
+                            {
+                                Warn($"The file-specific toml {Path.GetFileName(fileSpecificTomlPath)} names the protease \"{removedProtease}\", which is no longer available. " +
+                                     $"It was read as \"{fileSettingsList[i].DigestionAgent.Name}\" with SearchModeType {FileSpecificParameters[^1].Parameters.DigestionParams.SearchModeType}, which digests the same peptides.");
+                            }
                         }
                         catch (MetaMorpheusException e)
                         {

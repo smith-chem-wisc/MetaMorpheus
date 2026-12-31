@@ -31,6 +31,8 @@ namespace TaskLayer
                         ProductMassTolerance_LowRes = keyValuePair.Value.Get<Tolerance>(); break;
                     case nameof(DigestionAgent): // Support new tomls that labeled by Digestion Agent Type instead of specific type
                         string valueString = keyValuePair.Value.Get<string>();
+                        if (TryReadRemovedProtease(valueString))
+                            break;
 
                         // If type is top-down we only have the analyte type to go off of. 
                         // This should be updated if there is ever an Rnase and Protease that share a same name. 
@@ -54,8 +56,11 @@ namespace TaskLayer
                         DigestionAgent = keyValuePair.Value.Get<Rnase>();
                         break;
                     case "Protease": // Support old tomls that labeled by Digestion Agent Type instead of DigestionAgent
-                        DigestionAgent = keyValuePair.Value.Get<Protease>();
+                        if (!TryReadRemovedProtease(keyValuePair.Value.Get<string>()))
+                            DigestionAgent = keyValuePair.Value.Get<Protease>();
                         break;
+                    case nameof(SearchModeType):
+                        SearchModeType = keyValuePair.Value.Get<CleavageSpecificity>(); break;
                     case nameof(MinPeptideLength):
                         MinPeptideLength = keyValuePair.Value.Get<int>(); break;
                     case nameof(MaxPeptideLength):
@@ -82,6 +87,26 @@ namespace TaskLayer
                         throw new MetaMorpheusException("Unrecognized parameter \"" + keyValuePair.Key + "\" in file-specific parameters toml");
                 }
             }
+
+            // The removed protease was semi-specific itself, so a file naming it said Full, or nothing. After the loop,
+            // because the keys come in any order.
+            if (RemovedProteaseName != null && SearchModeType is null or CleavageSpecificity.Full)
+                SearchModeType = CleavageSpecificity.Semi;
+        }
+
+        /// <summary>
+        /// Reads the name of a semi-specific protease mzLib no longer ships ("semi-trypsin") as the fully specific protease
+        /// that replaces it. False, with nothing read, for any other name.
+        /// </summary>
+        private bool TryReadRemovedProtease(string name)
+        {
+            Protease replacement = MetaMorpheusTask.FindReplacementForRemovedProtease(name);
+            if (replacement == null)
+                return false;
+
+            DigestionAgent = replacement;
+            RemovedProteaseName = name;
+            return true;
         }
 
         public FileSpecificParameters()
@@ -93,6 +118,20 @@ namespace TaskLayer
         public Tolerance ProductMassTolerance { get; set; }
         public Tolerance ProductMassTolerance_LowRes { get; set; }
         public DigestionAgent DigestionAgent { get; set; }
+
+        /// <summary>
+        /// Semi makes this file's digestion semi-specific under a fully specific task. Null, the usual case, leaves the task's
+        /// search mode. A task that asks for seeds (the non-specific search) keeps its own whatever the file says; see
+        /// <see cref="MetaMorpheusTask.GetFileSpecificDigestionParams"/>.
+        /// </summary>
+        public CleavageSpecificity? SearchModeType { get; set; }
+
+        /// <summary>
+        /// The removed protease the toml named, which was read as <see cref="DigestionAgent"/> with
+        /// <see cref="SearchModeType"/> Semi, or null. Not a setting: it is internal so that it is never written to a toml.
+        /// </summary>
+        internal string RemovedProteaseName { get; private set; }
+
         public int? MinPeptideLength { get; set; }
         public int? MaxPeptideLength { get; set; }
         public int? MaxMissedCleavages { get; set; }
@@ -113,6 +152,7 @@ namespace TaskLayer
                 ProductMassTolerance = this.ProductMassTolerance,
                 ProductMassTolerance_LowRes = this.ProductMassTolerance_LowRes,
                 DigestionAgent = this.DigestionAgent,
+                SearchModeType = this.SearchModeType,
                 MinPeptideLength = this.MinPeptideLength,
                 MaxPeptideLength = this.MaxPeptideLength,
                 MaxMissedCleavages = this.MaxMissedCleavages,
