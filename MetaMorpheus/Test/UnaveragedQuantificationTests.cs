@@ -181,7 +181,7 @@ namespace Test
             }
         }
 
-        /// <summary>A source file deleted before the search is warned about, and the averaged file quantified from itself.</summary>
+        /// <summary>A source file deleted before the search is warned about, in results.txt too, and the averaged file quantified from itself.</summary>
         [Test]
         public static void MissingSource_QuantifiesFromTheAveragedFileAndWarns()
         {
@@ -221,6 +221,7 @@ namespace Test
 
                 Assert.That(Results(output), Does.Not.Contain(SummaryStart));
                 Assert.That(warnings, Has.One.Contains("which filename1-calib-averaged.mzML was averaged from, could not be found"));
+                Assert.That(Results(output), Does.Contain("which filename1-calib-averaged.mzML was averaged from, could not be found"));
                 Assert.That(File.Exists(Path.Combine(output, "search", "AllQuantifiedPeaks.tsv")));
             }
             finally
