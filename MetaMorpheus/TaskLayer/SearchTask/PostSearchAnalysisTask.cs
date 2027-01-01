@@ -1656,7 +1656,7 @@ namespace TaskLayer
         /// the file it was averaged from (<see cref="PostSearchAnalysisParameters.UnaveragedSpectraFiles"/>): FlashLFQ reads
         /// that file's MS1 spectra, and everything else, results and output names included, stays keyed by the averaged file,
         /// which is the file's identity in <see cref="SpectraFileInfo"/>. A source that is no longer on disk is warned about,
-        /// and its averaged file quantified from its own spectra. What was done is said in results.txt.
+        /// and its averaged file quantified from its own spectra. What was done, and each missing source, is said in results.txt.
         /// </summary>
         private List<SpectraFileInfo> QuantifyFromUnaveragedSpectra(List<SpectraFileInfo> spectraFileInfo)
         {
@@ -1678,8 +1678,11 @@ namespace TaskLayer
 
                 if (!File.Exists(source))
                 {
-                    Warn($"{source}, which {Path.GetFileName(file.FullFilePathWithExtension)} was averaged from, could not be found, " +
-                         "so it is quantified from its averaged spectra.");
+                    // said in results.txt too: beside redirected files, its intensities come from spectra of another kind
+                    string missing = $"{source}, which {Path.GetFileName(file.FullFilePathWithExtension)} was averaged from, could not be found, " +
+                         "so it is quantified from its averaged spectra.";
+                    Warn(missing);
+                    Parameters.SearchTaskResults.AddTaskSummaryText(missing);
                     quantified.Add(file);
                     continue;
                 }
@@ -2107,7 +2110,7 @@ namespace TaskLayer
                 throw;
             }
         }
-        private void UpdateSpectralLibrary()
+        internal void UpdateSpectralLibrary()
         {
             try
             {
@@ -2120,6 +2123,13 @@ namespace TaskLayer
                     includeAmbiguousMods: false,
                     includeHighQValuePsms: false);
 
+                // An .msl library is updated as .msl, with its retention times on the iRT scale (PostSearchAnalysisTaskMsl.cs)
+                if (SingleMslLibraryPath() is string mslLibrary)
+                {
+                    if (UpdateMslLibrary(mslLibrary, peptidesForSpectralLibrary.ToList()) is string updatedMslLibrary)
+                        SearchNextWith(updatedMslLibrary);
+                    return;
+                }
 
             //group psms by peptide and charge, then write highest scoring PSM to dictionary
             //a psm whose candidates differ in mass has no one precursor m/z to store (see SpectralMatch.ToLibrarySpectrum)
@@ -2168,16 +2178,21 @@ namespace TaskLayer
                 }
 
                 string updatedSpectralLibrary = UpdateSpectralLibrary(updatedLibrarySpectra, Parameters.OutputFolder);
-
-                Parameters.SearchTaskResults.NewDatabases = new List<DbForTask> { new DbForTask(updatedSpectralLibrary, false) };
-
-                DbForTask originalFastaDb = Parameters.DatabaseFilenameList.Where(p => p.IsSpectralLibrary == false && p.IsContaminant == false).First();
-                Parameters.SearchTaskResults.NewDatabases.Add(originalFastaDb);
+                SearchNextWith(updatedSpectralLibrary);
             }
             catch (Exception e)
             {
                 EngineCrashed("UpdateSpectralLibrary", e);
             }
+        }
+
+        /// <summary>A later task searches the updated library, with the search's protein database.</summary>
+        private void SearchNextWith(string updatedSpectralLibrary)
+        {
+            Parameters.SearchTaskResults.NewDatabases = new List<DbForTask> { new DbForTask(updatedSpectralLibrary, false) };
+
+            DbForTask originalFastaDb = Parameters.DatabaseFilenameList.Where(p => p.IsSpectralLibrary == false && p.IsContaminant == false).First();
+            Parameters.SearchTaskResults.NewDatabases.Add(originalFastaDb);
         }
 
         //for those spectra matching the same peptide/protein with same charge, save the one with highest score
