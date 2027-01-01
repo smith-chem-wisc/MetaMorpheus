@@ -164,6 +164,14 @@
                 </Style.Triggers>
             </Style>
 
+            <!--The row of buttons at the top of the Databases, Spectra and Tasks tabs. Every such row uses this style, so that they all wrap alike:
+                the row sits on the right, its buttons read from left to right starting with the one to use first, and those that do not fit go onto a second line, from its left.-->
+            <Style x:Key="ButtonRowStyle" TargetType="WrapPanel">
+                <Setter Property="HorizontalAlignment" Value="Right"/>
+                <Setter Property="ItemHeight" Value="26"/>
+                <Setter Property="Margin" Value="0,0,10,0"/>
+            </Style>
+
             <!--Styling for borders-->
             <Style x:Key="x:BorderStyle" TargetType="Border">
                 <Setter Property="BorderBrush" Value="{StaticResource BorderColor}"/>
@@ -595,18 +603,18 @@
                        in .msp or .msl format can be added to improve search results.
                     </TextBlock>
 
-                    <!--Buttons to add databases: from the right, and onto a second line where the window is narrow-->
-                    <WrapPanel Grid.Row="2" FlowDirection="RightToLeft" ItemHeight="26" Margin="0,0,10,0">
-                        <Button Name="AddDatabaseButton" Content="+ADD DATABASE" FlowDirection="LeftToRight"
+                    <!--Buttons to add databases-->
+                    <WrapPanel Grid.Row="2" Style="{StaticResource ButtonRowStyle}">
+                        <Button Name="AddDatabaseButton" Content="+ADD DATABASE"
                             Click="AddProteinDatabase_Click" Style="{StaticResource ImportantButtonStyle}" Margin="0,0,1,1"/>
 
-                        <Button Name="AddDefaultContaminantsButton" Content="+ADD DEFAULT CONTAMINANTS" FlowDirection="LeftToRight"
+                        <Button Name="AddDefaultContaminantsButton" Content="+ADD DEFAULT CONTAMINANTS"
                             Click="AddDefaultContaminantDatabase_Click" Style="{StaticResource ImportantButtonStyleNotForRna}" Margin="0,0,1,1"/>
 
-                        <Button Name="OpenProteomesFolder" Content="OPEN DATABASE FOLDER" FlowDirection="LeftToRight"
+                        <Button Name="OpenProteomesFolder" Content="OPEN DATABASE FOLDER"
                             Click="OpenProteomesFolder_Click" Style="{StaticResource ImportantButtonStyle}" Margin="0,0,1,1"/>
 
-                        <Button Name="DownloadUniProtDatabaseButton" Content="DOWNLOAD PROTEOME" FlowDirection="LeftToRight" Visibility="Collapsed"
+                        <Button Name="DownloadUniProtDatabaseButton" Content="DOWNLOAD PROTEOME" Visibility="Collapsed"
                             Click="DownloadUniProtDatabase_Click" Style="{StaticResource ImportantButtonStyle}" Margin="0,0,1,1"/>
                     </WrapPanel>
 
@@ -648,11 +656,10 @@
                         Add spectra file(s) in .mzML, .mgf, Thermo .raw, ms2.msalign, or Bruker .d formats. Bruker .d folders are supported for both timsTOF data (containing analysis.tdf / analysis.tdf_bin) and qTOF data (containing analysis.baf). You can select the .d folder itself or an inner data file (.tdf, .tdf_bin, or .baf).
                     </TextBlock>
 
-                    <!--Buttons to add spectra files and describe them: from the right, and onto a second line where the window is narrow-->
-                    <WrapPanel Grid.Row="2" FlowDirection="RightToLeft" ItemHeight="26" Margin="0,0,10,0">
+                    <!--Buttons to add spectra files and describe them-->
+                    <WrapPanel Grid.Row="2" Style="{StaticResource ButtonRowStyle}">
                         <WrapPanel.Resources>
                             <Style TargetType="Button" BasedOn="{StaticResource ImportantButtonStyle}">
-                                <Setter Property="FlowDirection" Value="LeftToRight"/>
                                 <Setter Property="Margin" Value="0,0,1,1"/>
                             </Style>
                         </WrapPanel.Resources>
@@ -701,8 +708,8 @@
                         Add MetaMorpheus tasks to construct a workflow. Tasks can be saved/loaded as .toml files for repeat use.
                     </TextBlock>
 
-                    <!--Buttons to add tasks: onto a second line where the window is too narrow for all seven-->
-                    <WrapPanel Grid.Row="2" HorizontalAlignment="Right" ItemHeight="26" Margin="0,0,10,0">
+                    <!--Buttons to add tasks-->
+                    <WrapPanel Grid.Row="2" Style="{StaticResource ButtonRowStyle}">
                         <Button Name="AddCalibTaskButton" Content="+ADD CALIBRATION" Click="AddCalibrateTaskButton_Click"
                             Style="{StaticResource ImportantButtonStyle}" Margin="0,0,1,1" Width="140"/>
                         <Button Name="AddAveragingTaskButton" Content="+AVERAGE SPECTRA" Click="AddAveragingTaskButton_OnClick"
